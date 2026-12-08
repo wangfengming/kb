@@ -58,18 +58,12 @@
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius-panel);
-}
+  transition: border-color 0.15s ease;
 
-.kind {
-  flex: none;
-  height: 30px;
-  padding: 0 var(--space-2);
-  border: none;
-  border-radius: var(--radius-control);
-  background: var(--surface-sunken);
-  color: var(--ink-soft);
-  font-size: var(--text-sm);
-  cursor: pointer;
+  /* 输入框自身不画边框，整条 composer 承担聚焦提示 */
+  &:focus-within {
+    border-color: var(--accent);
+  }
 }
 
 .input {
@@ -105,8 +99,9 @@
   }
 
   &:disabled {
-    border-color: var(--line-strong);
-    background: var(--line-strong);
+    border-color: var(--line);
+    background: transparent;
+    color: var(--muted);
     cursor: default;
   }
 }
@@ -130,24 +125,28 @@
   min-height: 0;
   overflow-y: auto;
   padding-bottom: var(--space-4);
+  /* 分组标题吸顶后，聚焦行滚入视野时要停在它下面，不能被盖住 */
+  scroll-padding-top: var(--space-7);
 }
 
 .groupLabel {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   display: flex;
   align-items: baseline;
   gap: var(--space-2);
-  margin: var(--space-4) 0 var(--space-2);
-  color: var(--muted);
+  margin: 0;
+  padding: var(--space-3) 0 var(--space-2);
+  background: var(--bg);
+  color: var(--ink-soft);
   font-size: var(--text-xs);
   font-weight: 500;
-  letter-spacing: 0.08em;
 
   span {
+    color: var(--muted);
+    font-weight: 400;
     font-variant-numeric: tabular-nums;
-  }
-
-  &:first-child {
-    margin-top: 0;
   }
 }
 

@@ -55,6 +55,7 @@ export const MemoryItem = memo(function MemoryItem({ memory }: Props) {
           rows={2}
           autoFocus
           aria-label="编辑记忆内容"
+          placeholder="输入记忆内容"
           onChange={(event) => setDraft(event.target.value)}
         />
         <div className={styles.editorActions}>

@@ -38,10 +38,6 @@ export function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : "操作失败";
 }
 
-export function isMemoryKind(value: string): value is MemoryKind {
-  return Object.hasOwn(KIND_LABELS, value);
-}
-
 function momentOf(item: MemoryRow): number {
   const iso = item.last_used_at ?? item.created_at;
   const value = new Date(iso).getTime();

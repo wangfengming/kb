@@ -3,9 +3,10 @@ import type { FormEvent } from "react";
 
 import type { MemoryKind } from "@/api/types";
 
+import { KindPicker } from "./components/KindPicker";
 import { MemoryItem } from "./components/MemoryItem";
 import { addMemory, refreshMemories, useMemories } from "./store";
-import { groupMemories, isMemoryKind, KIND_LABELS, KIND_ORDER } from "./utils";
+import { groupMemories, KIND_LABELS } from "./utils";
 import styles from "./Screen.module.scss";
 
 const PLACEHOLDER: Record<MemoryKind, string> = {
@@ -58,21 +59,7 @@ export function MemoriesScreen() {
       </p>
 
       <form className={styles.composer} onSubmit={(event) => void submit(event)}>
-        <select
-          className={styles.kind}
-          value={kind}
-          aria-label="记忆类型"
-          onChange={(event) => {
-            const next = event.target.value;
-            if (isMemoryKind(next)) setKind(next);
-          }}
-        >
-          {KIND_ORDER.map((item) => (
-            <option key={item} value={item}>
-              {KIND_LABELS[item]}
-            </option>
-          ))}
-        </select>
+        <KindPicker value={kind} onChange={setKind} />
         <input
           className={styles.input}
           value={draft}
@@ -104,7 +91,7 @@ export function MemoriesScreen() {
             <section key={group.kind} className={styles.group}>
               <h2 className={styles.groupLabel}>
                 {KIND_LABELS[group.kind]}
-                <span>{group.items.length}</span>
+                <span>{group.items.length} 条</span>
               </h2>
               <ul className={styles.list}>
                 {group.items.map((memory) => (

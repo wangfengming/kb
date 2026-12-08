@@ -101,6 +101,10 @@
   font-size: var(--text-base);
   line-height: 1.5;
   resize: vertical;
+
+  &::placeholder {
+    color: var(--muted);
+  }
 }
 
 .editorActions {
@@ -124,8 +128,9 @@
   }
 
   &:disabled {
-    border-color: var(--line-strong);
-    background: var(--line-strong);
+    border-color: var(--line);
+    background: transparent;
+    color: var(--muted);
     cursor: default;
   }
 }

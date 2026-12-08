@@ -1,0 +1,46 @@
+.root {
+  flex: none;
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--surface-sunken);
+}
+
+/* 选中项抬到白色面，和下沉轨道拉开层次；不用强调色，避免和右侧主按钮抢注意力 */
+.option {
+  min-height: 24px;
+  padding: 0 var(--space-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+  cursor: pointer;
+
+  &:hover {
+    color: var(--ink-soft);
+  }
+
+  &:focus-visible {
+    outline-offset: 1px;
+  }
+}
+
+.active {
+  border-color: var(--line);
+  background: var(--surface);
+  color: var(--ink);
+
+  &:hover {
+    color: var(--ink);
+  }
+}
+
+@media (pointer: coarse) {
+  .option {
+    min-height: 32px;
+  }
+}

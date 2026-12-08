@@ -3,22 +3,26 @@ import { useEffect, useMemo, type RefObject } from "react";
 import { Markdown } from "@/components/Markdown";
 import { splitStream } from "@/utils/streamMarkdown";
 
-import { ROUTE_LABEL } from "../utils";
+import { ROUTE_LABEL, hasTextSelection } from "../utils";
 import { useStream } from "../stream";
 import { Trace } from "./Trace";
 import styles from "./StreamingBubble.module.scss";
 
 interface Props {
   scrollRef: RefObject<HTMLDivElement | null>;
+  /** 用户是否停在底部；滚上去看历史时不再把视图拽回来 */
+  followRef: RefObject<boolean>;
 }
 
-export function StreamingBubble({ scrollRef }: Props) {
+export function StreamingBubble({ scrollRef, followRef }: Props) {
   const { active, text, meta, trace } = useStream();
   const { stable, tail } = useMemo(() => splitStream(text), [text]);
 
   useEffect(() => {
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
-  }, [text, scrollRef]);
+    const node = scrollRef.current;
+    if (!node || !followRef.current || hasTextSelection()) return;
+    node.scrollTo({ top: node.scrollHeight, behavior: "smooth" });
+  }, [text, scrollRef, followRef]);
 
   if (!active) return null;
 

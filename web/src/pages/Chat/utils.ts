@@ -12,6 +12,17 @@ export const WEB_MODE_LABEL: Record<"off" | "auto" | "force", string> = {
 
 const DAY = 24 * 60 * 60 * 1000;
 
+/**
+ * 用户是否正在选中文本。
+ *
+ * 流式回答会把滚动条不断拉到底部，选区会跟着内容一起移动甚至被丢弃；
+ * 选中期间一律不抢滚动，等用户自己决定什么时候回到底部。
+ */
+export function hasTextSelection(): boolean {
+  const selection = window.getSelection();
+  return selection !== null && !selection.isCollapsed;
+}
+
 export interface ConversationGroup<T> {
   label: string;
   items: T[];

@@ -11,6 +11,8 @@ interface Props {
   messages: Message[];
   onShowSources: (sources: Source[]) => void;
   scrollRef: RefObject<HTMLDivElement | null>;
+  /** 用户是否停在底部；滚上去看历史时流式内容不再把视图拽回来 */
+  followRef: RefObject<boolean>;
   hasOlder: boolean;
   isLoadingOlder: boolean;
   onLoadOlder: () => void;
@@ -23,6 +25,7 @@ export function MessageList({
   messages,
   onShowSources,
   scrollRef,
+  followRef,
   hasOlder,
   isLoadingOlder,
   onLoadOlder,
@@ -66,7 +69,7 @@ export function MessageList({
           }
         />
       ))}
-      <StreamingBubble scrollRef={scrollRef} />
+      <StreamingBubble scrollRef={scrollRef} followRef={followRef} />
     </div>
   );
 }

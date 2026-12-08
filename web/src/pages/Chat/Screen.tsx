@@ -21,9 +21,14 @@ import {
   stopStreaming,
   useChat,
 } from "./store";
+import { hasTextSelection } from "./utils";
 import styles from "./Screen.module.scss";
 
 const SIDEBAR_KEY = "kb.chat.sidebarOpen";
+/** 离底部多少像素内算「跟随新内容」，超过就是用户在往上翻 */
+const FOLLOW_SLACK = 80;
+/** 「还没和任何地址同步过」的哨兵；用 undefined 会和「地址没有 id」撞车 */
+const UNSYNCED = Symbol("unsynced");
 
 /** 侧栏开合是纯 UI 偏好，放 localStorage；读不到就当展开 */
 function readSidebarOpen(): boolean {
@@ -52,15 +57,32 @@ export function ChatScreen() {
   const [isSidebarOpen, setIsSidebarOpen] = useState(readSidebarOpen);
   const [isSearching, setIsSearching] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  /** 只有用户停在底部才跟随流式内容；往上翻去看历史时不抢滚动 */
+  const followRef = useRef(true);
   /** 已经加载到内存里的会话 id；用来区分「地址变了要拉」和「刚创建、已在内存」 */
-  const loadedConvRef = useRef<string | null | undefined>(undefined);
+  const loadedConvRef = useRef<string | null | typeof UNSYNCED>(UNSYNCED);
 
   const showSources = useCallback((next: Source[]) => setSources(next), []);
   const closeSources = useCallback(() => setSources(null), []);
   const handleRegenerate = useCallback(() => {
     void regenerate();
   }, []);
+  const handleSend = useCallback((text: string) => {
+    // 自己发消息一定是要看最新回答，重新进入跟随状态
+    followRef.current = true;
+    void sendMessage(text);
+  }, []);
   const isEmpty = messages.length === 0 && !pending && !isLoadingConversation;
+
+  useEffect(() => {
+    const node = scrollRef.current;
+    if (!node) return;
+    const onScroll = (): void => {
+      followRef.current = node.scrollHeight - node.scrollTop - node.clientHeight < FOLLOW_SLACK;
+    };
+    node.addEventListener("scroll", onScroll, { passive: true });
+    return () => node.removeEventListener("scroll", onScroll);
+  }, []);
 
   useEffect(() => {
     void loadHealth();
@@ -90,8 +112,17 @@ export function ChatScreen() {
   // 切换会话后落到最新一条，和大多数聊天应用一致
   useEffect(() => {
     const node = scrollRef.current;
-    if (node) node.scrollTop = node.scrollHeight;
-  }, [conversationId, messages.length]);
+    if (!node) return;
+    followRef.current = true;
+    node.scrollTop = node.scrollHeight;
+  }, [conversationId]);
+
+  // 新消息落库后跟随到底；用户往上翻或正在选中文本时不打断
+  useEffect(() => {
+    const node = scrollRef.current;
+    if (!node || !followRef.current || hasTextSelection()) return;
+    node.scrollTop = node.scrollHeight;
+  }, [messages.length]);
 
   function toggleSidebar(open: boolean): void {
     setIsSidebarOpen(open);
@@ -146,6 +177,7 @@ export function ChatScreen() {
               messages={messages}
               onShowSources={showSources}
               scrollRef={scrollRef}
+              followRef={followRef}
               hasOlder={hasOlder}
               isLoadingOlder={isLoadingOlder}
               onLoadOlder={() => void loadOlder()}
@@ -163,7 +195,7 @@ export function ChatScreen() {
               isLoading={isLoadingConversation}
               isWebSearchAvailable={isWebSearchAvailable}
               webMode={webMode}
-              onSend={(text) => void sendMessage(text)}
+              onSend={handleSend}
               onStop={stopStreaming}
               onWebModeChange={setWebMode}
             />

@@ -1,0 +1,83 @@
+.user {
+  align-self: flex-end;
+  max-width: 72%;
+  padding: var(--space-3) var(--space-4);
+  /* 右下角切平，指向发送者；其余三角给足圆角 */
+  border-radius: 18px 18px 4px 18px;
+  background: var(--accent-weak);
+  color: var(--ink);
+}
+
+.plain {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.assistant {
+  align-self: stretch;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-top: var(--space-2);
+  min-height: 26px;
+}
+
+.cite {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  margin-right: var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink-soft);
+  font-size: var(--text-xs);
+  cursor: pointer;
+
+  &:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+}
+
+.action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+
+  &:hover {
+    background: var(--surface);
+    color: var(--ink);
+  }
+}
+
+.actionDone {
+  width: auto;
+  padding: 0 8px;
+  color: var(--accent);
+}
+
+.copied {
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.route {
+  margin-left: var(--space-2);
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+

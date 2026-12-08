@@ -1,0 +1,105 @@
+export interface Doc {
+  id: string;
+  name: string;
+  mime: string | null;
+  size_bytes: number;
+  status: "pending" | "parsing" | "chunking" | "embedding" | "ready" | "failed";
+  progress: number;
+  error: string | null;
+  page_count: number | null;
+  ocr_pages: number;
+  embedding_model: string;
+  embedding_dim: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Chunk {
+  ord: number;
+  page: number | null;
+  heading_path: string | null;
+  text: string;
+  ocr: boolean;
+}
+
+export interface DocumentContent {
+  /** 解析产出的原始 markdown；旧版本解析的文档为 null */
+  markdown: string | null;
+  page_count: number | null;
+  status: string;
+}
+
+export interface Health {
+  ok: boolean;
+  embedding_provider: string;
+  rerank_provider: string;
+  llm_provider: string;
+  web_search_enabled: boolean;
+}
+
+export interface MessageRow {
+  id: number;
+  role: "user" | "assistant";
+  content: string;
+  route: "kb" | "web" | "chat" | null;
+  sources: Source[] | null;
+  trace: TracePayload | null;
+  created_at: string;
+}
+
+export interface ChatStep {
+  kind: "thinking" | "tool";
+  title: string;
+  detail: string | null;
+  duration_ms: number | null;
+}
+
+export interface TracePayload {
+  steps: ChatStep[];
+  total_ms: number;
+}
+
+export interface MessagePage {
+  messages: MessageRow[];
+  has_more: boolean;
+}
+
+export interface ConversationRow {
+  id: string;
+  title: string;
+  message_count: number;
+  last_active_at: string;
+  snippet: string | null;
+}
+
+export interface Source {
+  index: number;
+  source_type: "document" | "web";
+  doc_id?: string;
+  doc_name?: string;
+  page?: number | null;
+  heading_path?: string | null;
+  snippet?: string;
+  score?: number;
+  title?: string;
+  url?: string;
+}
+
+export interface ChatMeta {
+  route: "kb" | "web" | "chat";
+  reason: string;
+  confidence: number;
+  probe_top1: number | null;
+  degraded: string | null;
+  sources: Source[];
+}
+
+export type StreamEvent =
+  | { type: "session"; conversation_id: string }
+  | { type: "trace"; trace: TracePayload }
+  | { type: "retract" }
+  | { type: "meta"; meta: ChatMeta }
+  | { type: "token"; text: string }
+  | { type: "done"; content: string }
+  | { type: "error"; message: string };
+

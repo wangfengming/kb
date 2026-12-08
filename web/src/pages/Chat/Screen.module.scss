@@ -1,0 +1,115 @@
+.root {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+}
+
+.main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  max-width: 1000px;
+  width: 100%;
+  margin: 0 auto;
+  padding: var(--space-3) var(--space-6) var(--space-2);
+  /* 不透明底 + 细线：滚动内容不会和标题贴在一起 */
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+
+.toolbar {
+  display: flex;
+  gap: 2px;
+  overflow: hidden;
+  max-width: 0;
+  opacity: 0;
+  transform: translateX(-6px);
+  transition: max-width 220ms cubic-bezier(0.2, 0, 0, 1),
+    opacity 150ms ease, transform 220ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.toolbarVisible {
+  max-width: 112px;
+  opacity: 1;
+  transform: none;
+}
+
+.icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+
+  &:hover {
+    background: var(--surface);
+    color: var(--ink);
+  }
+}
+
+.title {
+  margin: 0;
+  min-width: 0;
+  font-size: var(--text-base);
+  font-weight: 500;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.body {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  width: 100%;
+  max-width: 1000px;
+  margin: 0 auto;
+}
+
+.column {
+  flex: 1;
+  min-width: 0;
+  max-width: 820px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* 空态整体上移，标题与输入框靠近，别贴着底边 */
+.emptyState .column {
+  padding-bottom: 8vh;
+}
+
+.error {
+  margin: 0 var(--space-6);
+  color: var(--danger);
+  font-size: var(--text-sm);
+}
+
+@media (max-width: 900px) {
+  .head {
+    padding: var(--space-2) var(--space-4);
+  }
+
+  .error {
+    margin: 0 var(--space-4);
+  }
+}
+

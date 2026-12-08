@@ -1,0 +1,124 @@
+.root {
+  flex: none;
+  padding: 0 var(--space-6) var(--space-4);
+}
+
+.box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-3) var(--space-2);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  transition: border-color 0.15s ease;
+
+  &:focus-within {
+    border-color: var(--accent);
+  }
+}
+
+.input {
+  resize: none;
+  border: none;
+  background: transparent;
+  padding: 2px 4px;
+  min-height: 46px;
+  font-size: var(--text-prose);
+  line-height: 1.65;
+  outline: none;
+  max-height: 180px;
+  field-sizing: content;
+
+  &:focus,
+  &:focus-visible {
+    outline: none;
+  }
+
+  &::placeholder {
+    color: var(--muted);
+  }
+}
+
+.tools {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink-soft);
+  font-size: var(--text-xs);
+  cursor: pointer;
+
+  &:hover {
+    border-color: var(--line-strong);
+    color: var(--ink);
+  }
+}
+
+.pillActive {
+  border-color: transparent;
+  background: var(--accent-weak);
+  color: var(--accent);
+
+  &:hover {
+    border-color: transparent;
+    color: var(--accent);
+  }
+}
+
+.submit {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border: none;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #fff;
+  cursor: pointer;
+
+  &:hover:not(:disabled) {
+    background: var(--accent-hover);
+  }
+
+  &:disabled {
+    background: var(--accent);
+    opacity: 0.35;
+    color: #fff;
+    cursor: default;
+  }
+}
+
+.stop {
+  background: var(--danger);
+
+  &:hover {
+    background: var(--danger);
+  }
+}
+
+.disclaimer {
+  margin: var(--space-2) 0 0;
+  text-align: center;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+@media (max-width: 900px) {
+  .root {
+    padding: 0 var(--space-4) var(--space-3);
+  }
+}
+

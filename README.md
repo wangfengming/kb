@@ -1,0 +1,121 @@
+# 知识库问答（本地开发版）
+
+上传 PDF / Word / PPT / Excel，异步解析入库，关键词 + 向量混合检索，Agent 对话并给出原文引用。
+
+架构取舍见 [docs/架构/架构选型.md](docs/架构/架构选型.md)，编码与评审规则见
+[docs/规范/编码规范.md](docs/规范/编码规范.md)。**当前只面向本地调试，不做部署。**
+
+## 目录
+
+按领域分目录，每个领域内部再分 api / db / service / utils；跨领域能力放 `common`。
+
+```
+backend/
+  src/kb/
+    main.py             应用装配、异常映射
+    worker.py           arq worker 入口
+    schema.sql
+    common/
+      api.py            健康检查
+      config.py
+      db.py             连接池与建表
+      errors.py
+      service/          外部协议适配（providers）、混合检索（retrieval）
+      utils/            解析、分块、存储
+    documents/
+      api.py            上传 / 列表 / 删除 / 重试 / 切片
+      db.py             documents + chunks
+      service.py        上传登记与异步入库
+      utils.py
+    chat/
+      api.py            SSE 对话、历史消息
+      db.py             conversations + messages
+      service.py        路由、生成编排
+      utils.py          提示词与引用拼装
+  tests/
+web/
+  src/
+    api/                client 与类型（types.ts）
+    components/         公共组件
+    utils/              公共工具
+    pages/
+      Chat/{Screen.tsx, components/, utils/, store.ts, stream.ts}
+      Documents/{Screen.tsx, components/, utils/, store.ts}
+docs/                   架构与规范
+scripts/                本地环境脚本
+```
+
+## 一、环境
+
+需要 Postgres 16（带 pgvector + pg_bigm）和 Redis。macOS 上一条命令装好：
+
+```bash
+./scripts/setup-local.sh
+```
+
+脚本会 brew 安装依赖、从源码编译两个扩展、启动服务并建库 `kb`。
+
+## 二、启动
+
+三个终端：
+
+```bash
+# 1. API（首次自动建表）
+cd backend
+cp .env.example .env      # 没有 key 时保持 stub，见下文
+uv sync
+uv run uvicorn kb.main:app --reload --port 8000
+
+# 2. 解析 worker
+cd backend
+uv run arq kb.worker.WorkerSettings
+
+# 3. 前端（http://localhost:5173）
+cd web
+pnpm install
+pnpm dev
+```
+
+前端页面：`/chat` 问答（左侧会话边栏可收起，会话写回 URL，可刷新恢复）、`/documents` 文档管理。旧的 `/conversations` 会跳到问答页，会话列表已并入侧栏。
+
+消息里直接贴链接时会读取该页面（不走搜索）；内网地址会被拒绝。
+
+## 三、没有 API key 也能跑通
+
+`.env` 默认是 stub 模式：
+
+- `EMBEDDING_PROVIDER=stub`：字符 bigram 哈希向量，有词面相似性，够验证链路。
+- `RERANK_PROVIDER=stub`：字符 bigram 重合度排序。
+- `LLM_PROVIDER=stub`：返回固定提示，用于验证 SSE 与引用面板。
+
+拿到 key 后改三个 provider 并填 key 即可，不用改代码。
+
+## 四、接口
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | /api/documents | 上传（multipart），立即返回 202 并入队 |
+| GET | /api/documents | 列表（含解析进度） |
+| DELETE | /api/documents/{id} | 删除文档与切片 |
+| POST | /api/documents/{id}/reprocess | 失败重试 |
+| GET | /api/documents/{id}/chunks | 查看切片（调试） |
+| POST | /api/chat | SSE：session → meta → token… → done |
+| GET | /api/conversations | 会话列表（消息数、最后活动时间），q 参数检索标题与内容 |
+| PATCH | /api/conversations/{id} | 改会话标题 |
+| DELETE | /api/conversations/{id} | 删除会话及其消息 |
+| GET | /api/conversations/{id}/messages | 历史消息，`limit` / `before` 向上翻页 |
+| GET | /api/health | 依赖与 provider 状态 |
+
+## 五、校验
+
+```bash
+cd backend && uv run ruff check . && uv run pytest
+cd web && pnpm build
+```
+
+## 六、待补的外部配置
+
+- `DASHSCOPE_API_KEY`：百炼 embedding + rerank
+- `DEEPSEEK_API_KEY`：对话模型 + 联网搜索
+- 扫描件 OCR：`uv sync --extra heavy` + `PDF_PARSER=docling`（需能下载版面模型）
+

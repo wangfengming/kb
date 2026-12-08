@@ -1,0 +1,26 @@
+"""解析 worker：arq，并发 2（见文档 §10.2）。"""
+
+from arq.connections import RedisSettings
+
+from kb.common.config import settings
+from kb.common.db import close_pool, get_pool
+from kb.documents.service import ingest_document
+
+
+async def on_startup(ctx) -> None:
+    await get_pool()
+
+
+async def on_shutdown(ctx) -> None:
+    await close_pool()
+
+
+class WorkerSettings:
+    functions = [ingest_document]
+    redis_settings = RedisSettings.from_dsn(settings.redis_url)
+    max_jobs = 2
+    job_timeout = 3600
+    keep_result = 3600
+    on_startup = on_startup
+    on_shutdown = on_shutdown
+

@@ -1,0 +1,160 @@
+.root {
+  font-size: var(--text-prose);
+  line-height: 1.8;
+  word-break: break-word;
+
+  /* 文档正文：襯线 + 更大行高，接近纸面阅读 */
+  &.reading {
+    font-family: var(--font-serif);
+    font-size: 16px;
+    line-height: 1.95;
+
+    p {
+      margin-bottom: var(--space-3);
+    }
+
+    h1 {
+      font-size: 22px;
+    }
+
+    h2 {
+      font-size: 18px;
+    }
+  }
+
+  > :first-child {
+    margin-top: 0;
+  }
+
+  > :last-child {
+    margin-bottom: 0;
+  }
+
+  p {
+    margin: 0 0 var(--space-3);
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    margin: var(--space-5) 0 var(--space-2);
+    font-weight: 600;
+    line-height: 1.4;
+  }
+
+  h1 {
+    font-size: 20px;
+  }
+
+  h2 {
+    font-size: 17px;
+  }
+
+  h3,
+  h4 {
+    font-size: var(--text-prose);
+  }
+
+  ul,
+  ol {
+    margin: 0 0 var(--space-3);
+    padding-left: 1.4em;
+  }
+
+  li {
+    margin: 2px 0;
+  }
+
+  li > p {
+    margin: 0;
+  }
+
+  blockquote {
+    margin: 0 0 var(--space-3);
+    padding: 2px 0 2px var(--space-3);
+    border-left: 2px solid var(--line-strong);
+    color: var(--ink-soft);
+  }
+
+  code {
+    padding: 1px 4px;
+    border-radius: 3px;
+    background: var(--surface-sunken);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.92em;
+  }
+
+  pre {
+    margin: 0 0 var(--space-3);
+    padding: var(--space-3);
+    overflow-x: auto;
+    border-radius: var(--radius-panel);
+    background: var(--surface-sunken);
+
+    code {
+      padding: 0;
+      background: none;
+      font-size: 13px;
+      line-height: 1.7;
+    }
+  }
+
+  a {
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    word-break: break-all;
+  }
+
+  hr {
+    margin: var(--space-4) 0;
+    border: none;
+    border-top: 1px solid var(--line);
+  }
+
+  img {
+    max-width: 100%;
+    height: auto;
+  }
+}
+
+.tableWrap {
+  margin: 0 0 var(--space-3);
+  overflow-x: auto;
+}
+
+.tableWrap table {
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+  line-height: 1.6;
+}
+
+.tableWrap th,
+.tableWrap td {
+  padding: 6px 12px;
+  text-align: left;
+  vertical-align: top;
+  white-space: nowrap;
+}
+
+/* 首列去掉左内边距，表格文字与正文左边缘对齐 */
+.tableWrap th:first-child,
+.tableWrap td:first-child {
+  padding-left: 0;
+}
+
+.tableWrap th:last-child,
+.tableWrap td:last-child {
+  padding-right: 0;
+}
+
+.tableWrap th {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.tableWrap tbody tr {
+  border-top: 1px solid var(--line);
+}
+

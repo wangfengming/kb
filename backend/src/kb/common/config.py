@@ -49,6 +49,8 @@ class Settings(BaseSettings):
     llm_provider: str = "stub"
     llm_model: str = "deepseek-chat"
     llm_classifier_model: str = "deepseek-chat"
+    # 理解调用要一次输出意图 + 补全后的问句，比纯分类需要更多输出预算
+    llm_understand_max_tokens: int = 300
     llm_base_url: str = "https://api.deepseek.com"
     deepseek_api_key: str = ""
 
@@ -61,4 +63,3 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
-

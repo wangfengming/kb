@@ -3,22 +3,8 @@ from kb.chat.utils import (
     SYSTEM_KB,
     format_history,
     history_turns,
-    is_followup,
     system_prompt,
 )
-
-
-def test_short_message_is_followup():
-    assert is_followup("那华东呢")
-    assert is_followup("还有吗")
-
-
-def test_referential_long_message_is_followup():
-    assert is_followup("那我们上个月提到的那个住宿报销标准具体是怎么规定来着")
-
-
-def test_standalone_long_message_is_not_followup():
-    assert not is_followup("请列出差旅报销制度里关于住宿标准的所有条款和例外情形")
 
 
 def test_history_turns_keep_order_and_budget():

@@ -29,16 +29,27 @@ def _new_conversation_id() -> str:
     return str(uuid.uuid4())
 
 
-async def add_user_message(conv_id: str, content: str, rewritten_query: str | None) -> None:
-    """用户消息；同时留一份改写结果，便于排查检索为何命中或没命中。"""
+async def add_user_message(
+    conv_id: str, content: str, rewritten_query: str | None
+) -> int:
+    """用户消息；返回 id，供理解结束后补记独立问题。"""
     pool = await get_pool()
     async with pool.acquire() as conn:
-        await conn.execute(
+        return await conn.fetchval(
             """INSERT INTO messages (conversation_id, role, content, rewritten_query)
-               VALUES ($1,'user',$2,$3)""",
+               VALUES ($1,'user',$2,$3) RETURNING id""",
             conv_id,
             content,
             rewritten_query,
+        )
+
+
+async def set_rewritten_query(message_id: int, rewritten: str) -> None:
+    """补记理解后的独立问题；先落消息是为了让记忆抽取尽早开始。"""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE messages SET rewritten_query=$2 WHERE id=$1", message_id, rewritten
         )
 
 

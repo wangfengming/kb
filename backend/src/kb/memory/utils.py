@@ -18,7 +18,7 @@ SELF_DISCLOSURE = re.compile(
     r"不要|别用|统一用|请你用|请你按)"
 )
 
-EXTRACT_PROMPT = """从下面这轮对话里挑出值得长期记住的用户信息，只输出 JSON。
+EXTRACT_PROMPT = """从用户这句话里挑出值得长期记住的信息，只输出 JSON。
 
 值得记：
 - profile：稳定的身份、角色、职责、所在团队
@@ -26,7 +26,7 @@ EXTRACT_PROMPT = """从下面这轮对话里挑出值得长期记住的用户信
 - context：会持续一段时间的项目、目标、关注点
 
 不要记：
-- 一次性的问题本身、临时情绪、助手说的话
+- 一次性的问题本身、临时情绪
 - 文档里的知识或事实（它们在知识库里，不在记忆里）
 - 无法脱离本轮对话理解的片段
 
@@ -43,8 +43,11 @@ replace_id 只能取下面列出的 id，不能编造。
 已有记忆：
 {existing}
 
-用户：{question}
-助手：{answer}
+对话上下文（只用于理解最新一句，不要从这里提取）：
+{context}
+
+最新一句（用户）：
+{question}
 """
 
 
@@ -71,6 +74,7 @@ def parse_drafts(raw: str, known_ids: set[str] | None = None) -> list[MemoryDraf
 
     drafts: list[MemoryDraft] = []
     seen: set[str] = set()
+    known = known_ids or set()
     for item in items:
         if not isinstance(item, dict):
             continue
@@ -79,7 +83,7 @@ def parse_drafts(raw: str, known_ids: set[str] | None = None) -> list[MemoryDraf
         if kind not in KIND_LABELS or not content or content in seen:
             continue
         replace_id = str(item.get("replace_id") or "").strip()
-        if known_ids is not None and replace_id not in known_ids:
+        if replace_id not in known:
             replace_id = ""
         drafts.append(MemoryDraft(kind, content, replace_id or None))
         seen.add(content)

@@ -13,39 +13,35 @@ GREETING = re.compile(
     re.I,
 )
 
-# 指代与省略的信号词：命中就当作追问，先改写成独立问题再检索
-REFERENTIAL = re.compile(r"(那|这|它|他|她|该|其|上述|上面|刚才|前面|还有|另外|呢|的话|同样|换成)")
-SHORT_FOLLOWUP_CHARS = 12
 MAX_HISTORY_CHARS = 4000
+# 理解调用只带最近约 1500 字历史：够补全近期指代，又不把整段对话塞进提示词
+UNDERSTAND_HISTORY_CHARS = 1500
 
-INTENT_PROMPT = """判断用户这次想做什么，只输出 JSON：
-{{"intent": "chat|kb|web", "confidence": 0-1, "reason": "一句话"}}
+# 只保留明确的问句信号；"什么/怎么/几"这类词在陈述句里也会出现，不能当判据
+QUESTION_HINT = re.compile(r"[?？]|吗|呢|没\s*$")
 
-定义：
+UNDERSTAND_PROMPT = """判断用户这次想做什么，并在需要时把问题补全成可独立检索的问句。只输出 JSON：
+{{"intent": "chat|kb|web", "confidence": 0-1, "reason": "一句话", "standalone_question": "..."}}
+
+意图定义：
 - chat：闲聊、寒暄、改写、翻译、计算、通用常识，不需要查资料
 - kb：问组织内部资料（制度、流程、产品文档、合同、手册、内部数据）
 - web：需要公网实时或外部信息（新闻、法规更新、价格、竞品、公开技术文档）
 
+standalone_question 规则：
+- 只有「问句」且依赖上下文（指代、省略）时才补全，结合对话历史和已知身份；
+- 陈述句、祈使句、已经能独立理解的问句，原样返回用户消息；
+- 不要回答问题，不要引入历史或身份里没有的信息；URL、代码、数字、专有名词原样保留；
+- 与个人无关的问题不要硬加姓名。
+
 示例：
-"你好" -> {{"intent":"chat","confidence":0.95,"reason":"寒暄"}}
-"报销流程是什么" -> {{"intent":"kb","confidence":0.9,"reason":"内部制度"}}
-"这份合同里违约金怎么算" -> {{"intent":"kb","confidence":0.9,"reason":"内部合同"}}
-"今天有什么科技新闻" -> {{"intent":"web","confidence":0.9,"reason":"实时资讯"}}
-"帮我把这段话改得更正式" -> {{"intent":"chat","confidence":0.95,"reason":"文本改写"}}
-"2026 年个税起征点" -> {{"intent":"web","confidence":0.75,"reason":"政策可能更新"}}
+"那华东呢"（上一轮在问住宿标准）-> standalone_question="华东区的住宿标准是多少？"
+"你现在再看下呢"（上一轮在问转正，身份=<姓名>）
+  -> standalone_question="王风鸣的转正记录现在能再核对一下吗？"
+"我喜欢吃板栗" -> standalone_question="我喜欢吃板栗"
+"帮我把这段话改得更正式" -> standalone_question="帮我把这段话改得更正式"
 
 如果用户既可能在内部资料也可能在公网，选 kb，并允许它自己决定要不要联网。
-用户问题：{question}
-"""
-
-REWRITE_PROMPT = """把最新问题改写成可以独立检索的问句。
-- 结合历史补全指代和省略，例如"那华东呢" -> "华东区的住宿标准是多少"。
-- 已知提问者身份时，若最新问题里的"我/我的"指提问者本人（尤其涉及个人记录），
-  用身份补全，例如上一轮在问转正、最新问题"你现在再看下呢"
-  -> "<姓名>的转正记录现在能再核对一下吗"；与个人无关的问题不要硬加姓名。
-- 不要回答问题，不要引入历史或身份里没有的信息。
-- 已经能独立理解时原样输出。
-- 只输出改写后的问句，不要解释，不要加引号。
 
 已知提问者身份：
 {identity}
@@ -53,7 +49,7 @@ REWRITE_PROMPT = """把最新问题改写成可以独立检索的问句。
 对话历史：
 {history}
 
-最新问题：{question}
+用户消息：{question}
 """
 
 # 工具结果里可能出现他人简历、审批记录等个人资料，检索类提示词必须先划清身份边界。
@@ -159,12 +155,9 @@ class Trace:
         }
 
 
-def is_followup(message: str) -> bool:
-    """判断是否像追问：短句或带指代。宁多判，改写本身不改变语义。"""
-    text = message.strip()
-    if len(text) <= SHORT_FOLLOWUP_CHARS:
-        return True
-    return bool(REFERENTIAL.search(text))
+def is_question(message: str) -> bool:
+    """只按明确信号判断问句；用于记忆抽取预筛，不决定改写。"""
+    return bool(QUESTION_HINT.search(message.strip()))
 
 
 def web_allowed(web_mode: str) -> bool:
@@ -191,17 +184,25 @@ def elapsed_ms(started: float) -> int:
     return int((time.perf_counter() - started) * 1000)
 
 
-def format_history(history: list[dict]) -> str:
-    """把历史压成纯文本给改写模型；超预算时从头丢，保留最近几轮。"""
+def format_history(history: list[dict], max_chars: int = MAX_HISTORY_CHARS) -> str:
+    """把历史压成纯文本给理解模型；超预算时从头丢，保留最近几轮。"""
     lines: list[str] = []
     used = 0
     for item in reversed(history):
         line = f"{'用户' if item['role'] == 'user' else '助手'}：{item['content'][:600]}"
-        if used + len(line) > MAX_HISTORY_CHARS and lines:
+        if used + len(line) > max_chars and lines:
             break
         lines.append(line)
         used += len(line)
     return "\n".join(reversed(lines))
+
+
+def format_user_context(history: list[dict], limit: int = 3) -> str:
+    """抽取记忆时只带用户自己的前文；助手回答可能含文档内容，不能进记忆。"""
+    lines = [item["content"][:300] for item in history if item["role"] == "user"]
+    if not lines:
+        return "（无）"
+    return "\n".join(f"- {line}" for line in lines[-limit:])
 
 
 def history_turns(history: list[dict]) -> list[dict]:

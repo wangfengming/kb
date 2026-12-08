@@ -77,6 +77,19 @@ async def list_by_kind(kind: str, limit: int) -> list[asyncpg.Record]:
         )
 
 
+async def list_unembedded(limit: int) -> list[asyncpg.Record]:
+    """取没有向量的记忆：向量恢复后它们也不会自动回到向量召回，靠时间兜底。"""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        return await conn.fetch(
+            f"""SELECT {COLUMNS} FROM memories
+                WHERE embedding IS NULL
+                ORDER BY coalesce(last_used_at, created_at) DESC
+                LIMIT $1""",
+            limit,
+        )
+
+
 async def insert(
     kind: str,
     content: str,

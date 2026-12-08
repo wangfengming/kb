@@ -46,6 +46,11 @@ def test_replace_id_must_be_known():
     assert parse_drafts(raw, {"not-known"})[0].replace_id == "not-known"
 
 
+def test_replace_id_dropped_without_known_ids():
+    raw = '{"memories": [{"kind": "profile", "content": "用户叫风鸣。", "replace_id": "made-up"}]}'
+    assert parse_drafts(raw)[0].replace_id is None
+
+
 def test_render_empty_memories_adds_nothing():
     assert render_for_prompt([]) == ""
     assert render_existing([]) == "（暂无）"

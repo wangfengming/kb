@@ -24,6 +24,8 @@ log = logging.getLogger(__name__)
 LIST_LIMIT = 500
 # 画像类记忆常驻，不受向量召回条数限制；身份通常只有姓名/工号/角色几条
 IDENTITY_LIMIT = 10
+# 向量不可用期间写入的记忆没有 embedding，向量召回带不上，按最近使用兜底几条
+UNEMBEDDED_LIMIT = 3
 
 
 @dataclass
@@ -51,9 +53,13 @@ async def recall(question: str) -> list[Memory]:
     vector = await _embed(question, "query")
     rows = await db.recall(vector, settings.memory_top_k)
     identities = await db.list_by_kind("profile", IDENTITY_LIMIT)
-    seen = {row["id"] for row in identities}
-    merged = [*identities, *(row for row in rows if row["id"] not in seen)]
-    await db.touch([row["id"] for row in merged])
+    unembedded = await db.list_unembedded(UNEMBEDDED_LIMIT) if vector is not None else []
+    merged = _merge(identities, rows, unembedded)
+    # 记账失败只影响淘汰顺序，不能把已经召回的上下文丢掉
+    try:
+        await db.touch([row["id"] for row in merged])
+    except Exception as exc:  # noqa: BLE001
+        log.warning("记忆使用次数更新失败：%s", exc)
     return [_memory(row) for row in merged]
 
 
@@ -64,8 +70,8 @@ async def identity() -> list[Memory]:
     return [_memory(row) for row in await db.list_by_kind("profile", IDENTITY_LIMIT)]
 
 
-async def remember_turn(question: str, answer: str, conversation_id: str) -> tuple[int, int]:
-    """从一轮对话抽取记忆，返回（新增条数，更新条数）。
+async def remember_turn(question: str, conversation_id: str, context: str = "") -> tuple[int, int]:
+    """从用户这句话抽取记忆，返回（新增条数，更新条数）。
 
     与已有记忆重复或冲突时按模型给出的 replace_id 原地更新。
     模型或向量服务失败抛 ProviderError / 其它异常，由对话层降级，不影响回答。
@@ -76,7 +82,7 @@ async def remember_turn(question: str, answer: str, conversation_id: str) -> tup
     payload = await providers.complete_json(
         EXTRACT_PROMPT.format(
             question=question[:1500],
-            answer=answer[:1500],
+            context=context[:900] or "（无）",
             existing=render_existing(candidates),
         ),
         settings.llm_classifier_model,
@@ -176,3 +182,16 @@ def _require_kind(kind: str) -> None:
 
 def _memory(row: asyncpg.Record) -> Memory:
     return Memory(row["id"], row["kind"], row["content"])
+
+
+def _merge(*groups: list[asyncpg.Record]) -> list[asyncpg.Record]:
+    """按 id 去重合并，前面的组优先：身份 → 向量召回 → 无向量兜底。"""
+    seen: set[str] = set()
+    merged: list[asyncpg.Record] = []
+    for group in groups:
+        for row in group:
+            if row["id"] in seen:
+                continue
+            seen.add(row["id"])
+            merged.append(row)
+    return merged

@@ -111,6 +111,8 @@ export function ChatScreen() {
 
   // 切换会话后落到最新一条，和大多数聊天应用一致
   useEffect(() => {
+    // 引用面板属于上一轮回答，换会话就收起，别让旧引用挂在新会话上
+    setSources(null);
     const node = scrollRef.current;
     if (!node) return;
     followRef.current = true;

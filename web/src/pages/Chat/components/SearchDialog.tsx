@@ -16,6 +16,7 @@ export function SearchDialog({ onClose }: Props) {
   const [keyword, setKeyword] = useState("");
   const [items, setItems] = useState<ConversationRow[]>([]);
   const [isLoading, setIsLoading] = useState(false);
+  const [hasError, setHasError] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
 
   useEffect(() => {
@@ -31,16 +32,24 @@ export function SearchDialog({ onClose }: Props) {
     if (!trimmed) {
       setItems([]);
       setActiveIndex(-1);
+      setHasError(false);
       return;
     }
     let cancelled = false;
     const timer = window.setTimeout(() => {
       setIsLoading(true);
+      setHasError(false);
       void searchConversations(trimmed)
         .then((rows) => {
           if (cancelled) return;
           setItems(rows);
           setActiveIndex(rows.length ? 0 : -1);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setItems([]);
+          setActiveIndex(-1);
+          setHasError(true);
         })
         .finally(() => {
           if (!cancelled) setIsLoading(false);
@@ -95,7 +104,10 @@ export function SearchDialog({ onClose }: Props) {
 
         <div className={styles.results}>
           {!keyword.trim() && <p className={styles.hint}>输入关键词，搜索会话标题与消息内容。</p>}
-          {keyword.trim() && !isLoading && items.length === 0 && (
+          {keyword.trim() && !isLoading && hasError && (
+            <p className={styles.hint}>搜索失败，请稍后重试。</p>
+          )}
+          {keyword.trim() && !isLoading && !hasError && items.length === 0 && (
             <p className={styles.hint}>没有匹配的会话。</p>
           )}
           {items.map((item, index) => (

@@ -23,7 +23,7 @@
 |---|---|
 | 任何代码 | `docs/规范/编码规范.md`（分层、事务、async、props、样式，评审逐条对照） |
 | React 组件 / 状态 / 重渲染 | `docs/规范/react状态规范.md`（state·ref·store 归属、快照稳定、memo 判据、评审对照表） |
-| 评审代码 | `docs/skills/code-review/SKILL.md`（范围、评级、输出格式、「评审并修复」、本项目检查表） |
+| 评审代码 | `docs/skills/code-review/SKILL.md`（范围、评级、输出格式、「评审并修复」、检查表、实例库）；按其中第六节的路由表决定读哪几份 `references/` |
 | 前端视觉 / 界面设计 | `docs/规范/视觉规范.md`、`docs/skills/frontend-design/SKILL.md`、`docs/skills/web-interface-guidelines/SKILL.md` |
 | 方案 / 技术选型 / 检索与路由 | `docs/架构/架构选型.md` |
 
@@ -37,3 +37,40 @@ cd web && pnpm build
 前端脚本以 `web/package.json` 为准（当前只有 `dev` / `build` / `preview`，补齐 lint / typecheck 后再写进这里）。
 
 只跑相关用例时说明覆盖范围，不把“相关用例”说成“全量”。
+
+## Git 与提交
+
+规则沿用 home-box-client，只保留与本仓库相关的部分。
+
+### 不许擅自改 index 或历史
+
+- 未明确要求时，不执行任何会改 Git index 或历史的命令：`git add`、`git reset`、
+  `git restore --staged`、`git commit`、`git push`。
+- 「明确要求」只对当次生效，不延续到下一轮。
+- 工作区里可能同时有别人的改动：只动本任务涉及的文件，不顺手提交、不还原他人的改动。
+- 已有暂存内容保持原样，用来区分「已有改动」和「本次改动」：
+  `git diff` 看工作区、`git diff --cached` 看原有暂存。
+  误操作 index 必须立即说明，不能用 `git reset` 掩盖。
+
+### 提交信息
+
+- 使用中文。第一行是总结，带类型前缀：
+  `feat` / `fix` / `docs` / `refactor` / `test` / `chore` / `perf` / `build`。
+- 需要点明影响范围时用 `type(scope): summary`，scope 用领域或目录名，
+  例如 `fix(chat): 重新生成不再重复写用户消息`。
+- 需要补充时最多 3 行，每行只讲一个（或一组关联的）改动，不超过 120 字；
+  不写「修改了一些问题」「优化代码」这类不改变判断的话。
+- 一个提交只做一件事：能独立回滚的功能点才合成一条，不把无关修复塞进同一条。
+
+### 提交前
+
+- 先跑本文档「动手前必读」里的校验命令，失败不提交。
+- 先 `git status --short` 核对暂存清单，确认没有 `.env`、`node_modules`、
+  `var/`、`dist` 之类的本地文件混进来。
+- 提交后报告 hash 与涉及的文件数，不声称已推送（本仓库尚未配置 remote）。
+
+### 分支
+
+- 当前仓库只有 `main`，没有 home-box-client 的 release / dev / feature 流向，
+  不要照搬或自创分支流。
+- 需要开分支时先问清流向，再动手；不擅自创建、合并或 cherry-pick。

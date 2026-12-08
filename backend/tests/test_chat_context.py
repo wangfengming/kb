@@ -1,6 +1,8 @@
 from kb.chat.utils import (
     MAX_HISTORY_CHARS,
+    SYSTEM_CHAT,
     SYSTEM_KB,
+    UNDERSTAND_PROMPT,
     format_history,
     history_turns,
     system_prompt,
@@ -44,3 +46,15 @@ def test_tool_prompts_do_not_assume_asker_identity():
 
 def test_kb_prompt_requires_parallel_statement_on_conflicting_fields():
     assert "字段之间互相矛盾时并列陈述" in SYSTEM_KB
+
+
+def test_chat_prompt_forbids_unverified_facts():
+    assert "可核实事实" in SYSTEM_CHAT
+    assert "不要编造" in SYSTEM_CHAT
+    assert "不确定" in SYSTEM_CHAT
+    assert "数学计算" in SYSTEM_CHAT
+
+
+def test_understand_prompt_routes_facts_by_source():
+    assert "公开作品" in UNDERSTAND_PROMPT
+    assert "个人人事记录" in UNDERSTAND_PROMPT

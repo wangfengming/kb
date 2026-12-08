@@ -1,8 +1,10 @@
 from kb.chat.utils import (
     MAX_HISTORY_CHARS,
+    SYSTEM_KB,
     format_history,
     history_turns,
     is_followup,
+    system_prompt,
 )
 
 
@@ -45,3 +47,14 @@ def test_format_history_keeps_recent_lines():
     assert "用户：第一问" in text
     assert text.index("用户：第一问") < text.index("助手：第一答")
 
+
+def test_tool_prompts_do_not_assume_asker_identity():
+    for intent in ("kb", "web"):
+        prompt = system_prompt(intent)
+        assert "你不知道提问者是谁" in prompt
+        assert "系统已提供当前用户身份" in prompt
+        assert "不能推断那就是提问者" in prompt
+
+
+def test_kb_prompt_requires_parallel_statement_on_conflicting_fields():
+    assert "字段之间互相矛盾时并列陈述" in SYSTEM_KB

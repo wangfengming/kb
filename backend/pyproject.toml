@@ -18,8 +18,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# 图片型 / 扫描件 PDF 的逐页 OCR（约 15MB 模型，CPU 可跑）
+ocr = ["pypdfium2>=4", "rapidocr>=3", "onnxruntime>=1.20"]
 # 版面/表格/OCR 增强解析，需要同时下载 ~600MB 模型
-heavy = ["docling>=2.15"]
+# onnxruntime 是 docling 走 RapidOCR 的推理后端，缺了 OCR 会直接报错
+heavy = ["docling>=2.15", "onnxruntime>=1.20", "pypdfium2>=4", "rapidocr>=3"]
 
 [build-system]
 requires = ["hatchling"]

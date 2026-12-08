@@ -1,34 +1,15 @@
-"""文档解析：统一成 Block 列表（IR），下游不关心原始格式。"""
+"""文档解析入口：按扩展名分发到各格式解析器，统一产出 IR。"""
 
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
 from pathlib import Path
 
 from kb.common.config import settings
+from kb.common.utils.ir import Block, ParsedDoc, ParseError
+from kb.common.utils.pdf import parse_pdf
 
 log = logging.getLogger(__name__)
-
-
-class ParseError(Exception):
-    """解析失败，消息直接展示给用户。"""
-
-
-@dataclass
-class Block:
-    kind: str  # text | heading | table | list
-    text: str
-    page: int | None = None
-    level: int = 0
-    ocr: bool = False
-
-
-@dataclass
-class ParsedDoc:
-    blocks: list[Block] = field(default_factory=list)
-    page_count: int | None = None
-    ocr_pages: int = 0
 
 
 def parse_document(path: Path, mime: str, name: str) -> ParsedDoc:
@@ -42,118 +23,8 @@ def parse_document(path: Path, mime: str, name: str) -> ParsedDoc:
     if suffix == ".pdf" and settings.pdf_parser == "docling":
         return _parse_docling(path, suffix)
     if suffix == ".pdf":
-        return _parse_pdf(path)
+        return parse_pdf(path)
     raise ParseError(f"不支持的文件类型：{suffix}")
-
-
-# ---------------------------------------------------------------- PDF
-
-
-def _parse_pdf(path: Path) -> ParsedDoc:
-    """pypdf 只取文字层：快、无模型依赖、页码准确。
-
-    需要版面/表格结构或扫描件 OCR 时，把 PDF_PARSER 切到 docling（见 5.1）。
-    """
-    from pypdf import PdfReader
-
-    try:
-        reader = PdfReader(str(path))
-    except Exception as exc:
-        raise ParseError(f"PDF 打开失败：{exc}") from exc
-    if reader.is_encrypted:
-        raise ParseError("PDF 已加密，请去掉密码后再上传")
-
-    parsed = ParsedDoc(page_count=len(reader.pages))
-    for index, page in enumerate(reader.pages, start=1):
-        try:
-            text = page.extract_text() or ""
-        except Exception:  # 单页提取失败不阻断整篇
-            text = ""
-        for paragraph in _paragraphs(text):
-            parsed.blocks.append(Block(kind="text", text=paragraph, page=index))
-
-    if not parsed.blocks:
-        raise ParseError("PDF 没有可提取的文字层，请把 PDF_PARSER 设为 docling 开启 OCR")
-    return parsed
-
-
-SENTENCE_END = "。！？；：.!?;:"
-SHORT_LINE = 12
-WRAP_RATIO = 0.6
-
-
-def _paragraphs(text: str) -> list[str]:
-    """把 PDF 的视觉行还原成段落。
-
-    PDF 文本层只有视觉行，没有段落。全部拼成一串会让正文变成长墙，
-    全按行切又会把一句被排版折断的话拆开。判据依次是：
-
-    1. 空行 —— 段落边界
-    2. 行尾是句末标点或冒号 —— 段落结束
-    3. 行很短 —— 多半是小标题或字段名
-    4. 该行没占满版心（短于本页最长行的 WRAP_RATIO）—— 排版换行，不是断句
-    5. 其余视为续行，接上一段；中文直接相接，西文补空格
-    """
-    raw_lines = text.splitlines()
-    longest = max((len(line.strip()) for line in raw_lines), default=0)
-    merged: list[str] = []
-    buf = ""
-
-    for raw in raw_lines:
-        line = raw.strip()
-        if not line:
-            buf = _flush(merged, buf)
-            continue
-        if not buf:
-            buf = line
-        elif buf[-1].isascii() and line[0].isascii():
-            buf = f"{buf} {line}"
-        else:
-            buf = f"{buf}{line}"
-        if _ends_paragraph(raw, line, longest):
-            buf = _flush(merged, buf)
-    _flush(merged, buf)
-    return _merge_field_lines(merged)
-
-
-def _flush(merged: list[str], buf: str) -> str:
-    if buf.strip():
-        merged.append(buf.strip())
-    return ""
-
-
-def _ends_paragraph(raw: str, line: str, longest: int) -> bool:
-    if line[-1] in SENTENCE_END:
-        return True
-    if len(line) <= SHORT_LINE:
-        return True
-    return longest > 0 and len(line) < longest * WRAP_RATIO
-
-
-def _merge_field_lines(paragraphs: list[str]) -> list[str]:
-    """把连续的短行并成一组，组内用换行分隔。
-
-    简历的联系方式、日期这类是并列字段，逐行成段会变成一堆空行；
-    它们该像表格一样紧贴。以标点结尾的段落是真段落，不参与合并。
-    """
-    merged: list[str] = []
-    group: list[str] = []
-    for text in paragraphs:
-        if len(text) <= SHORT_LINE * 2 and text[-1] not in SENTENCE_END:
-            group.append(text)
-            continue
-        _flush_group(merged, group)
-        merged.append(text)
-    _flush_group(merged, group)
-    return merged
-
-
-def _flush_group(merged: list[str], group: list[str]) -> None:
-    if len(group) == 1:
-        merged.append(group[0])
-    elif group:
-        merged.append("\n".join(group))
-    group.clear()
 
 
 # ---------------------------------------------------------------- PPT

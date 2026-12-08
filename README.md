@@ -117,5 +117,6 @@ cd web && pnpm build
 
 - `DASHSCOPE_API_KEY`：百炼 embedding + rerank
 - `DEEPSEEK_API_KEY`：对话模型 + 联网搜索
-- 扫描件 OCR：`uv sync --extra heavy` + `PDF_PARSER=docling`（需能下载版面模型）
+- 扫描件 / 图片型 PDF：`uv sync --extra ocr`，无文字层的页会自动逐页 OCR（约 15MB 模型）
+- 版面与表格结构：`uv sync --extra heavy` + `PDF_PARSER=docling`（需能下载约 600MB 版面模型）
 

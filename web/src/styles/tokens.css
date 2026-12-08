@@ -60,7 +60,8 @@ body {
 }
 
 ::selection {
-  background: var(--accent-weak);
+  /* 不能用 --accent-weak：用户气泡、选中项本身就是这个底色，选中后看不出高亮 */
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
 }
 
 :focus-visible {

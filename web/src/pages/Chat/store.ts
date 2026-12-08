@@ -78,18 +78,10 @@ function storeWebMode(mode: WebMode): void {
 let controller: AbortController | null = null;
 const changes = createEmitter();
 
-/**
- * 新会话创建时只通知一次，由界面层负责写地址。
- * emitter 不带载荷，id 放在 lastCreatedId 里；订阅方读取它，保持只有一种发布订阅件。
- */
-const created = createEmitter();
-let lastCreatedId: string | null = null;
+/** 新会话创建时通知一次，载荷是会话 id；界面层负责写地址 */
+const created = createEmitter<string>();
 
-export function onConversationCreated(listener: (convId: string) => void): () => void {
-  return created.subscribe(() => {
-    if (lastCreatedId) listener(lastCreatedId);
-  });
-}
+export const onConversationCreated = created.subscribe;
 
 const read = () => state;
 
@@ -163,8 +155,7 @@ function handleEvent(event: StreamEvent, message: string): void {
     // 侧栏立刻出现这一条，不必等下次刷新
     upsertConversation(event.conversation_id, message);
     if (isNew) {
-      lastCreatedId = event.conversation_id;
-      created.emit();
+      created.emit(event.conversation_id);
     }
   } else if (event.type === "meta") {
     setStreamMeta(event.meta);

@@ -63,6 +63,10 @@ memo 生效
 
 store 统一由 `core/emitter.ts` 的 `createEmitter()` + `useSyncExternalStore` 组成，不引入 zustand / TanStack Query。
 
+`createEmitter<T>()` 默认 `T = void`（只通知）。需要在通知里带数据时声明载荷类型，
+例如 `createEmitter<string>()` 后 `export const onCreated = created.subscribe`；
+**不要在模块里另开 `Set` 或存 `lastValue` 变量绕过它**——那会变成第二套订阅机制。
+
 ### 3.1 快照必须是稳定引用
 
 `useSyncExternalStore` 用 `Object.is` 比较 `getSnapshot()` 的返回值。**每次新建对象会抛

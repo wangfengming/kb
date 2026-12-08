@@ -7,6 +7,7 @@ import styles from "./AppNav.module.scss";
 const ITEMS = [
   { to: "/chat", label: "问答" },
   { to: "/documents", label: "文档" },
+  { to: "/memories", label: "记忆" },
 ];
 
 export function AppNav() {

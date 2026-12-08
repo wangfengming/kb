@@ -9,7 +9,8 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from kb.chat import db, service
-from kb.chat.service import ChatEvent, ChatRequest
+from kb.chat.service import ChatRequest
+from kb.chat.utils import ChatEvent
 from kb.common.errors import NotFound
 
 router = APIRouter(prefix="/api", tags=["chat"])
@@ -126,4 +127,3 @@ async def list_messages(
         "messages": [_message_payload(row) for row in ordered],
         "has_more": len(rows) == limit,
     }
-

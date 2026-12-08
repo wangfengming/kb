@@ -8,6 +8,8 @@ import styles from "./Composer.module.scss";
 
 interface Props {
   isPending: boolean;
+  /** 会话历史加载中：此时 conversationId 还没落定，先别发，避免把消息发到新会话 */
+  isLoading: boolean;
   isWebSearchAvailable: boolean;
   webMode: WebMode;
   onSend: (text: string) => void;
@@ -17,6 +19,7 @@ interface Props {
 
 export function Composer({
   isPending,
+  isLoading,
   isWebSearchAvailable,
   webMode,
   onSend,
@@ -27,7 +30,7 @@ export function Composer({
   const isSearchOn = webMode !== "off";
 
   function submit(): void {
-    if (!draft.trim() || isPending) return;
+    if (!draft.trim() || isPending || isLoading) return;
     onSend(draft);
     setDraft("");
   }
@@ -38,7 +41,8 @@ export function Composer({
         <textarea
           className={styles.input}
           value={draft}
-          placeholder="向知识库提问"
+          placeholder={isLoading ? "正在加载会话…" : "向知识库提问"}
+          disabled={isLoading}
           rows={1}
           aria-label="提问内容"
           onChange={(event) => setDraft(event.target.value)}
@@ -67,7 +71,7 @@ export function Composer({
             className={cx(styles.submit, isPending && styles.stop)}
             aria-label={isPending ? "停止生成" : "发送"}
             onClick={isPending ? onStop : submit}
-            disabled={!isPending && !draft.trim()}
+            disabled={!isPending && (!draft.trim() || isLoading)}
           >
             {isPending ? <StopIcon /> : <ArrowUpIcon />}
           </button>

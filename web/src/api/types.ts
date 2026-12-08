@@ -85,6 +85,20 @@ export interface Source {
   url?: string;
 }
 
+export type MemoryKind = "profile" | "preference" | "context";
+
+export interface MemoryRow {
+  id: string;
+  kind: MemoryKind;
+  content: string;
+  is_pinned: boolean;
+  use_count: number;
+  source_conversation_id: string | null;
+  last_used_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface ChatMeta {
   route: "kb" | "web" | "chat";
   reason: string;

@@ -5,6 +5,7 @@ import { DialogHost } from "@/components/DialogHost";
 import { ChatScreen } from "@/pages/Chat/Screen";
 import { DocumentDetailScreen } from "@/pages/Documents/Detail";
 import { DocumentsScreen } from "@/pages/Documents/Screen";
+import { MemoriesScreen } from "@/pages/Memories/Screen";
 
 import styles from "./App.module.scss";
 
@@ -20,6 +21,7 @@ export default function App() {
           <Route path="/conversations" element={<Navigate to="/chat" replace />} />
           <Route path="/documents" element={<DocumentsScreen />} />
           <Route path="/documents/:docId" element={<DocumentDetailScreen />} />
+          <Route path="/memories" element={<MemoriesScreen />} />
           <Route path="*" element={<Navigate to="/chat" replace />} />
         </Routes>
       </main>

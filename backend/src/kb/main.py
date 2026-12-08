@@ -16,6 +16,7 @@ from kb.common.db import close_pool, wait_for_db
 from kb.common.errors import NotFound, Rejected
 from kb.common.service import providers
 from kb.documents.api import router as documents_router
+from kb.memory.api import router as memory_router
 
 log = logging.getLogger(__name__)
 
@@ -42,6 +43,7 @@ app.add_middleware(
 )
 app.include_router(documents_router)
 app.include_router(chat_router)
+app.include_router(memory_router)
 app.include_router(common_api.router)
 
 

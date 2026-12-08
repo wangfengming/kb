@@ -96,7 +96,7 @@ export function useChat(): ChatState {
 
 export async function sendMessage(text: string): Promise<void> {
   const message = text.trim();
-  if (!message || state.pending) return;
+  if (!message || state.pending || state.isLoadingConversation) return;
 
   commit({
     messages: [...state.messages, { id: crypto.randomUUID(), role: "user", content: message }],
@@ -108,7 +108,7 @@ export async function sendMessage(text: string): Promise<void> {
 
 /** 重新生成：丢掉最后一条回答，用同一个问题再要一次 */
 export async function regenerate(): Promise<void> {
-  if (state.pending) return;
+  if (state.pending || state.isLoadingConversation) return;
   const lastUser = [...state.messages].reverse().find((item) => item.role === "user");
   if (!lastUser) return;
   const messages = [...state.messages];

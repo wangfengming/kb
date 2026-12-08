@@ -4,6 +4,7 @@ import asyncpg
 
 from kb.common.db import Conn, get_pool
 from kb.common.utils.chunking import Chunk
+from kb.common.utils.pgvector import vector_literal
 
 DOCUMENT_COLUMNS = """
 id, name, mime, size_bytes, status, progress, error, page_count, ocr_pages,
@@ -185,11 +186,6 @@ async def _insert_chunks(
             for chunk, vector in zip(chunks, vectors, strict=True)
         ],
     )
-
-
-def vector_literal(vector: list[float]) -> str:
-    """halfvec 入参需要文本字面量，asyncpg 不认识该类型。"""
-    return "[" + ",".join(f"{value:.6f}" for value in vector) + "]"
 
 
 async def list_chunks(doc_id: str, limit: int, offset: int) -> list[asyncpg.Record]:

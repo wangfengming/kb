@@ -160,6 +160,7 @@ export function ChatScreen() {
             )}
             <Composer
               isPending={pending}
+              isLoading={isLoadingConversation}
               isWebSearchAvailable={isWebSearchAvailable}
               webMode={webMode}
               onSend={(text) => void sendMessage(text)}

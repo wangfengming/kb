@@ -1,6 +1,7 @@
 # 知识库问答（本地开发版）
 
-上传 PDF / Word / PPT / Excel，异步解析入库，关键词 + 向量混合检索，Agent 对话并给出原文引用。
+上传 PDF / Word / PPT / Excel，异步解析入库，关键词 + 向量混合检索，Agent 对话并给出原文引用；
+跨会话保留用户偏好与背景（自动抽取 + 人工维护）。
 
 架构取舍见 [docs/架构/架构选型.md](docs/架构/架构选型.md)，编码与评审规则见
 [docs/规范/编码规范.md](docs/规范/编码规范.md)。**当前只面向本地调试，不做部署。**
@@ -32,6 +33,11 @@ backend/
       db.py             conversations + messages
       service.py        路由、生成编排
       utils.py          提示词与引用拼装
+    memory/
+      api.py            记忆的列表 / 新增 / 修改 / 删除
+      db.py             memories + 向量召回
+      service.py        召回注入、轮次抽取、上限淘汰
+      utils.py          抽取提示词与解析
   tests/
 web/
   src/
@@ -41,6 +47,7 @@ web/
     pages/
       Chat/{Screen.tsx, components/, utils/, store.ts, stream.ts}
       Documents/{Screen.tsx, components/, utils/, store.ts}
+      Memories/{Screen.tsx, components/, utils/, store.ts}
 docs/                   架构与规范
 scripts/                本地环境脚本
 ```
@@ -76,7 +83,7 @@ pnpm install
 pnpm dev
 ```
 
-前端页面：`/chat` 问答（左侧会话边栏可收起，会话写回 URL，可刷新恢复）、`/documents` 文档管理。旧的 `/conversations` 会跳到问答页，会话列表已并入侧栏。
+前端页面：`/chat` 问答（左侧会话边栏可收起，会话写回 URL，可刷新恢复）、`/documents` 文档管理、`/memories` 长期记忆。旧的 `/conversations` 会跳到问答页，会话列表已并入侧栏。
 
 消息里直接贴链接时会读取该页面（不走搜索）；内网地址会被拒绝。
 
@@ -104,6 +111,10 @@ pnpm dev
 | PATCH | /api/conversations/{id} | 改会话标题 |
 | DELETE | /api/conversations/{id} | 删除会话及其消息 |
 | GET | /api/conversations/{id}/messages | 历史消息，`limit` / `before` 向上翻页 |
+| GET | /api/memories | 长期记忆列表 |
+| POST | /api/memories | 新增记忆 |
+| PATCH | /api/memories/{id} | 改内容 / 类型 / 置顶 |
+| DELETE | /api/memories/{id} | 删除记忆 |
 | GET | /api/health | 依赖与 provider 状态 |
 
 ## 五、校验

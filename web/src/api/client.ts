@@ -4,6 +4,8 @@ import type {
   Doc,
   DocumentContent,
   Health,
+  MemoryKind,
+  MemoryRow,
   MessagePage,
   StreamEvent,
 } from "./types";
@@ -93,6 +95,48 @@ export async function reprocessDocument(id: string): Promise<void> {
     const payload = (await res.json().catch(() => ({}))) as { detail?: string };
     throw new Error(payload.detail ?? "重新处理失败");
   }
+}
+
+export async function listMemories(): Promise<MemoryRow[]> {
+  const res = await fetch("/api/memories");
+  if (!res.ok) throw new Error("记忆加载失败");
+  return (await res.json()) as MemoryRow[];
+}
+
+export async function createMemory(body: {
+  content: string;
+  kind: MemoryKind;
+}): Promise<MemoryRow> {
+  const res = await fetch("/api/memories", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(await _detail(res, "保存记忆失败"));
+  return (await res.json()) as MemoryRow;
+}
+
+export async function updateMemory(
+  id: string,
+  body: { content?: string; kind?: MemoryKind; is_pinned?: boolean },
+): Promise<MemoryRow> {
+  const res = await fetch(`/api/memories/${id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(await _detail(res, "修改记忆失败"));
+  return (await res.json()) as MemoryRow;
+}
+
+export async function deleteMemory(id: string): Promise<void> {
+  const res = await fetch(`/api/memories/${id}`, { method: "DELETE" });
+  if (!res.ok && res.status !== 404) throw new Error("删除记忆失败");
+}
+
+async function _detail(res: Response, fallback: string): Promise<string> {
+  const payload = (await res.json().catch(() => ({}))) as { detail?: string };
+  return payload.detail ?? fallback;
 }
 
 /** fetch 没有上传进度，必须用 XHR */

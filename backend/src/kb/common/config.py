@@ -21,6 +21,12 @@ class Settings(BaseSettings):
     # agent loop 的步数上限；最后一步不带工具，强制收敛出答案
     agent_max_steps: int = 4
 
+    # 长期记忆：跨会话保留用户画像/偏好/关注点，按问题向量召回注入提示词
+    memory_enabled: bool = True
+    memory_top_k: int = 6
+    memory_max_items: int = 200
+    memory_extract_max_tokens: int = 400
+
     # 上传限制（见文档 §10.2）
     max_file_bytes: int = 100 * 1024 * 1024
     max_pdf_pages: int = 300

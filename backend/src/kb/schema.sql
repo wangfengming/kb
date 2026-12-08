@@ -66,3 +66,21 @@ ALTER TABLE messages ADD COLUMN IF NOT EXISTS trace jsonb;
 -- 解析产出的原始 markdown：详情页展示用，chunks 只服务检索
 ALTER TABLE documents ADD COLUMN IF NOT EXISTS markdown text;
 
+-- 长期记忆：跨会话保留的用户画像 / 偏好 / 关注点
+CREATE TABLE IF NOT EXISTS memories (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  kind text NOT NULL,
+  content text NOT NULL,
+  -- 向量服务不可用时允许为空，召回退回按最近使用排序
+  embedding halfvec(1024),
+  is_pinned boolean NOT NULL DEFAULT false,
+  source_conversation_id uuid REFERENCES conversations(id) ON DELETE SET NULL,
+  use_count int NOT NULL DEFAULT 0,
+  last_used_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS memories_vec ON memories USING hnsw (embedding halfvec_cosine_ops);
+CREATE INDEX IF NOT EXISTS memories_kind ON memories (kind, created_at DESC);
+

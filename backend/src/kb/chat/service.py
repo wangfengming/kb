@@ -1,4 +1,4 @@
-"""对话编排：改写 → 意图 → agent loop（工具调用）→ 落库。
+"""对话编排：改写 → 意图 → agent 执行 → 落库。
 
 这里不是固定流水线：意图只决定「给模型哪些工具」，真正的检索/联网由模型自己决定调用，
 每一步都写进 trace 给前端折叠展示。
@@ -6,56 +6,38 @@
 
 from __future__ import annotations
 
-import json
+import asyncio
 import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass, field
 
-from kb.chat import db, tools
+from kb.chat import agent, db
 from kb.chat.tools import Citations
 from kb.chat.utils import (
     GREETING,
     INTENT_PROMPT,
     REWRITE_PROMPT,
+    ChatEvent,
+    ChatRequest,
     Decision,
     Trace,
+    elapsed_ms,
     format_history,
-    history_turns,
     is_followup,
-    system_prompt,
+    web_allowed,
 )
 from kb.common.config import settings
 from kb.common.service import providers, urltool
+from kb.memory import service as memory_service
+from kb.memory.service import Memory
+from kb.memory.utils import render_identity, should_extract
+from kb.memory.utils import summary as memory_summary
 
 log = logging.getLogger(__name__)
 MAX_REWRITE_CHARS = 200
-TRACE_FLUSH_MS = 200
 
-
-@dataclass
-class ChatRequest:
-    """一次对话请求（已通过接口层校验）。"""
-
-    message: str
-    conversation_id: str | None = None
-    doc_ids: list[str] | None = None
-    web_mode: str = "off"
-    regenerate: bool = False
-
-
-@dataclass
-class ChatEvent:
-    """SSE 事件；payload 直接序列化成 data。"""
-
-    kind: str
-    payload: dict
-
-
-@dataclass
-class _Reply:
-    parts: list[str] = field(default_factory=list)
-    stopped: bool = False
+# 后台记忆抽取任务：不留引用的话，任务对象可能被 GC 提前回收
+_background: set[asyncio.Task] = set()
 
 
 async def stream_reply(
@@ -78,31 +60,47 @@ async def stream_reply(
     intent_step = trace.add("thinking", "判断意图", "正在识别问题类型…")
     yield ChatEvent("trace", trace.payload())
 
-    question, rewritten = await _standalone_question(history, request.message, rewrite_step)
+    identity: list[Memory] = []
+    if rewrite_step:
+        try:
+            identity = await memory_service.identity()
+        except Exception as exc:  # noqa: BLE001 - 记忆是增强项，读不到也要能改写
+            log.warning("长期记忆身份读取失败：%s", exc)
+    question, rewritten = await _standalone_question(
+        history, request.message, rewrite_step, identity
+    )
     if not request.regenerate:
         await db.add_user_message(conv_id, request.message, rewritten)
     # 重新生成会覆盖上一条回答；只有本次生成成功时才丢弃旧的
     superseded = await db.last_assistant_id(conv_id) if request.regenerate else None
 
-    reply = _Reply()
     try:
         decision = await _intent(question, request, intent_step)
+        memories = await _recall_memories(question, trace)
         yield ChatEvent("trace", trace.payload())
         yield ChatEvent("meta", _meta_payload(decision, citations))
 
-        async for event in _agent_loop(
-            question, history, decision, request, trace, citations, reply, is_disconnected
-        ):
+        turn = agent.Turn(
+            question=question,
+            history=history,
+            decision=decision,
+            request=request,
+            trace=trace,
+            citations=citations,
+            memories=memories,
+        )
+        async for event in agent.stream(turn, is_disconnected):
             yield event
-        if reply.stopped:
+        if turn.reply.stopped:
             return
 
         # 工具结果在生成过程中才确定，收尾时再补一次 meta，前端引用面板才是全的
         yield ChatEvent("meta", _meta_payload(decision, citations))
-        content = "".join(reply.parts)
+        content = "".join(turn.reply.parts)
         await _persist(conv_id, decision, citations, content, trace)
         if superseded is not None:
             await db.delete_message(superseded)
+        _schedule_remember(conv_id, request.message, content)
         yield ChatEvent("trace", trace.payload())
         yield ChatEvent("done", {"conversation_id": conv_id, "content": content})
     except providers.ProviderError as exc:
@@ -121,12 +119,12 @@ async def _intent(question: str, request: ChatRequest, step) -> Decision:
     rule = _rule_intent(question, request.web_mode)
     if rule is not None:
         step.detail = f"{rule.reason}，直接路由到 {rule.intent}"
-        step.duration_ms = _elapsed(started)
+        step.duration_ms = elapsed_ms(started)
         return rule
 
     intent, confidence, reason = await _classify(question)
-    step.duration_ms = _elapsed(started)
-    if intent == "web" and not _web_allowed(request.web_mode):
+    step.duration_ms = elapsed_ms(started)
+    if intent == "web" and not web_allowed(request.web_mode):
         step.detail = f"判为 web（{confidence:.2f}）：{reason}；但联网未开启，改为检索知识库"
         return Decision("kb", "联网未开启，回退知识库", confidence)
     step.detail = f"判为 {intent}（置信度 {confidence:.2f}）：{reason}"
@@ -140,7 +138,7 @@ def _rule_intent(message: str, web_mode: str) -> Decision | None:
         return Decision("web", "消息里给了链接", 1.0)
     if web_mode != "force":
         return None
-    if _web_allowed(web_mode):
+    if web_allowed(web_mode):
         return Decision("web", "用户要求强制联网", 1.0)
     return Decision("chat", "未开启联网能力", 1.0)
 
@@ -165,177 +163,37 @@ async def _classify(message: str) -> tuple[str, float, str]:
     return intent, confidence, str(data.get("reason") or "规则兜底")
 
 
-def _web_allowed(web_mode: str) -> bool:
-    """联网是策略层：off 就不给工具，auto/force 才暴露。"""
-    return settings.web_search_enabled and bool(settings.deepseek_api_key) and web_mode != "off"
-
-
-def _tool_names(intent: str, web_mode: str) -> list[str]:
-    if intent == "chat":
+async def _recall_memories(question: str, trace: Trace) -> list[Memory]:
+    """召回长期记忆；失败只降级这一层，不阻断回答。"""
+    if not settings.memory_enabled:
         return []
-    if intent == "kb":
-        names = ["search_knowledge"]
-        if _web_allowed(web_mode):
-            names.append("web_search")
-        return names
-    if _web_allowed(web_mode):
-        return ["web_search", "read_url"]
-    return []
-
-
-# ---------------------------------------------------------------- agent loop
-
-
-async def _agent_loop(
-    question: str,
-    history: list[dict],
-    decision: Decision,
-    request: ChatRequest,
-    trace: Trace,
-    citations: Citations,
-    reply: _Reply,
-    is_disconnected: Callable[[], Awaitable[bool]],
-) -> AsyncIterator[ChatEvent]:
-    """模型自己决定调什么工具，循环到它给出回答或达到步数上限。
-
-    最后一步强制不带工具，保证一定能收敛出答案并恢复流式输出。
-    """
-    messages = await _seed_messages(question, history, decision, request, trace, citations)
-    if trace.steps:
-        yield ChatEvent("trace", trace.payload())
-    names = _tool_names(decision.intent, request.web_mode)
-    specs = tools.specs_for(names)
-    max_steps = max(1, settings.agent_max_steps)
-
-    for step in range(max_steps):
-        can_call = bool(specs) and step < max_steps - 1
-        round_start = len(reply.parts)
-        calls: list[dict] = []
-        async for event in _one_round(messages, specs if can_call else None, reply, trace):
-            if event.kind == "tool_calls":
-                calls = event.payload["calls"]
-            else:
-                yield event
-
-        if not calls:
-            break
-
-        # 这一轮转为工具调用：把已经流出去的文字撤回，改记到轨迹里，避免它混进最终回答
-        spoken = "".join(reply.parts[round_start:])
-        if spoken:
-            del reply.parts[round_start:]
-            trace.add("thinking", "模型说明", spoken[:600])
-            yield ChatEvent("retract", {})
-        messages.append(_assistant_turn(spoken, calls))
-        async for event in _run_tools(calls, messages, citations, trace, request.doc_ids):
-            yield event
-
-
-async def _one_round(
-    messages: list[dict],
-    specs: list[dict] | None,
-    reply: _Reply,
-    trace: Trace,
-) -> AsyncIterator[ChatEvent]:
-    """跑一轮模型；推理内容实时进轨迹，正文一律直接流出去。"""
-    reasoning: list[str] = []
-    last_flush = 0.0
-
-    async for kind, payload in providers.stream_chat_with_tools(messages, specs):
-        if kind == "reasoning":
-            reasoning.append(str(payload))
-            now = time.perf_counter()
-            if (now - last_flush) * 1000 >= TRACE_FLUSH_MS:
-                last_flush = now
-                _set_reasoning(trace, reasoning)
-                yield ChatEvent("trace", trace.payload())
-        elif kind == "content":
-            text = str(payload)
-            reply.parts.append(text)
-            yield ChatEvent("token", {"text": text})
-        elif kind == "tool_calls":
-            yield ChatEvent("tool_calls", {"calls": payload})
-
-    if reasoning:
-        _set_reasoning(trace, reasoning)
-        yield ChatEvent("trace", trace.payload())
-
-
-async def _run_tools(
-    calls: list[dict],
-    messages: list[dict],
-    citations: Citations,
-    trace: Trace,
-    doc_ids: list[str] | None,
-) -> AsyncIterator[ChatEvent]:
-    for call in calls:
-        name = call["function"]["name"]
-        label = tools.TOOL_LABELS.get(name, name)
-        args = _args_label(call["function"]["arguments"])
-        # 先推一条"执行中"，工具一结束再推最终耗时：前端能看到这一步正在进行
-        step = trace.add("tool", label, f"{args}\n正在执行…")
-        yield ChatEvent("trace", trace.payload())
-
-        started = time.perf_counter()
-        outcome = await tools.run(name, call["function"]["arguments"], citations, doc_ids)
-        step.detail = f"{args}\n{outcome.summary}"
-        step.duration_ms = _elapsed(started)
-        messages.append(
-            {"role": "tool", "tool_call_id": call["id"], "content": outcome.text}
-        )
-        yield ChatEvent("trace", trace.payload())
-
-
-def _args_label(raw: str) -> str:
-    try:
-        args = json.loads(raw or "{}")
-    except json.JSONDecodeError:
-        return raw[:200]
-    return "，".join(f"{key}={value}" for key, value in args.items())[:200]
-
-
-def _assistant_turn(content: str, calls: list[dict]) -> dict:
-    return {"role": "assistant", "content": content or None, "tool_calls": calls}
-
-
-async def _seed_messages(
-    question: str,
-    history: list[dict],
-    decision: Decision,
-    request: ChatRequest,
-    trace: Trace,
-    citations: Citations,
-) -> list[dict]:
-    """system + 历史 + 本轮问题；用户给了链接就先替他读掉，省一轮工具调用。"""
-    messages = [{"role": "system", "content": system_prompt(decision.intent)}]
-    messages.extend(history_turns(history))
-    messages.append({"role": "user", "content": question})
-
-    url = urltool.extract_url(question)
-    if not url or "read_url" not in _tool_names(decision.intent, request.web_mode):
-        return messages
-
-    call_id = "seed-read-url"
-    args = json.dumps({"url": url}, ensure_ascii=False)
     started = time.perf_counter()
-    outcome = await tools.run("read_url", args, citations, request.doc_ids)
-    trace.add("tool", "读取链接", f"{url}\n{outcome.summary}", _elapsed(started))
-    call = {"id": call_id, "type": "function", "function": {"name": "read_url", "arguments": args}}
-    messages.append(
-        _assistant_turn("", [call])
-    )
-    messages.append({"role": "tool", "tool_call_id": call_id, "content": outcome.text})
-    return messages
+    try:
+        items = await memory_service.recall(question)
+        detail = memory_summary(items)
+    except Exception as exc:  # noqa: BLE001 - 记忆是增强项，任何失败都不能影响回答
+        log.warning("长期记忆召回失败：%s", exc)
+        items, detail = [], f"召回失败，本轮不使用记忆：{exc}"
+    trace.add("thinking", "回忆长期记忆", detail, elapsed_ms(started))
+    return items
 
 
-def _set_reasoning(trace: Trace, parts: list[str]) -> None:
-    """推理内容边到边覆盖同一条步骤，前端只做替换。"""
-    text = "".join(parts).strip()
-    for step in trace.steps:
-        if step.title == "模型推理":
-            step.detail = text
-            return
-    trace.add("thinking", "模型推理", text)
+def _schedule_remember(conv_id: str, message: str, answer: str) -> None:
+    """抽取放在回答完成后后台跑：记忆是增强项，不能拖住 SSE 的 done。"""
+    if not settings.memory_enabled or not should_extract(message) or not answer.strip():
+        return
+    task = asyncio.create_task(memory_service.remember_turn(message, answer, conv_id))
+    _background.add(task)
+    task.add_done_callback(_remember_done)
+
+
+def _remember_done(task: asyncio.Task) -> None:
+    _background.discard(task)
+    if task.cancelled():
+        return
+    error = task.exception()
+    if error is not None:
+        log.warning("长期记忆抽取失败：%s", error)
 
 
 async def _persist(
@@ -352,10 +210,6 @@ async def _persist(
             "trace": trace.payload(),
         },
     )
-
-
-def _elapsed(started: float) -> int:
-    return int((time.perf_counter() - started) * 1000)
 
 
 def _sources_payload(citations: Citations) -> list[dict]:
@@ -375,7 +229,7 @@ def _meta_payload(decision: Decision, citations: Citations) -> dict:
 
 
 async def _standalone_question(
-    history: list[dict], message: str, step
+    history: list[dict], message: str, step, identity: list[Memory]
 ) -> tuple[str, str | None]:
     """追问改写成独立问题；失败或不需要改写时原样使用。step 为 None 表示不必改写。"""
     if step is None:
@@ -383,18 +237,22 @@ async def _standalone_question(
     started = time.perf_counter()
     try:
         raw = await providers.complete_text(
-            REWRITE_PROMPT.format(history=format_history(history), question=message),
+            REWRITE_PROMPT.format(
+                history=format_history(history),
+                identity=render_identity(identity),
+                question=message,
+            ),
             settings.llm_classifier_model,
             max_tokens=96,
         )
     except providers.ProviderError as exc:
         log.warning("追问改写失败，按原问题检索：%s", exc)
         step.detail = f"失败，按原问题处理：{exc}"
-        step.duration_ms = _elapsed(started)
+        step.duration_ms = elapsed_ms(started)
         return message, None
 
     rewritten = raw.strip().strip("\"'“”「」\n ")
-    elapsed = _elapsed(started)
+    elapsed = elapsed_ms(started)
     if not rewritten or len(rewritten) > MAX_REWRITE_CHARS or rewritten == message.strip():
         step.detail = "问题已可独立理解，保持原样"
         step.duration_ms = elapsed
@@ -403,4 +261,3 @@ async def _standalone_question(
     step.detail = f"{message} → {rewritten}"
     step.duration_ms = elapsed
     return rewritten, rewritten
-

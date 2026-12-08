@@ -280,7 +280,8 @@ async def _stub_stream(messages: list[dict]) -> AsyncIterator[str]:
         yield text[i : i + 12]
 
 
-async def complete_json(prompt: str, model: str | None = None) -> dict:
+async def complete_json(prompt: str, model: str | None = None, max_tokens: int = 64) -> dict:
+    """单轮 JSON 补全；分类只输出几个字段，记忆抽取需要更大的上限。"""
     if settings.llm_provider == "stub":
         return {}
     if not settings.deepseek_api_key:
@@ -291,7 +292,7 @@ async def complete_json(prompt: str, model: str | None = None) -> dict:
         "model": model or settings.llm_classifier_model,
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0,
-        "max_tokens": 64,
+        "max_tokens": max_tokens,
         "response_format": {"type": "json_object"},
     }
     data = await _post_json(url, body, headers, what="分类模型")

@@ -1,0 +1,150 @@
+/* 面板行高与轨道刻度间距必须一致：面板展开时正好盖住轨道，原来的刻度位置直接落成行 */
+$turn-row: 30px;
+
+.spot {
+  position: absolute;
+  top: 0;
+  /* 让开正文列表自身的滚动条，不让刻度压在滚动条上 */
+  right: var(--space-3);
+  bottom: 0;
+  width: var(--space-6);
+  z-index: 20;
+  /* 只有轨道和面板本身接收指针，空白处不挡正文选择 */
+  pointer-events: none;
+}
+
+/* 收起态：一根根等距刻度；展开时被面板原地覆盖，刻度位置不跳 */
+.rail {
+  position: absolute;
+  top: 50%;
+  right: var(--space-1);
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: var(--space-5);
+  max-height: calc(100% - var(--space-6));
+  padding: var(--space-4) 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  pointer-events: auto;
+
+  &::-webkit-scrollbar {
+    width: 0;
+  }
+}
+
+.tick {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 100%;
+  height: $turn-row;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+
+  &:hover .bar {
+    background: var(--muted);
+  }
+
+  /* 轨道宽度就是命中区宽度，焦点环内收才不会左右被裁掉 */
+  &:focus-visible {
+    outline-offset: -2px;
+  }
+}
+
+.bar {
+  width: 8px;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--line-strong);
+  transition: width 120ms ease, height 120ms ease, background-color 120ms ease;
+}
+
+.tickActive .bar {
+  width: 12px;
+  height: 3px;
+  background: var(--accent);
+}
+
+.panel {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  transform: translateY(-50%);
+  width: 240px;
+  max-height: min(66vh, 100%);
+  padding: var(--space-4) 0;
+  overflow-y: auto;
+  /* 滚动条常驻占位，刻度不会因为有没有滚动条而左右跳 */
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+  pointer-events: auto;
+
+  /* 比全局滚动条更细：刻度列要贴着卡片右缘，留太宽的滚动条会把刻度推开 */
+  &::-webkit-scrollbar {
+    width: 6px;
+  }
+
+  &::-webkit-scrollbar-thumb {
+    border: none;
+    border-radius: 6px;
+    background: var(--line-strong);
+    background-clip: border-box;
+  }
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  width: 100%;
+  height: $turn-row;
+  padding: 0 var(--space-1) 0 var(--space-4);
+  border: none;
+  background: transparent;
+  cursor: pointer;
+
+  &:hover {
+    background: var(--surface-sunken);
+  }
+}
+
+.rowText {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dash {
+  flex: none;
+  width: 8px;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--line-strong);
+  transition: width 120ms ease, height 120ms ease, background-color 120ms ease;
+}
+
+.rowActive .rowText {
+  color: var(--accent);
+}
+
+.rowActive .dash {
+  width: 12px;
+  height: 3px;
+  background: var(--accent);
+}

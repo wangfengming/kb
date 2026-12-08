@@ -24,7 +24,8 @@ export const MessageBubble = memo(function MessageBubble({
 
   if (message.role === "user") {
     return (
-      <article className={styles.user}>
+      // 轮次指示器靠这个属性在滚动容器里量位置
+      <article className={styles.user} data-turn-anchor={message.id}>
         <p className={styles.plain}>{message.content}</p>
       </article>
     );

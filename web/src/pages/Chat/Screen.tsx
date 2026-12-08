@@ -9,6 +9,7 @@ import { Composer } from "./components/Composer";
 import { MessageList } from "./components/MessageList";
 import { SearchDialog } from "./components/SearchDialog";
 import { SourcePanel } from "./components/SourcePanel";
+import { TurnIndicator } from "./components/TurnIndicator";
 import {
   loadConversation,
   loadHealth,
@@ -202,6 +203,8 @@ export function ChatScreen() {
               onWebModeChange={setWebMode}
             />
           </div>
+          {/* 换会话重置当前轮；同一会话加载更早消息时保持当前阅读位置 */}
+          {!sources && <TurnIndicator key={conversationId ?? "new"} messages={messages} scrollRef={scrollRef} />}
           {sources && <SourcePanel sources={sources} onClose={closeSources} />}
         </div>
       </div>

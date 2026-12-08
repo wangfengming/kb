@@ -80,6 +80,8 @@
   width: 100%;
   max-width: 1000px;
   margin: 0 auto;
+  /* 轮次指示器贴右侧浮在正文之外 */
+  position: relative;
 }
 
 .column {

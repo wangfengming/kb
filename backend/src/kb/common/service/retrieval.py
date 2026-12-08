@@ -9,7 +9,7 @@ from dataclasses import dataclass
 import asyncpg
 
 from kb.common.config import settings
-from kb.common.db import get_pool
+from kb.common.db import Conn, get_pool
 from kb.common.service import providers
 
 _CJK = re.compile(r"[\u4e00-\u9fff]+")
@@ -78,7 +78,7 @@ def _escape_like(value: str) -> str:
 
 
 async def keyword_search(
-    conn: asyncpg.Connection, query: str, doc_ids: list[str] | None, limit: int
+    conn: Conn, query: str, doc_ids: list[str] | None, limit: int
 ) -> list[Hit]:
     """关键词召回；无可用 2-gram 时返回空。"""
     patterns = kw_patterns(query)
@@ -89,7 +89,7 @@ async def keyword_search(
 
 
 async def vector_search(
-    conn: asyncpg.Connection, vec: list[float], doc_ids: list[str] | None, limit: int
+    conn: Conn, vec: list[float], doc_ids: list[str] | None, limit: int
 ) -> list[Hit]:
     """向量召回；过滤条件会削弱 HNSW，需放开迭代扫描。"""
     literal = "[" + ",".join(f"{value:.6f}" for value in vec) + "]"

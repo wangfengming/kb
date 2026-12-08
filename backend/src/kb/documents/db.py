@@ -2,7 +2,7 @@
 
 import asyncpg
 
-from kb.common.db import get_pool
+from kb.common.db import Conn, get_pool
 from kb.common.utils.chunking import Chunk
 
 DOCUMENT_COLUMNS = """
@@ -161,7 +161,7 @@ async def load_content(doc_id: str) -> dict | None:
 
 
 async def _insert_chunks(
-    conn: asyncpg.Connection,
+    conn: Conn,
     doc_id: str,
     chunks: list[Chunk],
     vectors: list[list[float]],

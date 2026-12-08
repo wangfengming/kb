@@ -1,5 +1,7 @@
 """conversations / messages 的读写。"""
 
+import uuid
+
 import asyncpg
 
 from kb.common.db import get_pool
@@ -13,7 +15,7 @@ async def ensure_conversation(conv_id: str | None, title: str) -> str:
     async with pool.acquire() as conn:
         if conv_id and await conn.fetchval("SELECT 1 FROM conversations WHERE id=$1", conv_id):
             return conv_id
-        new_id = conv_id or await _new_conversation_id(conn)
+        new_id = conv_id or _new_conversation_id()
         await conn.execute(
             "INSERT INTO conversations (id, title) VALUES ($1,$2) ON CONFLICT (id) DO NOTHING",
             new_id,
@@ -22,8 +24,9 @@ async def ensure_conversation(conv_id: str | None, title: str) -> str:
         return new_id
 
 
-async def _new_conversation_id(conn: asyncpg.Connection) -> str:
-    return await conn.fetchval("SELECT gen_random_uuid()::text")
+def _new_conversation_id() -> str:
+    """本地生成 uuid4：数据库不会返回 NULL，也不必为拿随机数多跑一次往返。"""
+    return str(uuid.uuid4())
 
 
 async def add_user_message(conv_id: str, content: str, rewritten_query: str | None) -> None:

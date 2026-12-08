@@ -5,8 +5,12 @@ import json
 from pathlib import Path
 
 import asyncpg
+from asyncpg.pool import PoolConnectionProxy
 
 from kb.common.config import settings
+
+# pool.acquire() 交出的是代理对象，不是 Connection，两者都要能传进来
+Conn = asyncpg.Connection | PoolConnectionProxy
 
 _pool: asyncpg.Pool | None = None
 

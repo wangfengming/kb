@@ -1,0 +1,101 @@
+.root {
+  position: relative;
+  display: inline-flex;
+  margin-left: auto;
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  cursor: default;
+
+  &:hover {
+    background: var(--surface-sunken);
+  }
+}
+
+.track {
+  stroke: var(--line);
+}
+
+.value {
+  stroke: var(--accent);
+  transition: stroke-dashoffset 0.3s ease, stroke 0.2s ease;
+}
+
+.due {
+  stroke: var(--warn);
+}
+
+.tip {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 10px);
+  z-index: 20;
+  width: 240px;
+  padding: var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+  color: var(--ink-soft);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(4px);
+  transition: opacity 0.12s ease, transform 0.12s ease, visibility 0.12s;
+  /* 提示层不接收指针，否则会把 hover 从按钮上抢走，出现闪动 */
+  pointer-events: none;
+}
+
+.root:hover .tip,
+.root:focus-within .tip {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
+}
+
+.head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin: 0 0 var(--space-1);
+  color: var(--ink);
+  font-size: var(--text-sm);
+}
+
+.head strong {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin: 0;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.warn {
+  color: var(--warn);
+}
+
+.divider {
+  height: 1px;
+  margin: var(--space-2) 0;
+  background: var(--line);
+}

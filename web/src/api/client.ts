@@ -1,6 +1,7 @@
 import type {
   Chunk,
   ConversationRow,
+  ConversationUsage,
   Doc,
   DocumentContent,
   Health,
@@ -26,6 +27,12 @@ export async function listMessages(
   const res = await fetch(`/api/conversations/${convId}/messages?${params}`);
   if (!res.ok) throw new Error("会话加载失败");
   return (await res.json()) as MessagePage;
+}
+
+export async function getConversationUsage(convId: string): Promise<ConversationUsage> {
+  const res = await fetch(`/api/conversations/${convId}/usage`);
+  if (!res.ok) throw new Error("会话用量加载失败");
+  return (await res.json()) as ConversationUsage;
 }
 
 export async function listConversations(query = ""): Promise<ConversationRow[]> {
@@ -240,6 +247,8 @@ function _dispatch(frame: string, onEvent: (event: StreamEvent) => void): void {
     onEvent({ type: "retract" });
   } else if (event === "token") {
     onEvent({ type: "token", text: data.text });
+  } else if (event === "usage") {
+    onEvent({ type: "usage", usage: data as ConversationUsage });
   } else if (event === "done") {
     onEvent({ type: "done", content: data.content });
   } else if (event === "error") {

@@ -8,6 +8,19 @@ from kb.common.db import get_pool
 
 HISTORY_LIMIT = 100
 
+# 累计用量只做加法：重新生成/删除消息不应改写已经发生的模型花费
+_UPSERT_USAGE_SQL = """
+INSERT INTO conversation_usage
+  (conversation_id, input_tokens, output_tokens, cache_hit_tokens, cache_miss_tokens)
+VALUES ($1,$2,$3,$4,$5)
+ON CONFLICT (conversation_id) DO UPDATE SET
+  input_tokens = conversation_usage.input_tokens + EXCLUDED.input_tokens,
+  output_tokens = conversation_usage.output_tokens + EXCLUDED.output_tokens,
+  cache_hit_tokens = conversation_usage.cache_hit_tokens + EXCLUDED.cache_hit_tokens,
+  cache_miss_tokens = conversation_usage.cache_miss_tokens + EXCLUDED.cache_miss_tokens,
+  updated_at = now()
+"""
+
 
 async def ensure_conversation(conv_id: str | None, title: str) -> str:
     """返回可用的会话 id；不存在或未传入时新建。"""
@@ -51,25 +64,37 @@ async def set_rewritten_query(message_id: int, rewritten: str) -> None:
         )
 
 
-async def add_assistant_message(conv_id: str, content: str, route: str, meta: dict) -> None:
-    """助手消息；带上路由、引用与各阶段耗时。"""
+async def add_assistant_message(
+    conv_id: str, content: str, route: str, meta: dict, usage: dict
+) -> None:
+    """助手消息与本轮用量同事务；消息写失败时不能把用量计入会话。"""
     pool = await get_pool()
     async with pool.acquire() as conn:
-        await conn.execute(
-            """INSERT INTO messages
-               (conversation_id, role, content, route, confidence, route_reason,
-                probe_top1, sources, trace, latency_ms)
-               VALUES ($1,'assistant',$2,$3,$4,$5,$6,$7,$8,$9)""",
-            conv_id,
-            content,
-            route,
-            meta.get("confidence"),
-            meta.get("reason"),
-            meta.get("probe_top1"),
-            meta.get("sources") or [],
-            meta.get("trace"),
-            meta.get("latency_ms"),
-        )
+        async with conn.transaction():
+            await conn.execute(
+                """INSERT INTO messages
+                   (conversation_id, role, content, route, confidence, route_reason,
+                    probe_top1, sources, trace, latency_ms, usage)
+                   VALUES ($1,'assistant',$2,$3,$4,$5,$6,$7,$8,$9,$10)""",
+                conv_id,
+                content,
+                route,
+                meta.get("confidence"),
+                meta.get("reason"),
+                meta.get("probe_top1"),
+                meta.get("sources") or [],
+                meta.get("trace"),
+                meta.get("latency_ms"),
+                usage,
+            )
+            await conn.execute(
+                _UPSERT_USAGE_SQL,
+                conv_id,
+                usage.get("prompt_tokens", 0),
+                usage.get("completion_tokens", 0),
+                usage.get("prompt_cache_hit_tokens", 0),
+                usage.get("prompt_cache_miss_tokens", 0),
+            )
 
 
 async def add_memory_update(conv_id: str, update: str, snapshot: dict, seen: dict) -> None:
@@ -159,26 +184,63 @@ async def save_summary_state(conv_id: str, summary: str, upto: int) -> None:
         )
 
 
-async def load_messages_for_summary(
-    conv_id: str, upto: int, keep_last: int, limit: int
-) -> list[asyncpg.Record]:
-    """取「已摘要之后、最近 keep_last 条之前」的消息，用于滚动摘要。"""
+async def load_retained_messages(conv_id: str, upto: int) -> list[asyncpg.Record]:
+    """摘要之后仍在上下文里的消息；早于摘要的 system 记忆更新也会保留。
+
+    与 load_history 的取数范围一致，自动压缩判断和用量展示共用这一份口径。
+    """
     pool = await get_pool()
     async with pool.acquire() as conn:
-        return await conn.fetch(
+        rows = await conn.fetch(
             """SELECT id, role, content FROM messages
-               WHERE conversation_id=$1 AND role <> 'system' AND id > $2
-                 AND id <= COALESCE((
-                   SELECT id FROM messages
-                   WHERE conversation_id=$1 AND role <> 'system'
-                   ORDER BY id DESC OFFSET $3 LIMIT 1
-                 ), 0)
-               ORDER BY id ASC LIMIT $4""",
+               WHERE conversation_id=$1 AND (id > $2 OR role='system')
+               ORDER BY id DESC LIMIT $3""",
             conv_id,
             upto,
-            keep_last,
-            limit,
+            HISTORY_LIMIT,
         )
+    return list(reversed(rows))
+
+
+async def load_usage_context(conv_id: str) -> tuple[str, list[str]] | None:
+    """取摘要与保留上下文的正文；会话不存在返回 None。
+
+    一条 SQL 完成，保证摘要水位和消息列表来自同一快照。
+    """
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            """SELECT c.summary,
+                      COALESCE(array_agg(m.content ORDER BY m.id)
+                               FILTER (WHERE m.content IS NOT NULL), '{}'::text[]) AS contents
+                 FROM conversations c
+                 LEFT JOIN LATERAL (
+                   SELECT id, content FROM messages
+                    WHERE conversation_id = c.id
+                      AND (id > COALESCE(c.summary_upto, 0) OR role = 'system')
+                    ORDER BY id DESC
+                    LIMIT $2
+                 ) m ON true
+                WHERE c.id = $1
+                GROUP BY c.id, c.summary""",
+            conv_id,
+            HISTORY_LIMIT,
+        )
+    if row is None:
+        return None
+    return row["summary"] or "", list(row["contents"] or [])
+
+
+async def load_usage(conv_id: str) -> dict | None:
+    """会话累计用量；没有记录时返回 None，由调用方补 0。"""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            """SELECT input_tokens, output_tokens, cache_hit_tokens, cache_miss_tokens
+               FROM conversation_usage WHERE conversation_id=$1""",
+            conv_id,
+        )
+    return dict(row) if row else None
 
 
 async def last_assistant_id(conv_id: str) -> int | None:

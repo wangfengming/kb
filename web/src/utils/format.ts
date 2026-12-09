@@ -3,6 +3,18 @@ export function formatSize(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
+/** token 数按 k/M 缩写；万位以内保留一位小数，十万位起取整，避免读数过长。 */
+export function formatTokens(count: number): string {
+  const value = Math.max(0, Math.round(count));
+  if (value < 1000) return String(value);
+  // 先按 k 取整再判单位，避免 999_999 输出成 1000k
+  const thousands = Math.round(value / 1000);
+  if (thousands < 1000) {
+    return value < 100_000 ? `${(value / 1000).toFixed(1)}k` : `${thousands}k`;
+  }
+  return `${(value / 1_000_000).toFixed(1)}M`;
+}
+
 /**
  * 时长统一按秒输出，保留一位小数：3.2秒 / 5分钟3.2秒 / 1小时10分钟10.5秒。
  *

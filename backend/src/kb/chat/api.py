@@ -9,6 +9,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from kb.chat import db, service
+from kb.chat import usage as usage_service
 from kb.chat.service import ChatRequest
 from kb.chat.utils import ChatEvent
 from kb.common.errors import NotFound
@@ -100,6 +101,15 @@ async def delete_conversation(conv_id: str) -> Response:
     if not await db.delete_conversation(conv_id):
         raise NotFound("会话不存在")
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/conversations/{conv_id}/usage")
+async def get_conversation_usage(conv_id: str) -> dict:
+    """当前上下文水位与本会话累计 token；输入区环形图标用。"""
+    snapshot = await usage_service.snapshot(conv_id)
+    if snapshot is None:
+        raise NotFound("会话不存在")
+    return snapshot
 
 
 def _message_payload(row) -> dict:

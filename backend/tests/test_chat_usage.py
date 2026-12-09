@@ -1,0 +1,120 @@
+import asyncio
+
+from kb.chat import usage
+from kb.common.config import settings
+
+
+def test_merge_usage_sums_agent_rounds_and_intent_call():
+    merged = usage.merge_usage(
+        {"prompt_tokens": 100, "completion_tokens": 10, "prompt_cache_hit_tokens": 60},
+        {
+            "prompt_tokens": 300,
+            "completion_tokens": 50,
+            "total_tokens": 350,
+            "prompt_cache_hit_tokens": 200,
+            "prompt_cache_miss_tokens": 100,
+        },
+    )
+
+    assert merged["prompt_tokens"] == 400
+    assert merged["completion_tokens"] == 60
+    assert merged["total_tokens"] == 460
+    assert merged["prompt_cache_hit_tokens"] == 260
+    # 第一段没给 miss，用 100-60 补出来
+    assert merged["prompt_cache_miss_tokens"] == 140
+
+
+def test_merge_usage_ignores_unknown_and_non_int_values():
+    merged = usage.merge_usage(
+        {"prompt_tokens": True, "completion_tokens": "10", "prompt_cache_hit_tokens": 0},
+        None,
+        {"prompt_tokens": 8},
+    )
+
+    assert merged["prompt_tokens"] == 8
+    assert merged["completion_tokens"] == 0
+    assert merged["prompt_cache_miss_tokens"] == 8
+
+
+def test_context_payload_reports_distance_to_compaction(monkeypatch):
+    monkeypatch.setattr(settings, "context_high_watermark_tokens", 100)
+    monkeypatch.setattr(settings, "context_hard_ceiling_tokens", 400)
+
+    payload = usage.context_payload("摘要", ["abcd", "中文"])
+
+    assert payload["used_tokens"] == 5
+    assert payload["compaction_at_tokens"] == 100
+    assert payload["hard_ceiling_tokens"] == 400
+    assert payload["remaining_tokens"] == 95
+    assert payload["ratio"] == 0.05
+
+
+def test_context_payload_does_not_hide_overflow(monkeypatch):
+    monkeypatch.setattr(settings, "context_high_watermark_tokens", 10)
+    monkeypatch.setattr(settings, "context_hard_ceiling_tokens", 40)
+
+    payload = usage.context_payload("中" * 25, [])
+
+    assert payload["used_tokens"] == 25
+    assert payload["remaining_tokens"] == 0
+    assert payload["ratio"] == 2.5
+
+
+def test_cumulative_payload_computes_cache_hit_rate():
+    payload = usage.cumulative_payload(
+        {
+            "input_tokens": 1000,
+            "output_tokens": 200,
+            "cache_hit_tokens": 750,
+            "cache_miss_tokens": 250,
+        }
+    )
+
+    assert payload["input_tokens"] == 1000
+    assert payload["output_tokens"] == 200
+    assert payload["cache_hit_ratio"] == 0.75
+
+
+def test_cumulative_payload_without_usage_is_all_zero():
+    payload = usage.cumulative_payload(None)
+
+    assert payload["input_tokens"] == 0
+    assert payload["cache_hit_ratio"] == 0.0
+
+
+def test_snapshot_returns_none_when_conversation_missing(monkeypatch):
+    async def fake_context(conv_id: str):
+        return None
+
+    async def fake_usage(conv_id: str):
+        return None
+
+    monkeypatch.setattr(usage.db, "load_usage_context", fake_context)
+    monkeypatch.setattr(usage.db, "load_usage", fake_usage)
+
+    assert asyncio.run(usage.snapshot("missing")) is None
+
+
+def test_snapshot_combines_context_and_cumulative(monkeypatch):
+    monkeypatch.setattr(settings, "context_high_watermark_tokens", 100)
+    monkeypatch.setattr(settings, "context_hard_ceiling_tokens", 400)
+
+    async def fake_context(conv_id: str):
+        return "摘要", ["中文"]
+
+    async def fake_usage(conv_id: str):
+        return {
+            "input_tokens": 10,
+            "output_tokens": 2,
+            "cache_hit_tokens": 5,
+            "cache_miss_tokens": 5,
+        }
+
+    monkeypatch.setattr(usage.db, "load_usage_context", fake_context)
+    monkeypatch.setattr(usage.db, "load_usage", fake_usage)
+
+    snapshot = asyncio.run(usage.snapshot("conv"))
+
+    assert snapshot is not None
+    assert snapshot["context"]["used_tokens"] == 4
+    assert snapshot["cumulative"]["cache_hit_ratio"] == 0.5

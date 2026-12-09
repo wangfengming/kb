@@ -108,12 +108,36 @@ export interface ChatMeta {
   sources: Source[];
 }
 
+export interface ContextUsage {
+  used_tokens: number;
+  compaction_at_tokens: number;
+  hard_ceiling_tokens: number;
+  remaining_tokens: number;
+  /** 相对自动压缩水位，可能大于 1 */
+  ratio: number;
+}
+
+export interface CumulativeUsage {
+  input_tokens: number;
+  output_tokens: number;
+  cache_hit_tokens: number;
+  cache_miss_tokens: number;
+  /** 命中 token / 输入 token */
+  cache_hit_ratio: number;
+}
+
+export interface ConversationUsage {
+  context: ContextUsage;
+  cumulative: CumulativeUsage;
+}
+
 export type StreamEvent =
   | { type: "session"; conversation_id: string }
   | { type: "trace"; trace: TracePayload }
   | { type: "retract" }
   | { type: "meta"; meta: ChatMeta }
   | { type: "token"; text: string }
+  | { type: "usage"; usage: ConversationUsage }
   | { type: "done"; content: string }
   | { type: "error"; message: string };
 

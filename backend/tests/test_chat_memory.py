@@ -1,6 +1,6 @@
 import asyncio
 
-from kb.chat import service
+from kb.chat import context, service
 from kb.chat.intent import IntentResult
 from kb.chat.utils import Decision, Trace, format_user_context
 from kb.common.config import settings
@@ -95,7 +95,7 @@ def test_maybe_summarize_triggers_on_token_watermark(monkeypatch):
     ]
     saved: dict[str, object] = {}
 
-    async def fake_load(conv_id: str, upto: int, keep_last: int, limit: int):
+    async def fake_load(conv_id: str, upto: int):
         return rows
 
     async def fake_save(conv_id: str, summary: str, upto: int) -> None:
@@ -105,9 +105,9 @@ def test_maybe_summarize_triggers_on_token_watermark(monkeypatch):
         assert "较早对话" in prompt
         return "较早对话的摘要"
 
-    monkeypatch.setattr(service.db, "load_messages_for_summary", fake_load)
-    monkeypatch.setattr(service.db, "save_summary_state", fake_save)
-    monkeypatch.setattr(service.providers, "complete_text", fake_text)
+    monkeypatch.setattr(context.db, "load_retained_messages", fake_load)
+    monkeypatch.setattr(context.db, "save_summary_state", fake_save)
+    monkeypatch.setattr(context.providers, "complete_text", fake_text)
     monkeypatch.setattr(settings, "summary_source_messages", 5)
     monkeypatch.setattr(settings, "context_high_watermark_tokens", 10)
     monkeypatch.setattr(settings, "context_hard_ceiling_tokens", 10_000)
@@ -116,10 +116,11 @@ def test_maybe_summarize_triggers_on_token_watermark(monkeypatch):
     monkeypatch.setattr(settings, "context_target_tokens", 100)
     monkeypatch.setattr(settings, "summary_max_chars", 100)
 
-    result, upto = asyncio.run(service._maybe_summarize("conv", "", 0))
+    result, upto = asyncio.run(context.maybe_summarize("conv", "", 0))
     assert result == "较早对话的摘要"
-    assert upto == 5
-    assert saved == {"summary": "较早对话的摘要", "upto": 5}
+    # 最近 2 条保留原文，进入摘要的最后一条是 id=4
+    assert upto == 4
+    assert saved == {"summary": "较早对话的摘要", "upto": 4}
 
 
 def test_maybe_summarize_ignores_many_short_turns(monkeypatch):
@@ -129,18 +130,18 @@ def test_maybe_summarize_ignores_many_short_turns(monkeypatch):
     ]
     saved: dict[str, object] = {}
 
-    async def fake_load(conv_id: str, upto: int, keep_last: int, limit: int):
+    async def fake_load(conv_id: str, upto: int):
         return rows
 
     async def fake_save(conv_id: str, summary: str, upto: int) -> None:
         saved.update({"summary": summary, "upto": upto})
 
-    monkeypatch.setattr(service.db, "load_messages_for_summary", fake_load)
-    monkeypatch.setattr(service.db, "save_summary_state", fake_save)
+    monkeypatch.setattr(context.db, "load_retained_messages", fake_load)
+    monkeypatch.setattr(context.db, "save_summary_state", fake_save)
     monkeypatch.setattr(settings, "summary_min_new_turns", 1)
     monkeypatch.setattr(settings, "summary_raw_tail_turns", 1)
 
-    result, upto = asyncio.run(service._maybe_summarize("conv", "", 0))
+    result, upto = asyncio.run(context.maybe_summarize("conv", "", 0))
 
     assert (result, upto) == ("", 0)
     assert saved == {}

@@ -53,6 +53,7 @@ export function ChatScreen() {
     hasOlder,
     isLoadingOlder,
     isLoadingConversation,
+    usage,
   } = useChat();
   const [sources, setSources] = useState<Source[] | null>(null);
   const [isSidebarOpen, setIsSidebarOpen] = useState(readSidebarOpen);
@@ -198,6 +199,7 @@ export function ChatScreen() {
               isLoading={isLoadingConversation}
               isWebSearchAvailable={isWebSearchAvailable}
               webMode={webMode}
+              usage={usage}
               onSend={handleSend}
               onStop={stopStreaming}
               onWebModeChange={setWebMode}

@@ -11,17 +11,17 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 
 from kb.chat import agent, db, tools
+from kb.chat import context as context_service
 from kb.chat import intent as intent_service
+from kb.chat import usage as usage_service
 from kb.chat.tools import Citations
 from kb.chat.utils import (
     GREETING,
-    SUMMARY_PROMPT,
     ChatEvent,
     ChatRequest,
     Decision,
     Trace,
     elapsed_ms,
-    estimate_tokens,
     format_user_context,
     web_allowed,
 )
@@ -52,7 +52,9 @@ async def stream_reply(
     trace = Trace()
     citations = Citations()
     summary, summary_upto = await db.load_summary_state(conv_id)
-    conversation_summary, summary_upto = await _maybe_summarize(conv_id, summary, summary_upto)
+    conversation_summary, summary_upto = await context_service.maybe_summarize(
+        conv_id, summary, summary_upto
+    )
     history = await db.load_history(conv_id, after_id=summary_upto)
     user_context = format_user_context(history)
 
@@ -65,6 +67,7 @@ async def stream_reply(
         evidence = ""
         vector: list[float] | None = None
         result = None
+        intent_usage: dict = {}
 
         if decision is None:
             intent_step = trace.add("thinking", "判断意图", "正在识别问题类型…")
@@ -74,6 +77,7 @@ async def stream_reply(
             result, usage = await intent_service.classify_intent(
                 request.message, history, conversation_summary
             )
+            intent_usage = usage
             timings["intent_ms"] = elapsed_ms(intent_started)
             result = result or intent_service.fallback_intent(request.message)
             timings["intent_tokens"] = int(usage.get("total_tokens") or 0)
@@ -137,7 +141,7 @@ async def stream_reply(
             citations=citations,
             evidence=evidence,
             allow_tools=_allow_tools(decision, outcome.hits, result),
-            history_tokens=_history_token_budget(conversation_summary),
+            history_tokens=context_service.history_token_budget(conversation_summary),
             conversation_summary=conversation_summary,
             memory_snapshot=memory_snapshot,
             memory_update=memory_update,
@@ -154,10 +158,18 @@ async def stream_reply(
         yield ChatEvent("meta", _meta_payload(decision, citations))
         content = "".join(turn.reply.parts)
         _settle_memory(memory_task, trace)
-        await _persist(conv_id, decision, citations, content, trace, started, timings, turn.usage)
+        turn_usage = usage_service.merge_usage(intent_usage, turn.usage)
+        await _persist(conv_id, decision, citations, content, trace, started, timings, turn_usage)
         if superseded is not None:
             await db.delete_message(superseded)
         yield ChatEvent("trace", trace.payload())
+        # 用量是增强信息：读失败不能把已经生成的回答变成一次错误
+        try:
+            snapshot = await usage_service.snapshot(conv_id)
+            if snapshot is not None:
+                yield ChatEvent("usage", snapshot)
+        except Exception as exc:  # noqa: BLE001 - 记账失败不影响本轮回答
+            log.warning("会话用量读取失败：%s", exc)
         yield ChatEvent("done", {"conversation_id": conv_id, "content": content})
     except providers.ProviderError as exc:
         yield ChatEvent("error", {"message": str(exc)})
@@ -225,12 +237,6 @@ def _allow_tools(
     return bool(result and result.multi_hop)
 
 
-def _history_token_budget(summary: str) -> int:
-    """历史预算只随摘要变化：证据多少不再移动历史窗口，前缀缓存才稳定。"""
-    budget = settings.context_high_watermark_tokens - estimate_tokens(summary) - 500
-    return max(800, budget)
-
-
 async def _recall_memories(
     trace: Trace, vector: list[float] | None, timings: dict[str, int]
 ) -> list[Memory]:
@@ -247,70 +253,6 @@ async def _recall_memories(
     timings["memory_ms"] = elapsed_ms(started)
     trace.add("thinking", "回忆长期记忆", detail, timings["memory_ms"])
     return items
-
-
-async def _maybe_summarize(conv_id: str, summary: str, upto: int) -> tuple[str, int]:
-    """未摘要历史达到 token 高水位时生成滚动摘要；失败保留旧摘要。"""
-    rows = await db.load_messages_for_summary(
-        conv_id, upto, settings.summary_raw_tail_turns * 2, 100
-    )
-    if not rows:
-        return summary, upto
-    source = rows[: settings.summary_source_messages]
-    projected = estimate_tokens(summary) + sum(estimate_tokens(str(row["content"])) for row in rows)
-    turns = sum(1 for row in rows if row["role"] == "user")
-    if projected < settings.context_hard_ceiling_tokens and turns < settings.summary_min_new_turns:
-        return summary, upto
-    # 只按 token 触发：短对话攒满消息条数也不值得多花一次摘要调用
-    if projected < settings.context_high_watermark_tokens:
-        return summary, upto
-    text = await _summarize(summary, source)
-    if not text:
-        return summary, upto
-    next_upto = int(source[-1]["id"])
-    try:
-        await db.save_summary_state(conv_id, text, next_upto)
-    except Exception as exc:  # noqa: BLE001 - 摘要失败不影响本轮回答
-        log.warning("会话摘要落库失败：%s", exc)
-        return summary, upto
-    return text, next_upto
-
-
-async def _summarize(summary: str, rows: list) -> str:
-    """调用小模型压缩旧消息；失败时用有界本地摘要兜底。"""
-    lines = [
-        f"{'用户' if row['role'] == 'user' else '助手'}：{str(row['content'])[:600]}"
-        for row in rows
-    ]
-    prompt = SUMMARY_PROMPT.format(
-        max_chars=settings.summary_max_chars,
-        summary=summary or "（无）",
-        messages="\n".join(lines),
-    )
-    try:
-        text = await providers.complete_text(
-            prompt,
-            settings.llm_classifier_model,
-            max_tokens=min(settings.context_target_tokens, 1200),
-        )
-        text = text.strip()[: settings.summary_max_chars]
-        if text:
-            return text
-    except Exception as exc:  # noqa: BLE001 - 摘要失败不能阻断回答
-        log.warning("会话摘要模型不可用：%s", exc)
-    return _local_summary(summary, rows)
-
-
-def _local_summary(summary: str, rows: list) -> str:
-    """模型不可用时的本地兜底：保留旧摘要和最近用户原话。"""
-    items = [summary] if summary else []
-    for row in rows:
-        if row["role"] != "user":
-            continue
-        text = str(row["content"]).strip()[:160]
-        if text:
-            items.append(f"用户曾{text}")
-    return "\n".join(items)[-settings.summary_max_chars :]
 
 
 async def _sync_memory_context(conv_id: str, memories: list[Memory]) -> tuple[str, str]:
@@ -438,7 +380,7 @@ async def _persist(
     timings: dict[str, int],
     usage: dict,
 ) -> None:
-    """写助手消息；把真实墙钟、阶段耗时和模型 usage 一并落库。"""
+    """写助手消息；把真实墙钟、阶段耗时和本轮模型用量一并落库。"""
     await db.add_assistant_message(
         conv_id,
         content,
@@ -456,9 +398,9 @@ async def _persist(
                 "retrieval_ms": timings.get("retrieval_ms", 0),
                 "memory_ms": timings.get("memory_ms", 0),
                 "llm_ms": timings.get("llm_ms", 0),
-                "usage": usage,
             },
         },
+        usage,
     )
 
 

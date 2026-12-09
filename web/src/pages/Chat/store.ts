@@ -1,7 +1,13 @@
 import { useSyncExternalStore } from "react";
 
-import { getHealth, listMessages, streamChat } from "@/api/client";
-import type { ChatStep, MessageRow, Source, StreamEvent } from "@/api/types";
+import { getConversationUsage, getHealth, listMessages, streamChat } from "@/api/client";
+import type {
+  ChatStep,
+  ConversationUsage,
+  MessageRow,
+  Source,
+  StreamEvent,
+} from "@/api/types";
 import { createEmitter } from "@/core/emitter";
 
 import { upsertConversation } from "./conversations";
@@ -41,6 +47,8 @@ interface ChatState {
   hasOlder: boolean;
   isLoadingOlder: boolean;
   isLoadingConversation: boolean;
+  /** 上下文水位与会话累计用量；新会话在首轮结束前为 null */
+  usage: ConversationUsage | null;
 }
 
 let state: ChatState = {
@@ -53,6 +61,7 @@ let state: ChatState = {
   hasOlder: false,
   isLoadingOlder: false,
   isLoadingConversation: false,
+  usage: null,
 };
 
 /** 读取上次的联网偏好；隐私模式下 localStorage 会抛错，一律退回关闭 */
@@ -177,6 +186,8 @@ function handleEvent(event: StreamEvent, message: string): void {
     clearStreamText();
   } else if (event.type === "token") {
     appendToken(event.text);
+  } else if (event.type === "usage") {
+    commit({ usage: event.usage });
   } else if (event.type === "done") {
     finishReply(event.content);
   } else if (event.type === "error") {
@@ -223,6 +234,7 @@ export function newConversation(): void {
     hasOlder: false,
     isLoadingOlder: false,
     isLoadingConversation: false,
+    usage: null,
   });
 }
 
@@ -262,7 +274,11 @@ export async function loadConversation(convId: string): Promise<void> {
   // 加载期间保留上一份消息，避免中间态闪一下空列表
   commit({ isLoadingConversation: true });
   try {
-    const page = await listMessages(convId);
+    // 用量是增强信息：读不到也照常打开会话，图标显示空态
+    const [page, usage] = await Promise.all([
+      listMessages(convId),
+      getConversationUsage(convId).catch(() => null),
+    ]);
     // 期间又切了会话或点了新对话：这一份属于上一个地址，丢弃
     if (loadId !== loadSeq) return;
     resetStream();
@@ -273,6 +289,7 @@ export async function loadConversation(convId: string): Promise<void> {
       error: null,
       isLoadingOlder: false,
       isLoadingConversation: false,
+      usage,
     });
   } catch {
     if (loadId !== loadSeq) return;
@@ -284,6 +301,7 @@ export async function loadConversation(convId: string): Promise<void> {
       error: "会话加载失败",
       isLoadingOlder: false,
       isLoadingConversation: false,
+      usage: null,
     });
   }
 }

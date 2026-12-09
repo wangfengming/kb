@@ -91,3 +91,18 @@ CREATE TABLE IF NOT EXISTS memories (
 CREATE INDEX IF NOT EXISTS memories_vec ON memories USING hnsw (embedding halfvec_cosine_ops);
 CREATE INDEX IF NOT EXISTS memories_kind ON memories (kind, created_at DESC);
 
+-- 会话累计模型用量：每轮 UPSERT 累加，按会话读取是 O(1)。
+-- 与 messages 分表是刻意的：messages 是最大表、翻页与搜索都扫它，
+-- 用量是高频改写的计数器，混在一起会加宽宽表并把写放大到会话元数据行。
+CREATE TABLE IF NOT EXISTS conversation_usage (
+  conversation_id uuid PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+  input_tokens bigint NOT NULL DEFAULT 0,
+  output_tokens bigint NOT NULL DEFAULT 0,
+  cache_hit_tokens bigint NOT NULL DEFAULT 0,
+  cache_miss_tokens bigint NOT NULL DEFAULT 0,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- 单轮真实用量（意图识别 + agent 循环内各次调用合并），排查与后续按消息统计用
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS usage jsonb;
+

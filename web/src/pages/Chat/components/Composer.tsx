@@ -1,10 +1,12 @@
 import { useState } from "react";
 
+import type { ConversationUsage } from "@/api/types";
 import { ArrowUpIcon, GlobeIcon, StopIcon } from "@/components/icons";
 import { cx } from "@/utils/cx";
 
 import type { WebMode } from "../store";
 import styles from "./Composer.module.scss";
+import { ContextMeter } from "./ContextMeter";
 
 interface Props {
   isPending: boolean;
@@ -12,6 +14,7 @@ interface Props {
   isLoading: boolean;
   isWebSearchAvailable: boolean;
   webMode: WebMode;
+  usage: ConversationUsage | null;
   onSend: (text: string) => void;
   onStop: () => void;
   onWebModeChange: (mode: WebMode) => void;
@@ -22,6 +25,7 @@ export function Composer({
   isLoading,
   isWebSearchAvailable,
   webMode,
+  usage,
   onSend,
   onStop,
   onWebModeChange,
@@ -66,6 +70,7 @@ export function Composer({
               联网
             </button>
           )}
+          <ContextMeter usage={usage} />
           <button
             type="button"
             className={cx(styles.submit, isPending && styles.stop)}

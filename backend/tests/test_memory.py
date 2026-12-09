@@ -1,9 +1,15 @@
+import asyncio
+
+import pytest
+from pydantic import ValidationError
+
+from kb.common.config import settings
+from kb.memory.extract import ExtractedMemories, extract_drafts
 from kb.memory.service import Memory
 from kb.memory.utils import (
     parse_drafts,
     render_existing,
     render_for_prompt,
-    render_identity,
     should_extract,
     summary,
 )
@@ -56,6 +62,27 @@ def test_render_empty_memories_adds_nothing():
     assert render_existing([]) == "（暂无）"
 
 
+def test_parse_drafts_accepts_structured_payload():
+    payload = {"memories": [{"kind": "context", "content": "用户在做知识库项目"}]}
+
+    drafts = parse_drafts(payload)
+
+    assert [draft.kind for draft in drafts] == ["context"]
+
+
+def test_extract_schema_rejects_unknown_kind():
+    with pytest.raises(ValidationError):
+        ExtractedMemories.model_validate(
+            {"memories": [{"kind": "unknown", "content": "用户在做知识库项目"}]}
+        )
+
+
+def test_extract_drafts_skips_model_in_stub(monkeypatch):
+    monkeypatch.setattr(settings, "llm_provider", "stub")
+
+    assert asyncio.run(extract_drafts("我喜欢吃板栗", "（无）", "（暂无）")) == {}
+
+
 def test_profile_memories_render_as_asker_identity():
     items = [
         Memory("1", "profile", "用户的名字是风鸣。"),
@@ -73,15 +100,6 @@ def test_preference_only_is_not_identity():
     text = render_for_prompt([Memory("1", "preference", "用户希望先看结论。")])
     assert "当前用户身份" not in text
     assert "不是文档事实依据" in text
-
-
-def test_render_identity_only_lists_profiles():
-    items = [
-        Memory("1", "profile", "用户的名字是风鸣。"),
-        Memory("2", "preference", "用户希望先看结论。"),
-    ]
-    assert render_identity(items) == "- 用户的名字是风鸣。"
-    assert render_identity([]) == "（暂无）"
 
 
 def test_summary_counts_kinds():

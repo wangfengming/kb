@@ -1,99 +1,178 @@
 import asyncio
 
 from kb.chat import service
-from kb.chat.utils import Trace, format_user_context, is_question
-from kb.common.service import providers
+from kb.chat.intent import IntentResult
+from kb.chat.utils import Decision, Trace, format_user_context
+from kb.common.config import settings
+from kb.common.service.retrieval import SearchOutcome
 from kb.memory.service import Memory
 
 
-def test_understand_includes_identity_and_accepts_standalone(monkeypatch):
-    """跨会话记住姓名后，理解必须带上身份并采用补全后的问句。"""
-    prompts: list[str] = []
+def test_rule_decision_short_circuits_greeting_and_url():
+    assert service._rule_decision("你好", "off").intent == "chat"
+    assert service._rule_decision("看下 https://example.com", "off").intent == "web"
+    assert service._rule_decision("住宿标准", "off") is None
 
-    async def fake_complete_json(
-        prompt: str, model: str | None = None, max_tokens: int = 64
-    ) -> dict:
-        prompts.append(prompt)
+
+def test_decide_prefers_kb_when_search_has_hits():
+    decision = service._decide(SearchOutcome([object()], "命中 1 段"), "off")
+    assert decision.intent == "kb"
+    assert "命中 1 段" in decision.reason
+
+
+def test_decide_falls_back_to_chat_without_hits():
+    decision = service._decide(SearchOutcome([], "没有命中"), "off")
+    assert decision.intent == "chat"
+
+
+def test_decision_from_intent_falls_back_web_to_kb_when_offline():
+    result = IntentResult(
+        intent="web",
+        confidence=0.9,
+        reason="公开信息",
+        is_question=True,
+        multi_hop=False,
+        memory_candidate=False,
+        standalone_question="今天有什么新闻？",
+    )
+    decision = service._decision_from_intent(result, "off")
+    assert decision.intent == "kb"
+    assert "联网未开启" in decision.reason
+
+
+def _intent(multi_hop: bool) -> IntentResult:
+    return IntentResult(
+        intent="kb",
+        confidence=0.9,
+        reason="内部资料",
+        is_question=True,
+        multi_hop=multi_hop,
+        memory_candidate=False,
+        standalone_question="住宿标准是多少",
+    )
+
+
+def test_allow_tools_only_when_model_says_multi_hop_or_no_hits():
+    decision = Decision("kb", "命中", 0.7)
+    assert not service._allow_tools(decision, [object()], _intent(False))
+    assert service._allow_tools(decision, [object()], _intent(True))
+    assert service._allow_tools(decision, [], _intent(False))
+    assert service._allow_tools(Decision("web", "联网", 1.0), [object()], None)
+
+
+def test_memory_candidate_prefers_semantic_flag():
+    decision = Decision("kb", "命中", 0.7)
+    message = "回答尽量用表格，差旅标准是多少"
+    plain = _intent(False)
+
+    assert not service._memory_candidate(decision, plain, message)
+    assert service._memory_candidate(
+        decision, plain.model_copy(update={"memory_candidate": True}), message
+    )
+
+
+def test_memory_candidate_falls_back_to_regex_and_chat_statement():
+    decision = Decision("kb", "命中", 0.7)
+    assert service._memory_candidate(decision, _intent(False), "记住，以后先给结论")
+
+    chat = Decision("chat", "闲聊", 0.9)
+    statement = _intent(False).model_copy(update={"intent": "chat", "is_question": False})
+    assert service._memory_candidate(chat, statement, "我平时都住汉庭")
+    assert not service._memory_candidate(chat, statement, "你好")
+
+    # 规则短路（result=None）不猜用户是否在陈述，交给正则兜底
+    assert not service._memory_candidate(Decision("web", "链接", 1.0), None, "看下这个 https://x")
+
+
+def test_maybe_summarize_triggers_on_token_watermark(monkeypatch):
+    rows = [
+        {
+            "id": index,
+            "role": "user" if index % 2 else "assistant",
+            "content": "内容" * 200,
+        }
+        for index in range(1, 7)
+    ]
+    saved: dict[str, object] = {}
+
+    async def fake_load(conv_id: str, upto: int, keep_last: int, limit: int):
+        return rows
+
+    async def fake_save(conv_id: str, summary: str, upto: int) -> None:
+        saved.update({"summary": summary, "upto": upto})
+
+    async def fake_text(prompt: str, model: str | None = None, max_tokens: int = 128) -> str:
+        assert "较早对话" in prompt
+        return "较早对话的摘要"
+
+    monkeypatch.setattr(service.db, "load_messages_for_summary", fake_load)
+    monkeypatch.setattr(service.db, "save_summary_state", fake_save)
+    monkeypatch.setattr(service.providers, "complete_text", fake_text)
+    monkeypatch.setattr(settings, "summary_source_messages", 5)
+    monkeypatch.setattr(settings, "context_high_watermark_tokens", 10)
+    monkeypatch.setattr(settings, "context_hard_ceiling_tokens", 10_000)
+    monkeypatch.setattr(settings, "summary_min_new_turns", 1)
+    monkeypatch.setattr(settings, "summary_raw_tail_turns", 1)
+    monkeypatch.setattr(settings, "context_target_tokens", 100)
+    monkeypatch.setattr(settings, "summary_max_chars", 100)
+
+    result, upto = asyncio.run(service._maybe_summarize("conv", "", 0))
+    assert result == "较早对话的摘要"
+    assert upto == 5
+    assert saved == {"summary": "较早对话的摘要", "upto": 5}
+
+
+def test_maybe_summarize_ignores_many_short_turns(monkeypatch):
+    rows = [
+        {"id": index, "role": "user" if index % 2 else "assistant", "content": "短"}
+        for index in range(1, 21)
+    ]
+    saved: dict[str, object] = {}
+
+    async def fake_load(conv_id: str, upto: int, keep_last: int, limit: int):
+        return rows
+
+    async def fake_save(conv_id: str, summary: str, upto: int) -> None:
+        saved.update({"summary": summary, "upto": upto})
+
+    monkeypatch.setattr(service.db, "load_messages_for_summary", fake_load)
+    monkeypatch.setattr(service.db, "save_summary_state", fake_save)
+    monkeypatch.setattr(settings, "summary_min_new_turns", 1)
+    monkeypatch.setattr(settings, "summary_raw_tail_turns", 1)
+
+    result, upto = asyncio.run(service._maybe_summarize("conv", "", 0))
+
+    assert (result, upto) == ("", 0)
+    assert saved == {}
+
+
+def test_memory_sync_commits_update_and_state_together(monkeypatch):
+    """新增记忆必须落成 system 消息，且 seen 与消息一起推进。"""
+    snapshot = {"m1": {"kind": "preference", "content": "用户希望先看结论"}}
+    calls: dict[str, object] = {}
+
+    async def fake_load(conv_id: str):
+        return snapshot, dict(snapshot)
+
+    async def fake_all_map():
         return {
-            "intent": "kb",
-            "confidence": 0.9,
-            "reason": "个人记录",
-            "standalone_question": "王风鸣的转正记录现在能再核对一下吗",
+            "m1": Memory("m1", "preference", "用户希望先看结论"),
+            "m2": Memory("m2", "profile", "用户叫王风鸣"),
         }
 
-    monkeypatch.setattr(providers, "complete_json", fake_complete_json)
-    step = Trace().add("thinking", "判断意图")
-    result = asyncio.run(
-        service._understand(
-            "你现在再看下呢",
-            [{"role": "user", "content": "我转正了吗", "route": None}],
-            [Memory("1", "profile", "用户的名字是风鸣。")],
-            "off",
-            step,
-        )
+    async def fake_add(conv_id: str, update: str, snapshot_arg: dict, seen: dict) -> None:
+        calls.update({"conv_id": conv_id, "update": update, "snapshot": snapshot_arg, "seen": seen})
+
+    monkeypatch.setattr(service.db, "load_memory_state", fake_load)
+    monkeypatch.setattr(service.memory_service, "all_map", fake_all_map)
+    monkeypatch.setattr(service.db, "add_memory_update", fake_add)
+
+    _, update = asyncio.run(
+        service._sync_memory_context("conv", [Memory("m2", "profile", "用户叫王风鸣")])
     )
-    assert "用户的名字是风鸣" in prompts[0]
-    assert result.question == "王风鸣的转正记录现在能再核对一下吗"
-    assert result.rewritten
-    assert result.decision.intent == "kb"
 
-
-def test_understand_falls_back_when_standalone_empty(monkeypatch):
-    async def fake_complete_json(
-        prompt: str, model: str | None = None, max_tokens: int = 64
-    ) -> dict:
-        return {
-            "intent": "chat",
-            "confidence": 0.9,
-            "reason": "偏好陈述",
-            "standalone_question": "",
-        }
-
-    monkeypatch.setattr(providers, "complete_json", fake_complete_json)
-    result = asyncio.run(
-        service._understand("我喜欢吃板栗", [], [], "off", Trace().add("thinking", "判断意图"))
-    )
-    assert result.question == "我喜欢吃板栗"
-    assert not result.rewritten
-
-
-def test_understand_falls_back_when_model_returns_non_object(monkeypatch):
-    async def fake_complete_json(
-        prompt: str, model: str | None = None, max_tokens: int = 64
-    ) -> list:
-        return ["kb"]
-
-    monkeypatch.setattr(providers, "complete_json", fake_complete_json)
-    result = asyncio.run(
-        service._understand("我转正了吗", [], [], "off", Trace().add("thinking", "判断意图"))
-    )
-    assert result.decision.intent == "kb"
-    assert result.question == "我转正了吗"
-    assert not result.rewritten
-
-
-def test_understand_short_circuits_greeting_and_url():
-    greeting = asyncio.run(
-        service._understand("你好", [], [], "off", Trace().add("thinking", "判断意图"))
-    )
-    assert greeting.decision.intent == "chat"
-    assert not greeting.rewritten
-
-    link = asyncio.run(
-        service._understand(
-            "看下 https://example.com", [], [], "off", Trace().add("thinking", "判断意图")
-        )
-    )
-    assert link.decision.intent == "web"
-    assert link.question == "看下 https://example.com"
-
-
-def test_statements_are_not_treated_as_questions():
-    assert not is_question("我喜欢吃板栗")
-    assert not is_question("我是风鸣")
-    assert not is_question("我几乎每天都早起")
-    assert is_question("我转正了没")
-    assert is_question("那华东呢")
+    assert "[新增] 用户叫王风鸣" in update
+    assert set(calls["seen"]) == {"m1", "m2"}
 
 
 def test_memory_context_keeps_user_lines_only():

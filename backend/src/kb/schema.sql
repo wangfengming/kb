@@ -43,6 +43,13 @@ CREATE TABLE IF NOT EXISTS conversations (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- 会话级长期记忆快照与增量：快照固定在前缀里，后续变化追加为 system 消息
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS memory_snapshot jsonb;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS memory_seen jsonb;
+-- 长对话滚动摘要：摘要作为稳定的 system 检查点放在历史之前，只在更新时打断一次前缀
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS summary text;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS summary_upto bigint;
+
 CREATE TABLE IF NOT EXISTS messages (
   id bigserial PRIMARY KEY,
   conversation_id uuid NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,

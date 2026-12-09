@@ -12,14 +12,29 @@ class Settings(BaseSettings):
     redis_url: str = "redis://127.0.0.1:6379/0"
     data_dir: Path = Path("var")
 
-    # 检索参数
+    # 检索参数：默认预取证据后只生成一次；rerank 只在候选足够多时兜底
     embed_top_k: int = 50
     keyword_top_k: int = 50
     rerank_top_n: int = 30
-    context_top_k: int = 6
-    tau_high: float = 0.6  # 探测命中阈值，必须用真实语料标定（见文档 §3.6）
-    # agent loop 的步数上限；最后一步不带工具，强制收敛出答案
-    agent_max_steps: int = 4
+    retrieval_union_k: int = 3
+    retrieval_context_k: int = 4
+    retrieval_max_per_doc: int = 3
+    retrieval_min_similarity: float = 0.42
+    rerank_min_candidates: int = 80
+    rerank_timeout_s: float = 1.5
+    rerank_score_floor: float = 0.35
+    # 预取后最多再补查两次；最后一步不带工具
+    agent_max_steps: int = 3
+    tool_max_chars: int = 2800
+    tool_hit_chars: int = 600
+    # 长对话滚动摘要：token 高水位触发，最近 raw_tail_turns 轮保留原文
+    context_high_watermark_tokens: int = 12000
+    context_hard_ceiling_tokens: int = 24000
+    context_target_tokens: int = 3000
+    summary_raw_tail_turns: int = 2
+    summary_min_new_turns: int = 4
+    summary_max_chars: int = 1200
+    summary_source_messages: int = 20
 
     # 长期记忆：跨会话保留用户画像/偏好/关注点，按问题向量召回注入提示词
     memory_enabled: bool = True
@@ -49,8 +64,8 @@ class Settings(BaseSettings):
     llm_provider: str = "stub"
     llm_model: str = "deepseek-chat"
     llm_classifier_model: str = "deepseek-chat"
-    # 理解调用要一次输出意图 + 补全后的问句，比纯分类需要更多输出预算
-    llm_understand_max_tokens: int = 300
+    # 结构化输出要容纳 standalone_question，给太小会在长问题上截断 JSON
+    llm_intent_max_tokens: int = 300
     llm_base_url: str = "https://api.deepseek.com"
     deepseek_api_key: str = ""
 

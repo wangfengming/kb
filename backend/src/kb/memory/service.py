@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from dataclasses import dataclass
 
@@ -11,9 +10,8 @@ import asyncpg
 from kb.common.config import settings
 from kb.common.errors import Rejected
 from kb.common.service import providers
-from kb.memory import db
+from kb.memory import db, extract
 from kb.memory.utils import (
-    EXTRACT_PROMPT,
     KIND_LABELS,
     normalize_content,
     parse_drafts,
@@ -42,15 +40,15 @@ async def list_all() -> list[asyncpg.Record]:
     return await db.list_all(LIST_LIMIT)
 
 
-async def recall(question: str) -> list[Memory]:
-    """按问题召回记忆并记录使用次数；画像身份始终带上。
+async def all_map() -> dict[str, Memory]:
+    """当前全部记忆的 id → 内容映射，用于会话级记忆增量比对。"""
+    return {row["id"]: _memory(row) for row in await db.list_all(LIST_LIMIT)}
 
-    身份不依赖向量：「我转正了没」这类短问句与「用户的名字是风鸣」相似度不高，
-    但少了它模型就无法把「我」和资料里的人对上。
-    """
+
+async def recall_with_vector(vector: list[float] | None) -> list[Memory]:
+    """用已算好的 query 向量召回记忆；画像身份始终带上，失败由调用方降级。"""
     if not settings.memory_enabled:
         return []
-    vector = await _embed(question, "query")
     rows = await db.recall(vector, settings.memory_top_k)
     identities = await db.list_by_kind("profile", IDENTITY_LIMIT)
     unembedded = await db.list_unembedded(UNEMBEDDED_LIMIT) if vector is not None else []
@@ -63,13 +61,6 @@ async def recall(question: str) -> list[Memory]:
     return [_memory(row) for row in merged]
 
 
-async def identity() -> list[Memory]:
-    """当前提问者的画像，供追问改写补全「我」；不走向量。"""
-    if not settings.memory_enabled:
-        return []
-    return [_memory(row) for row in await db.list_by_kind("profile", IDENTITY_LIMIT)]
-
-
 async def remember_turn(question: str, conversation_id: str, context: str = "") -> tuple[int, int]:
     """从用户这句话抽取记忆，返回（新增条数，更新条数）。
 
@@ -79,16 +70,10 @@ async def remember_turn(question: str, conversation_id: str, context: str = "") 
     if not settings.memory_enabled:
         return 0, 0
     candidates = await _similar(question)
-    payload = await providers.complete_json(
-        EXTRACT_PROMPT.format(
-            question=question[:1500],
-            context=context[:900] or "（无）",
-            existing=render_existing(candidates),
-        ),
-        settings.llm_classifier_model,
-        max_tokens=settings.memory_extract_max_tokens,
+    payload = await extract.extract_drafts(
+        question[:1500], context[:900] or "（无）", render_existing(candidates)
     )
-    drafts = parse_drafts(json.dumps(payload, ensure_ascii=False), {item.id for item in candidates})
+    drafts = parse_drafts(payload, {item.id for item in candidates})
     if not drafts:
         return 0, 0
 

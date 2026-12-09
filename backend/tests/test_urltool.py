@@ -10,6 +10,13 @@ def test_extract_url_strips_trailing_punctuation():
     assert urltool.extract_url("没有链接") is None
 
 
+def test_extract_url_keeps_balanced_parentheses():
+    url = "https://zh.wikipedia.org/wiki/Foo_(bar)"
+    assert urltool.extract_url(f"见 {url}") == url
+    assert urltool.extract_url("[链接](https://example.com/x)") == "https://example.com/x"
+    assert urltool.extract_url("看下 https://example.com/a）。") == "https://example.com/a"
+
+
 def test_html_text_drops_script_and_keeps_blocks():
     html = "<div>Hello<script>alert(1)</script><p>世界</p><style>.a{}</style></div>"
     text = urltool._html_text(html)

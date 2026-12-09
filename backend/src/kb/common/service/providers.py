@@ -11,7 +11,6 @@ import asyncio
 import hashlib
 import json
 import math
-import re
 from collections.abc import AsyncIterator
 from urllib.parse import urlparse
 
@@ -170,6 +169,7 @@ async def stream_chat_with_tools(
     - ("reasoning", str)：推理内容（仅推理模型）
     - ("content", str)：正文增量
     - ("tool_calls", list)：本轮要调用的工具（流结束后一次性给出）
+    - ("usage", dict)：本轮 token 用量（供应商支持时）
 
     传 tools=None 时模型只能回答，不能再调工具，用于强制收敛。
     """
@@ -186,6 +186,7 @@ async def stream_chat_with_tools(
         "model": model or settings.llm_model,
         "messages": messages,
         "stream": True,
+        "stream_options": {"include_usage": True},
         "temperature": 0.2,
     }
     if tools:
@@ -202,7 +203,12 @@ async def stream_chat_with_tools(
             payload = line[5:].strip()
             if payload == "[DONE]":
                 break
-            delta = _delta_of(payload)
+            data = _json_or_none(payload)
+            if data is None:
+                continue
+            if data.get("usage"):
+                yield ("usage", data["usage"])
+            delta = _delta_of(data)
             if delta is None:
                 continue
             if delta.get("reasoning_content"):
@@ -216,10 +222,18 @@ async def stream_chat_with_tools(
         yield ("tool_calls", [partial[index] for index in sorted(partial)])
 
 
-def _delta_of(payload: str) -> dict | None:
+def _json_or_none(payload: str) -> dict | None:
     try:
-        return json.loads(payload)["choices"][0]["delta"]
-    except (KeyError, IndexError, json.JSONDecodeError):
+        data = json.loads(payload)
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _delta_of(data: dict) -> dict | None:
+    try:
+        return data["choices"][0]["delta"]
+    except (KeyError, IndexError, TypeError):
         return None
 
 
@@ -278,27 +292,6 @@ async def _stub_stream(messages: list[dict]) -> AsyncIterator[str]:
     for i in range(0, len(text), 12):
         await asyncio.sleep(0.01)
         yield text[i : i + 12]
-
-
-async def complete_json(prompt: str, model: str | None = None, max_tokens: int = 64) -> dict:
-    """单轮 JSON 补全；分类只输出几个字段，记忆抽取需要更大的上限。"""
-    if settings.llm_provider == "stub":
-        return {}
-    if not settings.deepseek_api_key:
-        raise ProviderError("未配置 DEEPSEEK_API_KEY")
-    url = f"{settings.llm_base_url}/v1/chat/completions"
-    headers = {"Authorization": f"Bearer {settings.deepseek_api_key}"}
-    body = {
-        "model": model or settings.llm_classifier_model,
-        "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0,
-        "max_tokens": max_tokens,
-        "response_format": {"type": "json_object"},
-    }
-    data = await _post_json(url, body, headers, what="分类模型")
-    content = data["choices"][0]["message"]["content"]
-    content = re.sub(r"^\s*```(json)?|\s*```\s*$", "", content.strip())
-    return json.loads(content)
 
 
 async def complete_text(prompt: str, model: str | None = None, max_tokens: int = 128) -> str:
@@ -364,8 +357,10 @@ def _domain_allowed(url: str) -> bool:
     host = (urlparse(url).hostname or "").lower()
     if not host:
         return False
-    return any(host == domain or host.endswith("." + domain)
-               for domain in (part.strip().lower() for part in allowed.split(",") if part.strip()))
+    return any(
+        host == domain or host.endswith("." + domain)
+        for domain in (part.strip().lower() for part in allowed.split(",") if part.strip())
+    )
 
 
 # ---------------------------------------------------------------- http
@@ -389,4 +384,3 @@ async def _post_json(url: str, body: dict, headers: dict, what: str) -> dict:
             if attempt < 2:
                 await asyncio.sleep(0.5 * (attempt + 1))
     raise ProviderError(f"{what}请求失败：{last}")
-

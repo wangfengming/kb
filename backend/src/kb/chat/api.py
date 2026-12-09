@@ -110,6 +110,7 @@ def _message_payload(row) -> dict:
         "route": row["route"],
         "sources": row["sources"],
         "trace": row["trace"],
+        "latency_ms": row["latency_ms"],
         "created_at": row["created_at"].isoformat(),
     }
 

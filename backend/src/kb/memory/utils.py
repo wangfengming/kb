@@ -18,38 +18,6 @@ SELF_DISCLOSURE = re.compile(
     r"不要|别用|统一用|请你用|请你按)"
 )
 
-EXTRACT_PROMPT = """从用户这句话里挑出值得长期记住的信息，只输出 JSON。
-
-值得记：
-- profile：稳定的身份、角色、职责、所在团队
-- preference：对回答方式的偏好与要求（结论先行、表格、语言、长度、不要做什么）
-- context：会持续一段时间的项目、目标、关注点
-
-不要记：
-- 一次性的问题本身、临时情绪
-- 文档里的知识或事实（它们在知识库里，不在记忆里）
-- 无法脱离本轮对话理解的片段
-
-没有值得记的就输出 {{"memories": []}}。
-content 用第三人称陈述用户，能独立理解，不超过 80 字。
-已有记忆里若已有同一条，不要重复输出；措辞变化或前后冲突时，用 replace_id 指向它来更新。
-replace_id 只能取下面列出的 id，不能编造。
-
-输出格式：
-{{"memories": [
-  {{"kind": "preference", "content": "用户希望先看结论", "replace_id": null}}
-]}}
-
-已有记忆：
-{existing}
-
-对话上下文（只用于理解最新一句，不要从这里提取）：
-{context}
-
-最新一句（用户）：
-{question}
-"""
-
 
 @dataclass
 class MemoryDraft:
@@ -65,9 +33,9 @@ def should_extract(message: str) -> bool:
     return bool(SELF_DISCLOSURE.search(message))
 
 
-def parse_drafts(raw: str, known_ids: set[str] | None = None) -> list[MemoryDraft]:
-    """解析抽取结果；模型多说了话或格式不对时返回空列表，不抛异常。"""
-    payload = _load_json(raw)
+def parse_drafts(raw: str | dict, known_ids: set[str] | None = None) -> list[MemoryDraft]:
+    """解析抽取结果（JSON 文本或结构化 payload）；格式不对返回空列表，不抛异常。"""
+    payload = _load_json(raw) if isinstance(raw, str) else raw
     items = payload.get("memories") if isinstance(payload, dict) else None
     if not isinstance(items, list):
         return []
@@ -133,12 +101,6 @@ def render_for_prompt(items: list) -> str:
             '不要声称自己"记得"，也不要提及记忆本身。'
         )
     return "\n\n".join(blocks)
-
-
-def render_identity(items: list) -> str:
-    """改写追问时用的身份摘要：只列画像，不混杂偏好。"""
-    lines = [f"- {item.content}" for item in items if item.kind == "profile"]
-    return "\n".join(lines) if lines else "（暂无）"
 
 
 def render_existing(items: list) -> str:

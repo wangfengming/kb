@@ -8,10 +8,9 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
+from kb.common.config import settings
 from kb.common.service import providers, urltool
-from kb.common.service.retrieval import Hit, hybrid_search
-
-MAX_TOOL_CHARS = 4000
+from kb.common.service.retrieval import Hit, search_knowledge
 
 SPECS: dict[str, dict] = {
     "search_knowledge": {
@@ -87,7 +86,6 @@ class Citations:
         self._keys[key] = len(self.items)
         return len(self.items)
 
-
 def _source_key(source: dict) -> tuple:
     if source.get("source_type") == "web":
         return ("web", source.get("url") or source.get("title"))
@@ -135,16 +133,14 @@ async def _search_knowledge(
     query = str(args.get("query") or "").strip()
     if not query:
         return ToolOutcome("query 不能为空", "query 为空")
-    top_k = int(args.get("top_k") or 6)
-    hits = (await hybrid_search(query, doc_ids))[: max(1, min(top_k, 12))]
+    top_k = int(args.get("top_k") or settings.retrieval_context_k)
+    outcome = await search_knowledge(query, doc_ids, limit=max(1, min(top_k, 6)))
+    hits = outcome.hits
     if not hits:
-        return ToolOutcome("没有命中任何切片", "没有命中")
+        return ToolOutcome("没有命中任何切片", outcome.summary)
 
-    lines: list[str] = []
-    for hit in hits:
-        index = citations.add(_hit_source(hit))
-        lines.append(f"[{index}] {_hit_label(hit)}\n{hit.text[:800]}")
-    return ToolOutcome("\n\n".join(lines)[:MAX_TOOL_CHARS], f"命中 {len(hits)} 段")
+    text = format_hits(hits, citations)
+    return ToolOutcome(text, outcome.summary)
 
 
 async def _web_search(args: dict, citations: Citations) -> ToolOutcome:
@@ -160,7 +156,7 @@ async def _web_search(args: dict, citations: Citations) -> ToolOutcome:
     for item in results:
         index = citations.add({**item, "source_type": "web"})
         lines.append(f"[{index}] {item['title']}\n{item['snippet']}\n{item['url']}")
-    return ToolOutcome("\n\n".join(lines)[:MAX_TOOL_CHARS], f"返回 {len(results)} 条结果")
+    return ToolOutcome("\n\n".join(lines)[: settings.tool_max_chars], f"返回 {len(results)} 条结果")
 
 
 async def _read_url(args: dict, citations: Citations) -> ToolOutcome:
@@ -168,11 +164,18 @@ async def _read_url(args: dict, citations: Citations) -> ToolOutcome:
     if not url:
         return ToolOutcome("url 不能为空", "url 为空")
     title, text = await urltool.fetch_page(url)
-    index = citations.add(
-        {"source_type": "web", "title": title, "url": url, "snippet": text[:300]}
-    )
-    body = text[: MAX_TOOL_CHARS - 200]
+    index = citations.add({"source_type": "web", "title": title, "url": url, "snippet": text[:300]})
+    body = text[: settings.tool_max_chars - 200]
     return ToolOutcome(f"[{index}] {title}\n{body}\n来源：{url}", f"{title}（{len(text)} 字）")
+
+
+def format_hits(hits: list[Hit], citations: Citations) -> str:
+    """把命中切片格式化成带引用编号的证据块；预取与工具调用共用。"""
+    lines: list[str] = []
+    for hit in hits:
+        index = citations.add(_hit_source(hit))
+        lines.append(f"[{index}] {_hit_label(hit)}\n{hit.text[: settings.tool_hit_chars]}")
+    return "\n\n".join(lines)[: settings.tool_max_chars]
 
 
 def _hit_source(hit: Hit) -> dict:
@@ -194,4 +197,3 @@ def _hit_label(hit: Hit) -> str:
     if hit.page:
         label += f"（第 {hit.page} 页）"
     return label
-

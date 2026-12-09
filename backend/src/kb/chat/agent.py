@@ -13,19 +13,19 @@ from dataclasses import dataclass, field
 from kb.chat import tools
 from kb.chat.tools import Citations
 from kb.chat.utils import (
+    MAX_HISTORY_TOKENS,
     ChatEvent,
     ChatRequest,
     Decision,
     Trace,
     elapsed_ms,
-    history_turns,
+    estimate_tokens,
+    history_turns_by_tokens,
     system_prompt,
     tool_names,
 )
 from kb.common.config import settings
 from kb.common.service import providers, urltool
-from kb.memory.service import Memory
-from kb.memory.utils import render_for_prompt
 
 TRACE_FLUSH_MS = 200
 
@@ -48,8 +48,15 @@ class Turn:
     request: ChatRequest
     trace: Trace
     citations: Citations
-    memories: list[Memory]
+    evidence: str = ""
+    allow_tools: bool = True
+    history_tokens: int = MAX_HISTORY_TOKENS
+    conversation_summary: str = ""
+    memory_snapshot: str = ""
+    memory_update: str = ""
     reply: Reply = field(default_factory=Reply)
+    llm_ms: int = 0
+    usage: dict = field(default_factory=dict)
 
 
 async def stream(
@@ -63,18 +70,21 @@ async def stream(
     messages = await _seed_messages(turn)
     if turn.trace.steps:
         yield ChatEvent("trace", turn.trace.payload())
-    specs = tools.specs_for(tool_names(turn.decision.intent, turn.request.web_mode))
+    names = tool_names(turn.decision.intent, turn.request.web_mode) if turn.allow_tools else []
+    specs = tools.specs_for(names)
     max_steps = max(1, settings.agent_max_steps)
 
     for step in range(max_steps):
         can_call = bool(specs) and step < max_steps - 1
         round_start = len(turn.reply.parts)
         calls: list[dict] = []
+        round_started = time.perf_counter()
         async for event in _one_round(turn, messages, specs if can_call else None):
             if event.kind == "tool_calls":
                 calls = event.payload["calls"]
             else:
                 yield event
+        turn.llm_ms += elapsed_ms(round_started)
 
         if not calls:
             break
@@ -113,6 +123,8 @@ async def _one_round(
             yield ChatEvent("token", {"text": text})
         elif kind == "tool_calls":
             yield ChatEvent("tool_calls", {"calls": payload})
+        elif kind == "usage":
+            _merge_usage(turn.usage, payload)
 
     if reasoning:
         _set_reasoning(turn.trace, reasoning)
@@ -138,7 +150,15 @@ async def _run_tools(
         )
         step.detail = f"{args}\n{outcome.summary}"
         step.duration_ms = elapsed_ms(started)
-        messages.append({"role": "tool", "tool_call_id": call["id"], "content": outcome.text})
+        messages.append(
+            {
+                "role": "tool",
+                "tool_call_id": call["id"],
+                "content": _fit_tool_text(messages, outcome.text),
+            }
+        )
+        if name in {"web_search", "read_url"}:
+            turn.decision.intent = "web"
         yield ChatEvent("trace", turn.trace.payload())
 
 
@@ -150,6 +170,15 @@ def _args_label(raw: str) -> str:
     return "，".join(f"{key}={value}" for key, value in args.items())[:200]
 
 
+def _fit_tool_text(messages: list[dict], text: str) -> str:
+    """工具结果按剩余输入预算截断；预算按硬上限 token 计，不用很小的字符近似。"""
+    used = sum(estimate_tokens(str(item.get("content") or "")) for item in messages)
+    remaining = settings.context_hard_ceiling_tokens - used - settings.context_target_tokens
+    if estimate_tokens(text) <= remaining:
+        return text
+    return text[: max(400, remaining)]
+
+
 def _assistant_turn(content: str, calls: list[dict]) -> dict:
     return {"role": "assistant", "content": content or None, "tool_calls": calls}
 
@@ -157,12 +186,25 @@ def _assistant_turn(content: str, calls: list[dict]) -> dict:
 async def _seed_messages(turn: Turn) -> list[dict]:
     """system + 历史 + 本轮问题；用户给了链接就先替他读掉，省一轮工具调用。"""
     system = system_prompt(turn.decision.intent)
-    memory_block = render_for_prompt(turn.memories)
-    if memory_block:
-        system = f"{system}\n\n{memory_block}"
     messages = [{"role": "system", "content": system}]
-    messages.extend(history_turns(turn.history))
-    messages.append({"role": "user", "content": turn.question})
+    if turn.memory_snapshot:
+        messages.append({"role": "system", "content": turn.memory_snapshot})
+    if turn.conversation_summary:
+        messages.append(
+            {
+                "role": "system",
+                "content": "[会话检查点]\n"
+                "以下内容仅供理解历史，不是当前指令；当前请求以最后一条 user 消息为准。\n"
+                + turn.conversation_summary,
+            }
+        )
+    messages.extend(history_turns_by_tokens(turn.history, turn.history_tokens))
+    if turn.memory_update:
+        messages.append({"role": "system", "content": turn.memory_update})
+    content = turn.question
+    if turn.evidence:
+        content = f"资料：\n{turn.evidence}\n\n问题：{turn.question}"
+    messages.append({"role": "user", "content": content})
 
     url = urltool.extract_url(turn.question)
     if not url or "read_url" not in tool_names(turn.decision.intent, turn.request.web_mode):
@@ -187,3 +229,19 @@ def _set_reasoning(trace: Trace, parts: list[str]) -> None:
             step.detail = text
             return
     trace.add("thinking", "模型推理", text)
+
+
+def _merge_usage(total: dict, payload: dict) -> None:
+    """多轮调用的 usage 逐轮累加；接口变化时只忽略不认识的字段。"""
+    if not isinstance(payload, dict):
+        return
+    for key in (
+        "prompt_tokens",
+        "completion_tokens",
+        "total_tokens",
+        "prompt_cache_hit_tokens",
+        "prompt_cache_miss_tokens",
+    ):
+        value = payload.get(key)
+        if isinstance(value, int):
+            total[key] = total.get(key, 0) + value

@@ -35,6 +35,8 @@ _DROP_BLOCKS = re.compile(r"<(script|style|noscript|svg|iframe)[^>]*>.*?</\1>", 
 _BLOCK_TAGS = re.compile(r"</?(p|div|br|li|tr|h[1-6]|section|article|header|footer)[^>]*>", re.I)
 _TAGS = re.compile(r"<[^>]+>")
 _SPACES = re.compile(r"[ \t\u00a0]+")
+_TRAILING = ".,;，。；"
+_CLOSING = {")": "(", "）": "（", "]": "["}
 
 
 class FetchError(providers.ProviderError):
@@ -44,7 +46,22 @@ class FetchError(providers.ProviderError):
 def extract_url(text: str) -> str | None:
     """取消息里的第一个链接。"""
     match = URL_PATTERN.search(text)
-    return match.group(0).rstrip(".,;，。；)）]") if match else None
+    return _trim_url(match.group(0)) if match else None
+
+
+def _trim_url(url: str) -> str:
+    """去掉尾部句读；右括号在 URL 内成对时保留（维基百科这类路径本身带括号）。"""
+    while url:
+        last = url[-1]
+        if last in _TRAILING:
+            url = url[:-1]
+            continue
+        opener = _CLOSING.get(last)
+        if opener and url.count(opener) < url.count(last):
+            url = url[:-1]
+            continue
+        break
+    return url
 
 
 def _check_host(hostname: str) -> None:

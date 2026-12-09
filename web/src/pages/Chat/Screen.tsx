@@ -2,7 +2,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
 import type { Source } from "@/api/types";
-import { cx } from "@/utils/cx";
+import { PanelIcon } from "@/icons/PanelIcon";
+import { PlusIcon } from "@/icons/PlusIcon";
+import { SearchIcon } from "@/icons/SearchIcon";
+import cx from "classnames";
 
 import { ChatSidebar } from "./components/ChatSidebar";
 import { Composer } from "./components/Composer";
@@ -169,7 +172,7 @@ export function ChatScreen() {
               <SearchIcon />
             </button>
             <button className={styles.icon} aria-label="开启新对话" onClick={startNew}>
-              <ComposeIcon />
+              <PlusIcon />
             </button>
           </div>
           <h1 className={styles.title}>{titleOf(messages)}</h1>
@@ -222,30 +225,3 @@ function titleOf(messages: { role: string; content: string }[]): string {
   if (!first) return "问答";
   return first.content.slice(0, 40);
 }
-
-function PanelIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
-      <rect x="2" y="3" width="12" height="10" rx="2" />
-      <path d="M6.2 3v10" />
-    </svg>
-  );
-}
-
-function SearchIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-      <circle cx="7" cy="7" r="4.6" />
-      <path d="m10.6 10.6 3 3" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-function ComposeIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
-      <path d="M8 3.2v9.6M3.2 8h9.6" strokeLinecap="round" />
-    </svg>
-  );
-}
-

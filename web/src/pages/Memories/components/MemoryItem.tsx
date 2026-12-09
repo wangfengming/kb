@@ -2,7 +2,7 @@ import { memo, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { MemoryRow } from "@/api/types";
-import { cx } from "@/utils/cx";
+import cx from "classnames";
 import { showDialog } from "@/utils/showDialog";
 
 import { removeMemory, saveMemory, setPinned } from "../store";

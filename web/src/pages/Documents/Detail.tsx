@@ -4,14 +4,14 @@ import { useNavigate, useParams } from "react-router-dom";
 import { getDocument, getDocumentContent, listChunks } from "@/api/client";
 import type { Chunk, Doc, DocumentContent } from "@/api/types";
 import { Markdown } from "@/components/Markdown";
-import { cx } from "@/utils/cx";
-import { formatSize } from "@/utils/format";
+import cx from "classnames";
 import { showDialog } from "@/utils/showDialog";
 
+import { DocMetaLine } from "./components/DocMetaLine";
 import { DocumentBody } from "./components/DocumentBody";
 import { DocumentMeta } from "./components/DocumentMeta";
 import { removeDocument, reprocessDocuments } from "./store";
-import { groupChunks, statusText, statusTone } from "./utils";
+import { groupChunks, statusText } from "./utils";
 import styles from "./Detail.module.scss";
 
 const PAGE_SIZE = 50;
@@ -175,24 +175,6 @@ export function DocumentDetailScreen() {
         )}
       </article>
     </section>
-  );
-}
-
-/** 一行元信息：状态、页数、大小、向量模型 */
-function DocMetaLine({ doc }: { doc: Doc }) {
-  return (
-    <p className={styles.meta}>
-      <span className={styles[statusTone(doc)]}>
-        <i className={styles.dot} />
-        {statusText(doc)}
-      </span>
-      <span>
-        {doc.page_count ? `${doc.page_count} 页` : "—"}
-        {doc.ocr_pages > 0 ? `（${doc.ocr_pages} 页 OCR）` : ""}
-      </span>
-      <span>{formatSize(doc.size_bytes)}</span>
-      {doc.embedding_model && <span>{doc.embedding_model}</span>}
-    </p>
   );
 }
 

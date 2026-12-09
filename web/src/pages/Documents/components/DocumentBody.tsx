@@ -2,6 +2,7 @@ import { Markdown } from "@/components/Markdown";
 
 import { shortHeading, type DocSection } from "../utils";
 import styles from "./DocumentBody.module.scss";
+import { SectionMeta } from "./SectionMeta";
 
 interface Props {
   sections: DocSection[];
@@ -36,25 +37,6 @@ export function DocumentBody({ sections, hasMore, isLoadingMore, onLoadMore }: P
         </button>
       )}
     </article>
-  );
-}
-
-function SectionMeta({
-  page,
-  pageEnd,
-  ocr,
-}: {
-  page: number | null;
-  pageEnd: number | null;
-  ocr: boolean;
-}) {
-  if (!page && !ocr) return null;
-  const pageLabel = !page ? null : pageEnd && pageEnd !== page ? `第 ${page}–${pageEnd} 页` : `第 ${page} 页`;
-  return (
-    <p className={styles.meta}>
-      {pageLabel && <span>{pageLabel}</span>}
-      {ocr && <span className={styles.ocr}>含 OCR 识别文本</span>}
-    </p>
   );
 }
 

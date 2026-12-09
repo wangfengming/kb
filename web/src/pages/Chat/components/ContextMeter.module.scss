@@ -21,19 +21,6 @@
   }
 }
 
-.track {
-  stroke: var(--line);
-}
-
-.value {
-  stroke: var(--accent);
-  transition: stroke-dashoffset 0.3s ease, stroke 0.2s ease;
-}
-
-.due {
-  stroke: var(--warn);
-}
-
 .tip {
   position: absolute;
   right: 0;
@@ -64,38 +51,6 @@
   transform: translateY(0);
 }
 
-.head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  margin: 0 0 var(--space-1);
-  color: var(--ink);
-  font-size: var(--text-sm);
-}
-
-.head strong {
-  color: var(--accent);
-  font-weight: 600;
-}
-
-.line {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--space-3);
+.empty {
   margin: 0;
-}
-
-.muted {
-  color: var(--muted);
-}
-
-.warn {
-  color: var(--warn);
-}
-
-.divider {
-  height: 1px;
-  margin: var(--space-2) 0;
-  background: var(--line);
 }

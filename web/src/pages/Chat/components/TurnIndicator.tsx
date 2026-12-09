@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { RefObject } from "react";
 
-import { cx } from "@/utils/cx";
+import cx from "classnames";
 
 import type { Message } from "../store";
 import styles from "./TurnIndicator.module.scss";

@@ -7,7 +7,7 @@ import {
   uploadDocument,
 } from "@/api/client";
 import type { Doc } from "@/api/types";
-import { createEmitter } from "@/core/emitter";
+import { createEmitter } from "@/utils/emitter";
 
 const POLL_MS = 2000;
 const TERMINAL = new Set(["ready", "failed"]);

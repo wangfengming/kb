@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 
 import type { ChatMeta, TracePayload } from "@/api/types";
-import { createEmitter } from "@/core/emitter";
+import { createEmitter } from "@/utils/emitter";
 
 interface StreamState {
   active: boolean;

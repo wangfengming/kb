@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 
 import { createMemory, deleteMemory, listMemories, updateMemory } from "@/api/client";
 import type { MemoryKind, MemoryRow } from "@/api/types";
-import { createEmitter } from "@/core/emitter";
+import { createEmitter } from "@/utils/emitter";
 
 import { messageOf, sortMemories } from "./utils";
 

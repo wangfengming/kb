@@ -2,7 +2,10 @@ import { memo, useState } from "react";
 
 import type { Source } from "@/api/types";
 import { Markdown } from "@/components/Markdown";
-import { cx } from "@/utils/cx";
+import { CopyIcon } from "@/icons/CopyIcon";
+import { LayersIcon } from "@/icons/LayersIcon";
+import { RefreshIcon } from "@/icons/RefreshIcon";
+import cx from "classnames";
 
 import type { Message } from "../store";
 import { ROUTE_LABEL } from "../utils";
@@ -82,32 +85,4 @@ export const MessageBubble = memo(function MessageBubble({
     </article>
   );
 });
-
-function LayersIcon() {
-  return (
-    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
-      <path d="M8 2.6 13.4 5.4 8 8.2 2.6 5.4 8 2.6Z" strokeLinejoin="round" />
-      <path d="M2.6 8.4 8 11.2l5.4-2.8" strokeLinejoin="round" />
-      <path d="M2.6 11.2 8 14l5.4-2.8" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
-function CopyIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
-      <rect x="5.6" y="5.6" width="8" height="8" rx="1.6" />
-      <path d="M10.4 5.6V4a1.6 1.6 0 0 0-1.6-1.6H4A1.6 1.6 0 0 0 2.4 4v4.8A1.6 1.6 0 0 0 4 10.4h1.6" />
-    </svg>
-  );
-}
-
-function RefreshIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
-      <path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.7" strokeLinecap="round" />
-      <path d="M13.4 2.6v3.2h-3.2" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
-}
 

@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 
 import type { ChatStep } from "@/api/types";
-import { cx } from "@/utils/cx";
+import { ChevronIcon } from "@/icons/ChevronIcon";
+import { SparkIcon } from "@/icons/SparkIcon";
+import { ToolIcon } from "@/icons/ToolIcon";
+import cx from "classnames";
 import { formatDuration } from "@/utils/format";
 
 import styles from "./Trace.module.scss";
@@ -71,7 +74,7 @@ export function Trace({ steps, isStreaming = false }: Props) {
         aria-expanded={isOpen}
         onClick={() => setIsOpen((open) => !open)}
       >
-        <SparkIcon />
+        <SparkIcon className={styles.icon} />
         <span className={styles.title}>{isStreaming ? "思考中" : title}</span>
         {isStreaming && (
           <span className={styles.dots} aria-hidden="true">
@@ -87,7 +90,7 @@ export function Trace({ steps, isStreaming = false }: Props) {
               : `${steps.length} 步`
             : `（${meta}）`}
         </span>
-        <ChevronIcon isOpen={isOpen} />
+        <ChevronIcon className={cx(styles.chevron, isOpen && styles.chevronOpen)} />
       </button>
 
       {isOpen && (
@@ -103,7 +106,11 @@ export function Trace({ steps, isStreaming = false }: Props) {
                   disabled={!step.detail}
                   onClick={() => toggleStep(index)}
                 >
-                  {step.kind === "tool" ? <ToolIcon /> : <SparkIcon />}
+                  {step.kind === "tool" ? (
+                    <ToolIcon className={styles.icon} />
+                  ) : (
+                    <SparkIcon className={styles.icon} />
+                  )}
                   <span className={styles.stepTitle}>{step.title}</span>
                   {step.duration_ms !== null && (
                     <span className={styles.stepMeta}>{formatDuration(step.duration_ms)}</span>
@@ -113,7 +120,11 @@ export function Trace({ steps, isStreaming = false }: Props) {
                       执行中 · 已用时{formatDuration(elapsedOf(key))}
                     </span>
                   )}
-                  {step.detail && <ChevronIcon isOpen={isStepOpen} />}
+                  {step.detail && (
+                    <ChevronIcon
+                      className={cx(styles.chevron, isStepOpen && styles.chevronOpen)}
+                    />
+                  )}
                 </button>
                 {isStepOpen && step.detail && <p className={styles.detail}>{step.detail}</p>}
               </li>
@@ -122,58 +133,6 @@ export function Trace({ steps, isStreaming = false }: Props) {
         </ol>
       )}
     </section>
-  );
-}
-
-function ChevronIcon({ isOpen }: { isOpen: boolean }) {
-  return (
-    <svg
-      className={cx(styles.chevron, isOpen && styles.chevronOpen)}
-      width="12"
-      height="12"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      aria-hidden="true"
-    >
-      <path d="m4.4 6.2 3.6 3.6 3.6-3.6" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
-function SparkIcon() {
-  return (
-    <svg
-      className={styles.icon}
-      width="14"
-      height="14"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.3"
-      aria-hidden="true"
-    >
-      <path d="M8 2.2 9.4 6.6 13.8 8l-4.4 1.4L8 13.8 6.6 9.4 2.2 8l4.4-1.4L8 2.2Z" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
-function ToolIcon() {
-  return (
-    <svg
-      className={styles.icon}
-      width="14"
-      height="14"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.3"
-      strokeLinecap="round"
-      aria-hidden="true"
-    >
-      <path d="M10.2 2.6a3.4 3.4 0 0 0-4.1 4.3L2.6 10.4a1.6 1.6 0 1 0 2.2 2.2l3.5-3.5a3.4 3.4 0 0 0 4.3-4.1L10.6 6.9 9.1 5.4l1.1-2.8Z" strokeLinejoin="round" />
-    </svg>
   );
 }
 

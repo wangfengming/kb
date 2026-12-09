@@ -2,7 +2,7 @@ import { memo, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import type { Doc } from "@/api/types";
-import { cx } from "@/utils/cx";
+import cx from "classnames";
 import { formatSize } from "@/utils/format";
 import { showDialog } from "@/utils/showDialog";
 

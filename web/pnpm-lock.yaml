@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      classnames:
+        specifier: ^2.5.1
+        version: 2.5.1
       react:
         specifier: ^19.1.0
         version: 19.3.1
@@ -27,6 +30,9 @@ importers:
       '@rollup/rollup-darwin-arm64':
         specifier: ^4.69.3
         version: 4.69.3
+      '@types/node':
+        specifier: ^20.19.43
+        version: 20.19.43
       '@types/react':
         specifier: ^19.1.0
         version: 19.3.3
@@ -35,7 +41,7 @@ importers:
         version: 19.3.0(@types/react@19.3.3)
       '@vitejs/plugin-react':
         specifier: ^4.4.0
-        version: 4.7.0(vite@6.4.6(@types/node@26.6.11)(jiti@2.7.0)(less@4.9.1)(lightningcss@1.33.0)(sass-embedded@1.108.2)(sass@1.108.2)(stylus@0.64.0)(sugarss@5.0.2(postcss@8.5.34))(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
+        version: 4.7.0(vite@6.4.6(@types/node@20.19.43)(jiti@2.7.0)(less@4.9.1)(lightningcss@1.33.0)(sass-embedded@1.108.2)(sass@1.108.2)(stylus@0.64.0)(sugarss@5.0.2(postcss@8.5.34))(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
       sass:
         specifier: ^1.83.0
         version: 1.108.2
@@ -44,7 +50,7 @@ importers:
         version: 5.9.3
       vite:
         specifier: ^6.0.0
-        version: 6.4.6(@types/node@26.6.11)(jiti@2.7.0)(less@4.9.1)(lightningcss@1.33.0)(sass-embedded@1.108.2)(sass@1.108.2)(stylus@0.64.0)(sugarss@5.0.2(postcss@8.5.34))(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)
+        version: 6.4.6(@types/node@20.19.43)(jiti@2.7.0)(less@4.9.1)(lightningcss@1.33.0)(sass-embedded@1.108.2)(sass@1.108.2)(stylus@0.64.0)(sugarss@5.0.2(postcss@8.5.34))(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)
 
 packages:
 
@@ -566,6 +572,11 @@ packages:
     cpu: [arm64]
     os: [darwin]
 
+  '@rollup/rollup-darwin-arm64@4.70.0':
+    resolution: {integrity: sha1-3na6tpXRKT2f9NpJOZerteZUAws=, tarball: http://registry.m.jd.com/@rollup/rollup-darwin-arm64/download/@rollup/rollup-darwin-arm64-4.70.0.tgz}
+    cpu: [arm64]
+    os: [darwin]
+
   '@rollup/rollup-darwin-x64@4.70.0':
     resolution: {integrity: sha1-g9UwjRm61SgTthP8PTQDOa9QcfQ=, tarball: http://registry.m.jd.com/@rollup/rollup-darwin-x64/download/@rollup/rollup-darwin-x64-4.70.0.tgz}
     cpu: [x64]
@@ -613,8 +624,8 @@ packages:
   '@types/ms@2.1.0':
     resolution: {integrity: sha1-BSqmekjszEMJ1/AZG35BQ0uQu3g=, tarball: http://registry.m.jd.com/@types/ms/download/@types/ms-2.1.0.tgz}
 
-  '@types/node@26.6.11':
-    resolution: {integrity: sha1-F3maHdwe38mSIqkGoJUrPJvoeUo=, tarball: http://registry.m.jd.com/@types/node/download/@types/node-26.6.11.tgz}
+  '@types/node@20.19.43':
+    resolution: {integrity: sha1-/Oz1gLpCoNtVz0BMNyyXlzw3bJc=, tarball: http://registry.m.jd.com/@types/node/download/@types/node-20.19.43.tgz}
 
   '@types/react-dom@19.3.0':
     resolution: {integrity: sha1-kClKkmbv2SilJm8hENYNXbpQFdI=, tarball: http://registry.m.jd.com/@types/react-dom/download/@types/react-dom-19.3.0.tgz}
@@ -703,6 +714,9 @@ packages:
   chokidar@5.0.0:
     resolution: {integrity: sha1-lJwSapI4qAeSvpoCZZNPCYrzaaU=, tarball: http://registry.m.jd.com/chokidar/download/chokidar-5.0.0.tgz}
     engines: {node: '>= 20.19.0'}
+
+  classnames@2.5.1:
+    resolution: {integrity: sha1-undMYUvg8BbaEFyFjnFZ6ujnaHs=, tarball: http://registry.m.jd.com/classnames/download/classnames-2.5.1.tgz}
 
   color-convert@2.0.1:
     resolution: {integrity: sha1-ctOmjVmMm9s68q0ehPIdiWq9TeM=, tarball: http://registry.m.jd.com/color-convert/download/color-convert-2.0.1.tgz}
@@ -1535,8 +1549,8 @@ packages:
     engines: {node: '>=14.17'}
     hasBin: true
 
-  undici-types@8.9.0:
-    resolution: {integrity: sha1-4kDZfItdheU0fOc9JYZceQbB7J8=, tarball: http://registry.m.jd.com/undici-types/download/undici-types-8.9.0.tgz}
+  undici-types@6.21.0:
+    resolution: {integrity: sha1-aR0ArzkJvpOn+qE75hs6W1DvEss=, tarball: http://registry.m.jd.com/undici-types/download/undici-types-6.21.0.tgz}
 
   unified@11.0.5:
     resolution: {integrity: sha1-9mZ3YQpcCp7pDKsrjU1mA3Am2eE=, tarball: http://registry.m.jd.com/unified/download/unified-11.0.5.tgz}
@@ -2010,6 +2024,9 @@ snapshots:
 
   '@rollup/rollup-darwin-arm64@4.69.3': {}
 
+  '@rollup/rollup-darwin-arm64@4.70.0':
+    optional: true
+
   '@rollup/rollup-darwin-x64@4.70.0':
     optional: true
 
@@ -2060,10 +2077,9 @@ snapshots:
 
   '@types/ms@2.1.0': {}
 
-  '@types/node@26.6.11':
+  '@types/node@20.19.43':
     dependencies:
-      undici-types: 8.9.0
-    optional: true
+      undici-types: 6.21.0
 
   '@types/react-dom@19.3.0(@types/react@19.3.3)':
     dependencies:
@@ -2079,7 +2095,7 @@ snapshots:
 
   '@ungap/structured-clone@1.4.0': {}
 
-  '@vitejs/plugin-react@4.7.0(vite@6.4.6(@types/node@26.6.11)(jiti@2.7.0)(less@4.9.1)(lightningcss@1.33.0)(sass-embedded@1.108.2)(sass@1.108.2)(stylus@0.64.0)(sugarss@5.0.2(postcss@8.5.34))(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))':
+  '@vitejs/plugin-react@4.7.0(vite@6.4.6(@types/node@20.19.43)(jiti@2.7.0)(less@4.9.1)(lightningcss@1.33.0)(sass-embedded@1.108.2)(sass@1.108.2)(stylus@0.64.0)(sugarss@5.0.2(postcss@8.5.34))(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))':
     dependencies:
       '@babel/core': 7.29.17
       '@babel/plugin-transform-react-jsx-self': 7.29.7(@babel/core@7.29.17)
@@ -2087,7 +2103,7 @@ snapshots:
       '@rolldown/pluginutils': 1.0.0-beta.27
       '@types/babel__core': 7.20.5
       react-refresh: 0.17.0
-      vite: 6.4.6(@types/node@26.6.11)(jiti@2.7.0)(less@4.9.1)(lightningcss@1.33.0)(sass-embedded@1.108.2)(sass@1.108.2)(stylus@0.64.0)(sugarss@5.0.2(postcss@8.5.34))(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)
+      vite: 6.4.6(@types/node@20.19.43)(jiti@2.7.0)(less@4.9.1)(lightningcss@1.33.0)(sass-embedded@1.108.2)(sass@1.108.2)(stylus@0.64.0)(sugarss@5.0.2(postcss@8.5.34))(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)
     transitivePeerDependencies:
       - supports-color
 
@@ -2146,6 +2162,8 @@ snapshots:
   chokidar@5.0.0:
     dependencies:
       readdirp: 5.1.1
+
+  classnames@2.5.1: {}
 
   color-convert@2.0.1:
     dependencies:
@@ -3007,6 +3025,7 @@ snapshots:
     dependencies:
       '@types/estree': 1.0.11
     optionalDependencies:
+      '@rollup/rollup-darwin-arm64': 4.70.0
       '@rollup/rollup-darwin-x64': 4.70.0
       '@rollup/rollup-linux-x64-gnu': 4.70.0
       '@rollup/rollup-linux-x64-musl': 4.70.0
@@ -3246,8 +3265,7 @@ snapshots:
 
   typescript@5.9.3: {}
 
-  undici-types@8.9.0:
-    optional: true
+  undici-types@6.21.0: {}
 
   unified@11.0.5:
     dependencies:
@@ -3301,7 +3319,7 @@ snapshots:
       '@types/unist': 3.0.3
       vfile-message: 4.0.4
 
-  vite@6.4.6(@types/node@26.6.11)(jiti@2.7.0)(less@4.9.1)(lightningcss@1.33.0)(sass-embedded@1.108.2)(sass@1.108.2)(stylus@0.64.0)(sugarss@5.0.2(postcss@8.5.34))(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1):
+  vite@6.4.6(@types/node@20.19.43)(jiti@2.7.0)(less@4.9.1)(lightningcss@1.33.0)(sass-embedded@1.108.2)(sass@1.108.2)(stylus@0.64.0)(sugarss@5.0.2(postcss@8.5.34))(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1):
     dependencies:
       esbuild: 0.25.12
       fdir: 6.5.0(picomatch@4.0.7)
@@ -3310,7 +3328,7 @@ snapshots:
       rollup: 4.70.0
       tinyglobby: 0.2.17
     optionalDependencies:
-      '@types/node': 26.6.11
+      '@types/node': 20.19.43
       fsevents: 2.3.3
       jiti: 2.7.0
       less: 4.9.1

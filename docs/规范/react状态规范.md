@@ -61,7 +61,7 @@ memo 生效
 
 ## 三、模块级 store 的三条铁律
 
-store 统一由 `core/emitter.ts` 的 `createEmitter()` + `useSyncExternalStore` 组成，不引入 zustand / TanStack Query。
+store 统一由 `utils/emitter.ts` 的 `createEmitter()` + `useSyncExternalStore` 组成，不引入 zustand / TanStack Query。
 
 `createEmitter<T>()` 默认 `T = void`（只通知）。需要在通知里带数据时声明载荷类型，
 例如 `createEmitter<string>()` 后 `export const onCreated = created.subscribe`；

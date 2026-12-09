@@ -1,8 +1,10 @@
 import { useState } from "react";
 
 import type { ConversationUsage } from "@/api/types";
-import { ArrowUpIcon, GlobeIcon, StopIcon } from "@/components/icons";
-import { cx } from "@/utils/cx";
+import { ArrowUpIcon } from "@/icons/ArrowUpIcon";
+import { GlobeIcon } from "@/icons/GlobeIcon";
+import { StopIcon } from "@/icons/StopIcon";
+import cx from "classnames";
 
 import type { WebMode } from "../store";
 import styles from "./Composer.module.scss";

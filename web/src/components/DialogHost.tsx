@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef } from "react";
 
-import { cx } from "@/utils/cx";
+import cx from "classnames";
 import { settleDialog, useDialogRequest } from "@/utils/showDialog";
 
 import styles from "./DialogHost.module.scss";

@@ -1,7 +1,7 @@
 import type { KeyboardEvent } from "react";
 
 import type { MemoryKind } from "@/api/types";
-import { cx } from "@/utils/cx";
+import cx from "classnames";
 
 import { KIND_LABELS, KIND_ORDER } from "../utils";
 import styles from "./KindPicker.module.scss";

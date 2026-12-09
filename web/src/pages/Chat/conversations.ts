@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 
 import { deleteConversation, listConversations } from "@/api/client";
 import type { ConversationRow } from "@/api/types";
-import { createEmitter } from "@/core/emitter";
+import { createEmitter } from "@/utils/emitter";
 
 interface ConversationsState {
   items: ConversationRow[];

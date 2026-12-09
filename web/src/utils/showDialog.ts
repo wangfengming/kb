@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-import { createEmitter } from "@/core/emitter";
+import { createEmitter } from "@/utils/emitter";
 
 export interface DialogOptions {
   title: string;

@@ -2,7 +2,7 @@ import { memo } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
-import { cx } from "@/utils/cx";
+import cx from "classnames";
 
 import styles from "./Markdown.module.scss";
 

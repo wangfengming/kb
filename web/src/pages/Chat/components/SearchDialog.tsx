@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 
 import { searchConversations } from "../conversations";
 import type { ConversationRow } from "@/api/types";
-import { cx } from "@/utils/cx";
+import cx from "classnames";
 import styles from "./SearchDialog.module.scss";
 
 interface Props {

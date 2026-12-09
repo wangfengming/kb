@@ -6,7 +6,8 @@
 
 | 位置 | 职责 | 约束 |
 |---|---|---|
-| components/、utils/ | 公共组件与工具 | 被两个以上页面使用才放这里 |
+| components/、utils/ | 公共组件与工具 | 除 `icons/` 外，被两个以上页面使用才放这里 |
+| components/icons/ | 单个图标组件 | 一文件一个，导入用 `@/icons/<Name>` |
 | pages/X/Screen.tsx | 页面入口 | 只做编排，渲染体不超过 60 行 |
 | pages/X/components/ | 页面私有组件 | 不跨页面引用 |
 | pages/X/store.ts | 页面状态 | 模块级可变值 + createEmitter |
@@ -25,6 +26,8 @@
 
 ## 组件边界与 memo
 
+- 一个文件只放一个组件：图标统一放 `components/icons/`（一图标一文件），
+  其余子组件（如 `MeterRing` / `MeterTip`）拆到同目录同名文件。不建 barrel，导入直接指向文件。
 - 派生值在消费处算，不做纯中转 prop；语义 flag 不写默认值。
 - store 写只走 `commit`；`read` 不新建对象；定时器随订阅者数起停。
 - `memo` 前提三条：props 少、引用稳、子树没有 store / context 订阅。

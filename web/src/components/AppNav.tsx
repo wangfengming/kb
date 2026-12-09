@@ -1,6 +1,6 @@
 import { NavLink } from "react-router-dom";
 
-import { cx } from "@/utils/cx";
+import cx from "classnames";
 
 import styles from "./AppNav.module.scss";
 

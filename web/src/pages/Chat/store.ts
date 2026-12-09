@@ -8,7 +8,7 @@ import type {
   Source,
   StreamEvent,
 } from "@/api/types";
-import { createEmitter } from "@/core/emitter";
+import { createEmitter } from "@/utils/emitter";
 
 import { upsertConversation } from "./conversations";
 import {

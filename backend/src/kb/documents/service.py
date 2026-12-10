@@ -12,11 +12,12 @@ from datetime import datetime
 from pathlib import Path
 
 from arq.connections import ArqRedis
+from sqlalchemy.engine import Row
 
 from kb import providers
 from kb.common.config import settings
 from kb.common.errors import NotFound, Rejected
-from kb.common.utils.chunking import build_chunks
+from kb.common.utils.chunking import Chunk, build_chunks
 from kb.common.utils.parsing import (
     ParsedDoc,
     ParseError,
@@ -53,7 +54,7 @@ class DocumentView:
     updated_at: datetime
 
 
-def to_view(row) -> DocumentView:
+def to_view(row: Row) -> DocumentView:
     """数据库行 → 视图，隔离列结构。"""
     return DocumentView(
         id=str(row.id),
@@ -174,6 +175,8 @@ def _too_large_message() -> str:
     return f"文件超过 {settings.max_file_bytes // 1024 // 1024} MB"
 
 
+# 临时文件的写入与清理都留在事件循环里：单块 ≤1MB 的写、单次 unlink 是微秒级，
+# 而失败清理必须无条件执行——改成 await 会在二次取消时被跳过，反而漏掉临时文件
 async def _write_temp(stream: AsyncIterator[bytes]) -> tuple[Path, int]:
     """分块写临时文件，超限即停；失败分支自己清理。"""
     temp_dir = settings.data_dir / "tmp"
@@ -188,10 +191,10 @@ async def _write_temp(stream: AsyncIterator[bytes]) -> tuple[Path, int]:
                     raise Rejected(_too_large_message(), 413)
                 handle.write(block)
     except BaseException:
-        Path(handle.name).unlink(missing_ok=True)
+        Path(handle.name).unlink(missing_ok=True)  # noqa: ASYNC240
         raise
     if total == 0:
-        Path(handle.name).unlink(missing_ok=True)
+        Path(handle.name).unlink(missing_ok=True)  # noqa: ASYNC240
         raise Rejected("空文件")
     return Path(handle.name), total
 
@@ -226,7 +229,7 @@ async def _register(
 # ---------------------------------------------------------------- 入库任务
 
 
-async def ingest_document(ctx, doc_id: str) -> None:
+async def ingest_document(ctx: dict, doc_id: str) -> None:
     """arq 任务入口；任何异常都转成 failed 状态，避免任务无提示丢失。"""
     row = await db.load_for_ingest(doc_id)
     if row is None:
@@ -261,7 +264,7 @@ async def ingest_document(ctx, doc_id: str) -> None:
         await db.set_status(doc_id, "failed", 0, f"入库失败：{exc}")
 
 
-async def _parse(doc_id: str, row) -> ParsedDoc:
+async def _parse(doc_id: str, row: Row) -> ParsedDoc:
     """解析走线程池：docling / openpyxl 都是 CPU 密集，不能占事件循环。"""
     await db.set_status(doc_id, "parsing", 10)
     parsed = await asyncio.to_thread(
@@ -273,7 +276,7 @@ async def _parse(doc_id: str, row) -> ParsedDoc:
     return parsed
 
 
-async def _embed(doc_id: str, chunks) -> list[list[float]]:
+async def _embed(doc_id: str, chunks: list[Chunk]) -> list[list[float]]:
     """按供应商批大小分批，批内并发受 EMBED_CONCURRENCY 限制。"""
     await db.set_status(doc_id, "embedding", 55)
     semaphore = asyncio.Semaphore(EMBED_CONCURRENCY)

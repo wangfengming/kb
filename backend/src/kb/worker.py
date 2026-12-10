@@ -6,12 +6,12 @@ from kb.documents.service import ingest_document
 from kb.retrieval import es_index
 
 
-async def on_startup(ctx) -> None:
+async def on_startup(ctx: dict) -> None:
     await wait_for_db()
     await es_index.ensure_index()
 
 
-async def on_shutdown(ctx) -> None:
+async def on_shutdown(ctx: dict) -> None:
     await es_index.close()
     await close_engine()
 

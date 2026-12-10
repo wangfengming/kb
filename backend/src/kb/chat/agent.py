@@ -231,7 +231,7 @@ def _set_reasoning(trace: Trace, parts: list[str]) -> None:
     trace.add("thinking", "模型推理", text)
 
 
-def _merge_usage(total: dict, payload: dict) -> None:
+def _merge_usage(total: dict, payload: object) -> None:
     """多轮调用的 usage 逐轮累加；接口变化时只忽略不认识的字段。"""
     if not isinstance(payload, dict):
         return

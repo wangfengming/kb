@@ -192,10 +192,11 @@ async def rebuild() -> None:
     log.info("ES 索引重建完成：%s 个切片", total)
 
 
-async def _wait_ready(client: httpx.AsyncClient, timeout: float = 30.0) -> None:
+async def _wait_ready(client: httpx.AsyncClient, window: float = 30.0) -> None:
     """ES 可能比 API 晚就绪（容器冷启动要加载词典），给一段重试窗口。"""
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + timeout
+    deadline = loop.time() + window
+    last: Exception | None = None
     while True:
         try:
             if (await client.get("/")).status_code == 200:
@@ -205,7 +206,7 @@ async def _wait_ready(client: httpx.AsyncClient, timeout: float = 30.0) -> None:
         else:
             last = RuntimeError("ES 未就绪")
         if loop.time() >= deadline:
-            raise RuntimeError(f"ES 在 {timeout:.0f}s 内未就绪：{last}") from last
+            raise RuntimeError(f"ES 在 {window:.0f}s 内未就绪：{last}") from last
         await asyncio.sleep(1)
 
 

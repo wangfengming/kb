@@ -11,7 +11,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 
 from kb import providers
-from kb.chat import agent, db, tools, urltool
+from kb.chat import agent, conversations_db, db, tools, urltool
 from kb.chat import context as context_service
 from kb.chat import intent as intent_service
 from kb.chat import usage as usage_service
@@ -46,12 +46,12 @@ async def stream_reply(
 ) -> AsyncIterator[ChatEvent]:
     """产出 session → trace → meta → token… → done；断开时不再写助手回答。"""
     started = time.perf_counter()
-    conv_id = await db.ensure_conversation(request.conversation_id, request.message)
+    conv_id = await conversations_db.ensure_conversation(request.conversation_id, request.message)
     yield ChatEvent("session", {"conversation_id": conv_id})
 
     trace = Trace()
     citations = Citations()
-    summary, summary_upto = await db.load_summary_state(conv_id)
+    summary, summary_upto = await conversations_db.load_summary_state(conv_id)
     conversation_summary, summary_upto = await context_service.maybe_summarize(
         conv_id, summary, summary_upto
     )
@@ -260,12 +260,12 @@ async def _sync_memory_context(conv_id: str, memories: list[Memory]) -> tuple[st
     if not settings.memory_enabled:
         return "", ""
     try:
-        snapshot, seen = await db.load_memory_state(conv_id)
+        snapshot, seen = await conversations_db.load_memory_state(conv_id)
         current = await memory_service.all_map()
         if snapshot is None:
             snapshot = {item.id: _memory_payload(item) for item in memories}
             seen = dict(snapshot)
-            await db.save_memory_state(conv_id, snapshot, seen)
+            await conversations_db.save_memory_state(conv_id, snapshot, seen)
             return _snapshot_text(snapshot), ""
 
         seen = seen or {}
@@ -295,7 +295,7 @@ async def _sync_memory_context(conv_id: str, memories: list[Memory]) -> tuple[st
         update = "## 长期记忆更新（后出现的覆盖同一条）\n" + "\n".join(changes)
         update = update[: settings.summary_max_chars]
         # 消息与 seen 同事务提交：消息写失败时不能推进 seen，否则这条差量永久丢失
-        await db.add_memory_update(conv_id, update, snapshot, next_seen)
+        await conversations_db.add_memory_update(conv_id, update, snapshot, next_seen)
         return _snapshot_text(snapshot), update
     except Exception as exc:  # noqa: BLE001 - 记忆是增强项，失败不阻断主流程
         log.warning("会话记忆状态同步失败：%s", exc)

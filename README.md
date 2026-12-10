@@ -33,7 +33,9 @@ backend/
       utils.py
     chat/
       api.py            SSE 对话、历史消息
-      db.py             conversations + messages
+      db.py             messages 与用量记账
+      conversations_db.py
+                        会话行、记忆与摘要状态
       service.py        路由、生成编排
       utils.py          提示词与引用拼装
     memory/

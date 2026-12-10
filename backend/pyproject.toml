@@ -35,7 +35,7 @@ build-backend = "hatchling.build"
 packages = ["src/kb"]
 
 [dependency-groups]
-dev = ["pytest>=8.3", "ruff>=0.7"]
+dev = ["mypy>=1.13", "pytest>=8.3", "ruff>=0.7"]
 
 [tool.ruff]
 line-length = 100
@@ -45,7 +45,21 @@ target-version = "py312"
 quote-style = "double"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B"]
+# ASYNC 专管 async 里的阻塞调用与超时误用；不加 ANN，标注由 mypy 的
+# disallow_untyped_defs 强制，语义更准、噪音更少
+select = ["E", "F", "I", "UP", "B", "ASYNC"]
+
+[tool.mypy]
+# 与 ruff 的 target-version 对齐：本机 venv 是 3.14，但部署下限是 3.12
+python_version = "3.12"
+files = ["src"]
+# langchain / arq 没有 stub；SQLAlchemy 2.1 起 Mapped 原生可推断，不再需要插件
+ignore_missing_imports = true
+plugins = ["pydantic.mypy"]
+check_untyped_defs = true
+# 编码规范「所有函数标注参数与返回值」由这一条强制
+disallow_untyped_defs = true
+warn_unused_ignores = true
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

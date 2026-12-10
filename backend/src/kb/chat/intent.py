@@ -10,7 +10,7 @@ from typing import Literal
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import Runnable
 from langchain_openai import ChatOpenAI
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
 
 from kb.chat.utils import format_history
 from kb.common.config import settings
@@ -213,7 +213,7 @@ def _build_llm() -> ChatOpenAI:
     """
     return ChatOpenAI(
         model=settings.llm_classifier_model,
-        api_key=settings.deepseek_api_key,
+        api_key=SecretStr(settings.deepseek_api_key),
         base_url=settings.llm_base_url,
         temperature=0,
         # langchain-openai 1.x 把 max_tokens 改名成 max_completion_tokens，DeepSeek 忽略后者，
@@ -286,7 +286,7 @@ def fallback_intent(message: str) -> IntentResult:
     )
 
 
-def _usage(raw) -> dict:
+def _usage(raw: object) -> dict:
     """把 LangChain / OpenAI usage 归一成项目现有 latency_ms 字段。"""
     if raw is None:
         return {}

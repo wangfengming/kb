@@ -1,6 +1,7 @@
 """应用装配：生命周期、异常映射、路由注册。"""
 
 import logging
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -21,7 +22,7 @@ log = logging.getLogger(__name__)
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """启动时建表并连 Redis，退出时释放连接。"""
     await wait_for_db()
     await es_index.ensure_index()

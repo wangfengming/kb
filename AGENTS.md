@@ -30,7 +30,7 @@
 改完代码必须校验（纯文档改动不用）：
 
 ```bash
-cd backend && uv run ruff format --check . && uv run ruff check . && uv run pytest
+cd backend && uv run ruff format --check . && uv run ruff check . && uv run mypy && uv run pytest
 cd web && pnpm lint && pnpm format && pnpm typecheck && pnpm test
 ```
 
@@ -38,6 +38,8 @@ cd web && pnpm lint && pnpm format && pnpm typecheck && pnpm test
 修改 Jest 配置、共享基础设施或跨领域公共模块时跑全量 `pnpm test`。
 
 提交时由根目录 Husky + lint-staged 自动处理暂存文件：前端先 Prettier 再 ESLint fix，后端先 Ruff format 再 Ruff check fix。自动处理完成后仍需按上面的命令完成校验，不能只依赖 pre-commit。
+
+mypy 不进 pre-commit：只喂暂存文件会缺跨文件信息，产生假报错；按上面的命令全量跑。
 
 只跑相关用例时说明覆盖范围，不把“相关用例”说成“全量”。
 

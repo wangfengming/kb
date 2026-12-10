@@ -14,6 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_en
 from kb.common.config import settings
 
 _engine: AsyncEngine | None = None
+# 脚本位置在导入期算好：init_schema 是 async 函数，Path.resolve 属阻塞调用
+_SCHEMA_PATH = Path(__file__).resolve().parent.parent / "schema.sql"
 
 
 async def get_engine() -> AsyncEngine:
@@ -73,7 +75,7 @@ async def init_schema() -> None:
     建表只在启动时跑一次，用裸 asyncpg 连接：SQLAlchemy 适配层走 PREPARE 协议，
     多语句脚本无法一次执行。
     """
-    sql = (Path(__file__).resolve().parent.parent / "schema.sql").read_text(encoding="utf-8")
+    sql = await asyncio.to_thread(_SCHEMA_PATH.read_text, encoding="utf-8")
     conn = await asyncpg.connect(settings.database_url)
     try:
         await conn.execute(sql)
@@ -89,7 +91,12 @@ async def close_engine() -> None:
         _engine = None
 
 
-async def wait_for_db(timeout: float = 30, retry_interval: float = 1.0) -> None:
+# 参数是跨重试的总预算：每一轮已用 asyncio.timeout(remaining) 分片包裹，
+# 超出预算要抛最后一次真实异常，不能整体包一层 atimeout 统一转成 TimeoutError
+async def wait_for_db(
+    timeout: float = 30,  # noqa: ASYNC109
+    retry_interval: float = 1.0,
+) -> None:
     """等数据库就绪并建表，总预算 timeout 秒；成功返回时池已预热。
 
     整轮尝试（建连、建表、预热）与重试间隔都受剩余预算约束，预算耗尽即抛最后一次

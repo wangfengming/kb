@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 
 from kb import providers
-from kb.chat import db
+from kb.chat import conversations_db, db
 from kb.chat.utils import SUMMARY_PROMPT, estimate_tokens
 from kb.common.config import settings
 
@@ -40,7 +40,7 @@ async def maybe_summarize(conv_id: str, summary: str, upto: int) -> tuple[str, i
         return summary, upto
     next_upto = int(source[-1].id)
     try:
-        await db.save_summary_state(conv_id, text, next_upto)
+        await conversations_db.save_summary_state(conv_id, text, next_upto)
     except Exception as exc:  # noqa: BLE001 - 摘要失败不影响本轮回答
         log.warning("会话摘要落库失败：%s", exc)
         return summary, upto

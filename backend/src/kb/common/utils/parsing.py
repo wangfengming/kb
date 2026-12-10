@@ -89,7 +89,9 @@ def _parse_docx(path: Path) -> ParsedDoc:
             text = element.text.strip()
             if not text:
                 continue
-            style = (element.style.name or "").lower()
+            # python-docx 对缺少样式定义的段落会给 None，不能直接取 .name
+            style_name = element.style.name if element.style is not None else None
+            style = (style_name or "").lower()
             if style.startswith("heading"):
                 digits = "".join(ch for ch in style if ch.isdigit())
                 parsed.blocks.append(
@@ -241,7 +243,7 @@ def _parse_docling(path: Path, suffix: str) -> ParsedDoc:
     return parsed
 
 
-def _page_of(item) -> int | None:
+def _page_of(item: object) -> int | None:
     prov = getattr(item, "prov", None) or []
     if prov:
         return getattr(prov[0], "page_no", None)

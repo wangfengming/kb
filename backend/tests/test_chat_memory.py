@@ -108,7 +108,7 @@ def test_maybe_summarize_triggers_on_token_watermark(monkeypatch):
         return "较早对话的摘要"
 
     monkeypatch.setattr(context.db, "load_retained_messages", fake_load)
-    monkeypatch.setattr(context.db, "save_summary_state", fake_save)
+    monkeypatch.setattr(context.conversations_db, "save_summary_state", fake_save)
     monkeypatch.setattr(context.providers, "complete_text", fake_text)
     monkeypatch.setattr(settings, "summary_source_messages", 5)
     monkeypatch.setattr(settings, "context_high_watermark_tokens", 10)
@@ -139,7 +139,7 @@ def test_maybe_summarize_ignores_many_short_turns(monkeypatch):
         saved.update({"summary": summary, "upto": upto})
 
     monkeypatch.setattr(context.db, "load_retained_messages", fake_load)
-    monkeypatch.setattr(context.db, "save_summary_state", fake_save)
+    monkeypatch.setattr(context.conversations_db, "save_summary_state", fake_save)
     monkeypatch.setattr(settings, "summary_min_new_turns", 1)
     monkeypatch.setattr(settings, "summary_raw_tail_turns", 1)
 
@@ -166,9 +166,9 @@ def test_memory_sync_commits_update_and_state_together(monkeypatch):
     async def fake_add(conv_id: str, update: str, snapshot_arg: dict, seen: dict) -> None:
         calls.update({"conv_id": conv_id, "update": update, "snapshot": snapshot_arg, "seen": seen})
 
-    monkeypatch.setattr(service.db, "load_memory_state", fake_load)
+    monkeypatch.setattr(service.conversations_db, "load_memory_state", fake_load)
     monkeypatch.setattr(service.memory_service, "all_map", fake_all_map)
-    monkeypatch.setattr(service.db, "add_memory_update", fake_add)
+    monkeypatch.setattr(service.conversations_db, "add_memory_update", fake_add)
 
     _, update = asyncio.run(
         service._sync_memory_context("conv", [Memory("m2", "profile", "用户叫王风鸣")])

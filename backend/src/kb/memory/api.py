@@ -4,6 +4,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Response, status
 from pydantic import BaseModel, Field
+from sqlalchemy.engine import Row
 
 from kb.common.errors import NotFound
 from kb.memory import service
@@ -27,7 +28,7 @@ class MemoryPatch(BaseModel):
     is_pinned: bool | None = None
 
 
-def _payload(row) -> dict:
+def _payload(row: Row) -> dict:
     return {
         "id": row.id,
         "kind": row.kind,

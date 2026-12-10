@@ -15,7 +15,7 @@ class Storage:
     def path_for(self, content_hash: str, suffix: str = "") -> Path:
         return self.root / (content_hash + suffix)
 
-    def save_stream(self, src, content_hash: str, suffix: str = "") -> Path:
+    def save_stream(self, src: str | Path, content_hash: str, suffix: str = "") -> Path:
         """把已落盘的文件挪到内容寻址位置；同 hash 直接复用。"""
         target = self.path_for(content_hash, suffix)
         if target.exists():

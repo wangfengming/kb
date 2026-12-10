@@ -8,7 +8,7 @@ from typing import Literal
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import Runnable
 from langchain_openai import ChatOpenAI
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
 
 from kb.common.config import settings
 
@@ -65,7 +65,7 @@ def _chain_instance() -> Runnable:
     """首次调用构造并缓存抽取链；构造失败不写缓存，下次调用重试。"""
     llm = ChatOpenAI(
         model=settings.llm_classifier_model,
-        api_key=settings.deepseek_api_key,
+        api_key=SecretStr(settings.deepseek_api_key),
         base_url=settings.llm_base_url,
         temperature=0,
         # 同 intent：DeepSeek 只认 max_tokens，langchain 默认发的 max_completion_tokens 会被忽略

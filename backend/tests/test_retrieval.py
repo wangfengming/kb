@@ -28,13 +28,16 @@ def _row(chunk_id: int, doc_id: str, text: str = "正文") -> dict:
 
 
 class _FakeConn:
-    """只实现 keyword_search 用到的那一条回表查询。"""
+    """只实现 retrieval 用到的回表与向量查询。"""
 
     def __init__(self, rows: list[dict]) -> None:
         self.rows = rows
 
-    async def execute(self, stmt: object, params: dict) -> "_FakeResult":
+    async def execute(self, stmt: object, params: dict | None = None) -> "_FakeResult":
         return _FakeResult(self.rows)
+
+    def begin(self) -> "_FakeTx":
+        return _FakeTx()
 
 
 class _FakeResult:
@@ -43,6 +46,44 @@ class _FakeResult:
 
     def fetchall(self) -> list[dict]:
         return self.rows
+
+
+class _FakeTx:
+    """vector_search 里的 SET LOCAL 事务；没有需要断言的语义。"""
+
+    async def __aenter__(self) -> None:
+        return None
+
+    async def __aexit__(self, *exc: object) -> None:
+        return None
+
+
+class _FakeEngine:
+    """只提供 connect()；记录同时被占用的连接数峰值。"""
+
+    def __init__(self, *row_sets: list[dict]) -> None:
+        self._row_sets = list(row_sets)
+        self.checked_out = 0
+        self.peak = 0
+
+    def connect(self) -> "_FakeConnect":
+        return _FakeConnect(self)
+
+    def take_rows(self) -> list[dict]:
+        return self._row_sets.pop(0) if self._row_sets else []
+
+
+class _FakeConnect:
+    def __init__(self, engine: _FakeEngine) -> None:
+        self.engine = engine
+
+    async def __aenter__(self) -> _FakeConn:
+        self.engine.checked_out += 1
+        self.engine.peak = max(self.engine.peak, self.engine.checked_out)
+        return _FakeConn(self.engine.take_rows())
+
+    async def __aexit__(self, *exc: object) -> None:
+        self.engine.checked_out -= 1
 
 
 def _run_with_es(monkeypatch, handler, action):
@@ -232,3 +273,63 @@ def test_weak_vector_hits_alone_report_low_relevance(monkeypatch):
 
     assert outcome.hits == []
     assert outcome.summary == "证据相关性不足"
+
+
+def _vec_row(chunk_id: int, doc_id: str, similarity: float) -> SimpleNamespace:
+    row = _row(chunk_id, doc_id)
+    row.similarity = similarity
+    return row
+
+
+def test_recall_holds_at_most_one_connection(monkeypatch):
+    """ES 是 HTTP 请求：等它时不占连接，向量召回与回表各短取一条，峰值 1。"""
+
+    async def fake_search(query: str, doc_ids: list[str] | None, limit: int):
+        await asyncio.sleep(0.05)
+        return [(1, 2.0)]
+
+    monkeypatch.setattr(es_index, "search", fake_search)
+    # 第一次取连接是向量召回，第二次是回表
+    engine = _FakeEngine([_vec_row(2, "b", 0.9)], [_row(1, "a")])
+
+    keyword_hits, vector_hits, fallback = asyncio.run(
+        retrieval._recall(engine, "q", [0.1, 0.2], None)
+    )
+
+    assert engine.peak == 1
+    assert [hit.id for hit in keyword_hits] == [1]
+    assert [hit.id for hit in vector_hits] == [2]
+    assert fallback == ""
+
+
+def test_recall_keeps_vector_hits_when_es_fails(monkeypatch):
+    """ES 挂了只丢关键词这一路，向量结果照常返回。"""
+
+    async def fake_search(query: str, doc_ids: list[str] | None, limit: int):
+        raise RuntimeError("ES 挂了")
+
+    monkeypatch.setattr(es_index, "search", fake_search)
+    engine = _FakeEngine([_vec_row(2, "b", 0.9)])
+
+    keyword_hits, vector_hits, fallback = asyncio.run(
+        retrieval._recall(engine, "q", [0.1, 0.2], None)
+    )
+
+    assert keyword_hits == []
+    assert [hit.id for hit in vector_hits] == [2]
+    assert fallback == "关键词不可用"
+
+
+def test_recall_without_vector_reports_keyword_only(monkeypatch):
+    async def fake_search(query: str, doc_ids: list[str] | None, limit: int):
+        return [(1, 2.0)]
+
+    monkeypatch.setattr(es_index, "search", fake_search)
+    # 没有向量时不取连接跑向量，只剩回表那一次
+    engine = _FakeEngine([_row(1, "a")])
+
+    keyword_hits, vector_hits, fallback = asyncio.run(retrieval._recall(engine, "q", None, None))
+
+    assert [hit.id for hit in keyword_hits] == [1]
+    assert vector_hits == []
+    assert fallback == "向量不可用，已降级为关键词"

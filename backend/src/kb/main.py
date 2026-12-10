@@ -31,10 +31,11 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        # 先放连接池：任一外部客户端关闭失败都不该漏掉引擎释放
+        await close_engine()
         await app.state.redis.close()
         await es_index.close()
         await providers.close_client()
-    await close_engine()
 
 
 app = FastAPI(title="知识库问答", lifespan=lifespan)

@@ -67,13 +67,15 @@ async def ensure_index() -> None:
         resp.raise_for_status()
         log.info("创建 ES 索引 %s", settings.es_index)
     async with get_conn() as conn:
-        if not await conn.scalar(text("SELECT pg_try_advisory_lock(:key)"), {"key": SYNC_LOCK_KEY}):
+        # 事务级锁：随连接的事务结束自动释放。会话级锁在协程被取消时
+        # 可能漏掉 unlock，把锁带回池里的连接上，之后一直跳过对账
+        locked = await conn.scalar(
+            text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": SYNC_LOCK_KEY}
+        )
+        if not locked:
             log.info("另一个进程正在对账 ES 索引，跳过")
             return
-        try:
-            await _rebuild_if_stale(conn)
-        finally:
-            await conn.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": SYNC_LOCK_KEY})
+        await _rebuild_if_stale(conn)
 
 
 async def index_document(doc_id: str, version: int, rows: list[tuple[int, str]]) -> None:

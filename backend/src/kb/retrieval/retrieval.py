@@ -67,7 +67,13 @@ async def keyword_search(
     conn: AsyncConnection, query: str, doc_ids: list[str] | None, limit: int
 ) -> list[Hit]:
     """ES BM25 召回后回 PG 取正文，保持 ES 的排序。"""
-    matches = await es_index.search(query, doc_ids, limit)
+    return await hydrate_hits(conn, await es_index.search(query, doc_ids, limit), doc_ids)
+
+
+async def hydrate_hits(
+    conn: AsyncConnection, matches: list[tuple[int, float]], doc_ids: list[str] | None
+) -> list[Hit]:
+    """按 ES 的命中顺序回表补正文；ES 里残留的失效切片直接丢弃。"""
     if not matches:
         return []
     result = await conn.execute(
@@ -153,25 +159,62 @@ async def _recall(
     vector: list[float] | None,
     doc_ids: list[str] | None,
 ) -> tuple[list[Hit], list[Hit], str]:
-    """并行跑关键词和向量召回；任一路失败只丢这一路。"""
-    async with engine.connect() as first, engine.connect() as second:
-        calls = [keyword_search(first, query, doc_ids, settings.keyword_top_k)]
-        if vector is not None:
-            calls.append(vector_search(second, vector, doc_ids, settings.embed_top_k))
-        results = await asyncio.gather(*calls, return_exceptions=True)
+    """并行跑关键词和向量召回；任一路失败只丢这一路。
 
-    keyword_hits = results[0] if isinstance(results[0], list) else []
-    vector_hits = results[1] if len(results) > 1 and isinstance(results[1], list) else []
+    ES 是 HTTP 请求，先发出去再取连接：等 ES 期间不占着池里的连接，
+    向量召回与回表各自短取一条，任何时刻峰值只有一条。
+    """
+    keyword_task = asyncio.create_task(es_index.search(query, doc_ids, settings.keyword_top_k))
+    try:
+        vector_hits, vector_error = await _recall_vector(engine, vector, doc_ids)
+        keyword_hits, keyword_error = await _recall_keyword(engine, keyword_task, doc_ids)
+    finally:
+        # 取连接失败、调用方被取消等提前退出的路径上，别留下没人消费的 ES 请求
+        keyword_task.cancel()
+        await asyncio.gather(keyword_task, return_exceptions=True)
+
     fallback = ""
-    if not isinstance(results[0], list):
-        log.warning("关键词召回失败：%s", results[0])
+    if keyword_error is not None:
+        log.warning("关键词召回失败：%s", keyword_error)
         fallback = "关键词不可用"
     if vector is None:
         fallback = "向量不可用，已降级为关键词"
-    elif len(results) > 1 and not isinstance(results[1], list):
-        log.warning("向量召回失败：%s", results[1])
+    elif vector_error is not None:
+        log.warning("向量召回失败：%s", vector_error)
         fallback = "向量不可用，已降级为关键词"
     return keyword_hits, vector_hits, fallback
+
+
+async def _recall_vector(
+    engine: AsyncEngine, vector: list[float] | None, doc_ids: list[str] | None
+) -> tuple[list[Hit], Exception | None]:
+    """向量召回；失败只记下原因，让关键词这一路继续。"""
+    if vector is None:
+        return [], None
+    try:
+        async with engine.connect() as conn:
+            return await vector_search(conn, vector, doc_ids, settings.embed_top_k), None
+    except Exception as exc:  # noqa: BLE001 - 单路失败降级，不整体报错
+        return [], exc
+
+
+async def _recall_keyword(
+    engine: AsyncEngine,
+    task: asyncio.Task[list[tuple[int, float]]],
+    doc_ids: list[str] | None,
+) -> tuple[list[Hit], Exception | None]:
+    """等 ES 结果（此时不占连接），拿到后再短取一条连接回表。"""
+    try:
+        matches = await task
+    except Exception as exc:  # noqa: BLE001 - 单路失败降级，不整体报错
+        return [], exc
+    if not matches:
+        return [], None
+    try:
+        async with engine.connect() as conn:
+            return await hydrate_hits(conn, matches, doc_ids), None
+    except Exception as exc:  # noqa: BLE001 - 单路失败降级，不整体报错
+        return [], exc
 
 
 async def _rerank(query: str, candidates: list[Hit]) -> tuple[list[Hit], str]:

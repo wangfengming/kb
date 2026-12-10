@@ -105,13 +105,21 @@ async def main() -> None:
         await tconn.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
         await tconn.execute(text("SELECT 1"))
 
-    # 7. 双连接并行（模拟 _recall 形状）
-    async with engine.connect() as c1, engine.connect() as c2:
-        r1 = (await c1.execute(text("SELECT 1"))).scalar_one()
-        r2 = (await c2.execute(text("SELECT 2"))).scalar_one()
-        assert (r1, r2) == (1, 2)
+    # 7. 单连接两段式（模拟 _recall 形状：向量召回、回表各短取一次连接）
+    async with engine.connect() as c1:
+        assert (await c1.execute(text("SELECT 1"))).scalar_one() == 1
+    async with engine.connect() as c2:
+        assert (await c2.execute(text("SELECT 2"))).scalar_one() == 2
 
-    # 8. halfvec 参数 cast（text 形状）+ 清理
+    # 8. 池容量：并发 4 条归还后都留在池里，不再反复建连
+    async def hold(_: int) -> None:
+        async with engine.connect():
+            await asyncio.sleep(0.05)
+
+    await asyncio.gather(*(hold(i) for i in range(4)))
+    assert engine.pool.checkedin() == 4, engine.pool.status()
+
+    # 9. halfvec 参数 cast（text 形状）+ 清理
     async with get_conn() as conn:
         async with conn.begin():
             await conn.execute(

@@ -23,7 +23,21 @@ async def get_engine() -> AsyncEngine:
         dsn = settings.database_url
         if dsn.startswith("postgresql://"):
             dsn = dsn.replace("postgresql://", "postgresql+asyncpg://", 1)
-        _engine = create_async_engine(dsn, pool_size=1, max_overflow=7)
+        # 常驻 4 + 溢出 4 = 8 条，和迁移前 asyncpg 的 max_size=8 对齐。
+        # pool_size 同时是“留在池里的条数上限”，溢出连接归还即断开，
+        # 写成 1 会让每条并发请求都现场建连（实测建连 3.7ms，复用查询 0.34ms）
+        _engine = create_async_engine(
+            dsn,
+            pool_size=4,
+            max_overflow=4,
+            # 池满时 5s 内快速失败，不学默认值把请求挂 30s
+            pool_timeout=5,
+            # PG 重启或休眠唤醒后池里可能是死连接，取用前先探活
+            pool_pre_ping=True,
+            pool_recycle=1800,
+            # 病态查询最多占连接 30s，别无限期钉住一条
+            connect_args={"command_timeout": 30},
+        )
     return _engine
 
 
@@ -82,6 +96,8 @@ async def wait_for_db(timeout: float = 30) -> None:
     while True:
         try:
             await init_schema()
+            # 顺手预热引擎：建表走裸连接，第一条业务请求不必再付建池成本
+            await scalar("SELECT 1")
             return
         except (OSError, asyncpg.PostgresError):
             pass

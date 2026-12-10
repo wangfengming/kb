@@ -68,10 +68,10 @@ async def scalar(sql: str, params: dict[str, Any] | None = None) -> Any:
 
 
 async def init_schema() -> None:
-    """执行 schema.sql（幂等）。本地库用户即超级用户，可建扩展。
+    """执行 schema.sql（幂等）、按需建扩展与表；失败原样抛出，重试由调用方决定。
 
-    SQLAlchemy 的 asyncpg 适配层走 PREPARE 协议，多语句脚本无法一次执行；
-    建表只在启动时跑一次，这里直接用 asyncpg 连接。
+    建表只在启动时跑一次，用裸 asyncpg 连接：SQLAlchemy 适配层走 PREPARE 协议，
+    多语句脚本无法一次执行。
     """
     sql = (Path(__file__).resolve().parent.parent / "schema.sql").read_text(encoding="utf-8")
     conn = await asyncpg.connect(settings.database_url)
@@ -89,22 +89,32 @@ async def close_engine() -> None:
         _engine = None
 
 
-async def wait_for_db(timeout: float = 30) -> None:
-    """数据库未就绪时重试，超时后抛出最后一次异常。"""
+async def wait_for_db(timeout: float = 30, retry_interval: float = 1.0) -> None:
+    """等数据库就绪并建表，总预算 timeout 秒；成功返回时池已预热。
+
+    整轮尝试（建连、建表、预热）与重试间隔都受剩余预算约束，预算耗尽即抛最后一次
+    异常；timeout 不大于 0 时不发起任何尝试。连接类失败按 retry_interval 重试，
+    SQL 本身的错误重试没有意义、立即抛出。
+    """
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
+    last_exc: BaseException | None = None
     while True:
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            raise last_exc or TimeoutError(f"数据库 {timeout}s 内未就绪")
         try:
-            await init_schema()
-            # 顺手预热引擎：建表走裸连接，第一条业务请求不必再付建池成本
-            await scalar("SELECT 1")
+            # 整轮套一层预算：DDL 等锁、连接半死都不会拖过 timeout
+            async with asyncio.timeout(remaining):
+                await init_schema()
+                # 顺手预热引擎：建表走裸连接，第一条业务请求不必再付建池成本
+                await scalar("SELECT 1")
             return
-        except (OSError, asyncpg.PostgresError):
-            pass
+        except (OSError, asyncpg.PostgresError) as exc:
+            last_exc = exc
         except sa_exc.DBAPIError as exc:
-            # 只有连接问题才值得等（库未起 / 认证慢）；SQL 本身的错误重试没有意义
-            if not exc.is_disconnect and not isinstance(exc.orig, ConnectionError | OSError):
+            # connection_invalidated 是 SQLAlchemy 标记连接已废的信号（PG 重启后池里的死连接）
+            if not (exc.connection_invalidated or isinstance(exc.orig, OSError)):
                 raise
-        if loop.time() > deadline:
-            raise
-        await asyncio.sleep(1)
+            last_exc = exc
+        await asyncio.sleep(min(retry_interval, deadline - loop.time()))

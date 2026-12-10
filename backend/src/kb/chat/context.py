@@ -18,16 +18,26 @@ def history_token_budget(summary: str) -> int:
     return max(800, budget)
 
 
-async def maybe_summarize(conv_id: str, summary: str, upto: int) -> tuple[str, int]:
-    """未摘要历史达到 token 高水位时生成滚动摘要；失败保留旧摘要。"""
+async def maybe_summarize(
+    conv_id: str, summary: str, upto: int, memory_text: str
+) -> tuple[str, int]:
+    """未摘要历史达到 token 高水位时生成滚动摘要；失败保留旧摘要。
+
+    memory_text（记忆补丁渲染出来的那段）与摘要一样压缩不掉，但确实占上下文，所以计入触发判断——
+    界面上的「距下次压缩」才和这里同口径。
+    """
     rows = await db.load_retained_messages(conv_id, upto)
-    dialog = [row for row in rows if row.role != "system"]
     keep_recent = settings.summary_raw_tail_turns * 2
     # 最近几轮保留原文：摘要只压更早的部分，但水位判断看完整上下文
-    source = dialog[:-keep_recent] if len(dialog) > keep_recent else []
+    # 写成 len - keep_recent 而不是 rows[:-keep_recent]：后者在 keep_recent=0 时是 rows[:0]
+    source = rows[: len(rows) - keep_recent] if len(rows) > keep_recent else []
     if not source:
         return summary, upto
-    projected = estimate_tokens(summary) + sum(estimate_tokens(str(row.content)) for row in rows)
+    projected = (
+        estimate_tokens(summary)
+        + estimate_tokens(memory_text)
+        + sum(estimate_tokens(str(row.content)) for row in rows)
+    )
     turns = sum(1 for row in source if row.role == "user")
     if projected < settings.context_hard_ceiling_tokens and turns < settings.summary_min_new_turns:
         return summary, upto

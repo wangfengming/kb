@@ -44,9 +44,13 @@ CREATE TABLE IF NOT EXISTS conversations (
   id uuid PRIMARY KEY,
   title text,
   created_at timestamptz NOT NULL DEFAULT now(),
-  -- 会话级长期记忆快照与增量：快照固定在前缀里，后续变化追加为 system 消息
+  -- 会话级长期记忆快照与增量：快照固定在前缀里，后续变化记在下面的补丁列
   memory_snapshot jsonb,
   memory_seen jsonb,
+  -- 记忆差量：{memory_id: {kind, content, from?, deleted?}}，只存"与初始快照不同"的当前值。
+  -- 不落 messages：取上下文只剩 id > 摘要水位 一段区间，没有 OR role='system' 分支；
+  -- 也不是变更日志：同一个 id 覆盖而不是追加，条数上限是本会话涉及过的记忆数
+  memory_updates jsonb,
   -- 长对话滚动摘要：摘要作为稳定的 system 检查点放在历史之前，只在更新时打断一次前缀
   summary text,
   summary_upto bigint

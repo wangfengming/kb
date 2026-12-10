@@ -58,8 +58,30 @@ async def main() -> None:
     assert any(row.id == conv_id for row in await conv_db.list_by_ids([conv_id]))
 
     await conv_db.save_summary_state(conv_id, "摘要", msg_id)
-    summary, upto = await conv_db.load_summary_state(conv_id)
-    assert summary == "摘要" and upto == msg_id
+    summary, upto, patch = await conv_db.load_context_state(conv_id)
+    assert summary == "摘要" and upto == msg_id and patch == {}
+    # 记忆补丁按 id 覆盖：同一条记忆改两次仍然只有一条
+    await conv_db.add_memory_update(
+        conv_id,
+        {"m1": {"kind": "preference", "content": "住杭州", "from": "住上海"}},
+        {"m1": {}},
+        {"m1": {}},
+    )
+    await conv_db.add_memory_update(
+        conv_id,
+        {"m1": {"kind": "preference", "content": "住南京", "from": "住杭州"}},
+        {"m1": {}},
+        {"m1": {}},
+    )
+    _, _, patch = await conv_db.load_context_state(conv_id)
+    assert list(patch) == ["m1"] and patch["m1"]["content"] == "住南京"
+    # from 保留第一次变更时的快照值，不被中间值覆盖
+    assert patch["m1"]["from"] == "住上海"
+    # text() 查出来的 jsonb 必须已经是 dict：按字符串遍历会静默算错 token
+    _, usage_patch, _ = await chat_db.load_usage_context(conv_id)
+    assert isinstance(usage_patch, dict) and usage_patch["m1"]["content"] == "住南京"
+    # 记忆不再落 messages：历史里只有对话
+    assert [m["role"] for m in await chat_db.load_history(conv_id)] == ["user", "assistant"]
     assert await conv_db.rename_conversation(conv_id, "改名")
     assert await conv_db.delete_conversation(conv_id)
 

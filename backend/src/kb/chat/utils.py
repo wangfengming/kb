@@ -16,7 +16,9 @@ GREETING = re.compile(
 
 MAX_HISTORY_CHARS = 4000
 MAX_HISTORY_TOKENS = 4000
-# 分类器读的是纯文本：system 行是长期记忆更新，不能当成助手说过的话
+# 单条历史在分类器文本里的长度上限；记忆差量是一整段，超长时只留开头
+_HISTORY_LINE_CHARS = 600
+# 分类器读的是纯文本：system 背景是长期记忆补丁，不能当成助手说过的话
 _ROLE_LABELS = {"user": "用户", "assistant": "助手", "system": "背景（长期记忆）"}
 
 SUMMARY_PROMPT = """把较早的对话压缩成一段可继续使用的会话摘要。
@@ -201,12 +203,35 @@ def estimate_tokens(text: str) -> int:
     return (ascii_chars + 3) // 4 + non_ascii_chars
 
 
+def memory_updates_text(patch: dict | None) -> str:
+    """把记忆补丁渲染成给模型的背景文本；空补丁返回空串。
+
+    `kind` 不参与渲染：模型只需要知道"和快照不一样的是什么"，分组反而占行数。
+    `from` 写"原为"而不是"快照里是"：本轮新增的变化里它是上一轮的值，不是快照值。
+    键固定排序：jsonb 本身不稳定，不显式排序会让同一份补丁在不同轮次渲染出不同文本。
+    """
+    if not patch:
+        return ""
+    lines = ["## 长期记忆更新（与初始快照不同，以本节为准）"]
+    for memory_id in sorted(patch):
+        entry = patch[memory_id] or {}
+        content = str(entry.get("content") or "")
+        if entry.get("deleted"):
+            lines.append(f"- [删除] {content}")
+        elif entry.get("from"):
+            lines.append(f"- [更新] {content}（原为：{entry['from']}）")
+        else:
+            lines.append(f"- [新增] {content}")
+    return "\n".join(lines)
+
+
 def format_history(history: list[dict], max_chars: int = MAX_HISTORY_CHARS) -> str:
     """把历史压成纯文本给理解模型；超预算时从头丢，保留最近几轮。"""
     lines: list[str] = []
     used = 0
     for item in reversed(history):
-        line = f"{_ROLE_LABELS.get(item['role'], '背景')}：{item['content'][:600]}"
+        snippet = item["content"][:_HISTORY_LINE_CHARS]
+        line = f"{_ROLE_LABELS.get(item['role'], '背景')}：{snippet}"
         if used + len(line) > max_chars and lines:
             break
         lines.append(line)

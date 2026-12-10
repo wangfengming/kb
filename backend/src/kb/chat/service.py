@@ -24,6 +24,7 @@ from kb.chat.utils import (
     Trace,
     elapsed_ms,
     format_user_context,
+    memory_updates_text,
     web_allowed,
 )
 from kb.common.config import settings
@@ -51,11 +52,16 @@ async def stream_reply(
 
     trace = Trace()
     citations = Citations()
-    summary, summary_upto = await conversations_db.load_summary_state(conv_id)
+    summary, summary_upto, memory_patch = await conversations_db.load_context_state(conv_id)
+    memory_text = memory_updates_text(memory_patch)
     conversation_summary, summary_upto = await context_service.maybe_summarize(
-        conv_id, summary, summary_upto
+        conv_id, summary, summary_upto, memory_text
     )
     history = await db.load_history(conv_id, after_id=summary_upto)
+    if memory_text:
+        # 记忆补丁不再是消息行，作为最新的 system 背景接在历史之后：
+        # 位置等同于旧实现里最后一条 system 消息，预算不够时也是最后才被裁掉
+        history.append({"role": "system", "content": memory_text})
     user_context = format_user_context(history)
 
     timings = {"intent_ms": 0, "retrieval_ms": 0, "memory_ms": 0, "llm_ms": 0}
@@ -256,7 +262,7 @@ async def _recall_memories(
 
 
 async def _sync_memory_context(conv_id: str, memories: list[Memory]) -> tuple[str, str]:
-    """固定初始记忆快照，后续变化追加为 system 更新，避免改写历史前缀。"""
+    """固定初始记忆快照，后续变化并进会话的记忆补丁，避免改写历史前缀。"""
     if not settings.memory_enabled:
         return "", ""
     try:
@@ -270,17 +276,25 @@ async def _sync_memory_context(conv_id: str, memories: list[Memory]) -> tuple[st
 
         seen = seen or {}
         recalled_ids = {item.id for item in memories}
-        changes: list[str] = []
+        delta: dict = {}
         for memory_id, old in seen.items():
             now = current.get(memory_id)
             if now is None:
-                changes.append(f"- [删除] {old.get('content', '')}")
+                delta[memory_id] = {
+                    "kind": old.get("kind"),
+                    "content": old.get("content", ""),
+                    "deleted": True,
+                }
             elif now.content != old.get("content"):
-                changes.append(f"- [更新] {now.content}（覆盖旧内容：{old.get('content', '')}）")
+                delta[memory_id] = {
+                    "kind": now.kind,
+                    "content": now.content,
+                    "from": old.get("content", ""),
+                }
         for memory_id, item in current.items():
             if memory_id not in seen and memory_id in recalled_ids:
-                changes.append(f"- [新增] {item.content}")
-        if not changes:
+                delta[memory_id] = {"kind": item.kind, "content": item.content}
+        if not delta:
             return _snapshot_text(snapshot), ""
 
         next_seen: dict = {}
@@ -292,11 +306,9 @@ async def _sync_memory_context(conv_id: str, memories: list[Memory]) -> tuple[st
             now = current.get(memory_id)
             if now is not None:
                 next_seen[memory_id] = _memory_payload(now)
-        update = "## 长期记忆更新（后出现的覆盖同一条）\n" + "\n".join(changes)
-        update = update[: settings.summary_max_chars]
-        # 消息与 seen 同事务提交：消息写失败时不能推进 seen，否则这条差量永久丢失
-        await conversations_db.add_memory_update(conv_id, update, snapshot, next_seen)
-        return _snapshot_text(snapshot), update
+        # 补丁与 seen 落在同一条 UPDATE：不存在"补丁写了、seen 没推"的半截状态
+        await conversations_db.add_memory_update(conv_id, delta, snapshot, next_seen)
+        return _snapshot_text(snapshot), memory_updates_text(delta)
     except Exception as exc:  # noqa: BLE001 - 记忆是增强项，失败不阻断主流程
         log.warning("会话记忆状态同步失败：%s", exc)
         return "", ""

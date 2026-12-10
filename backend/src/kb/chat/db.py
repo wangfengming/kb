@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import delete, func, insert, or_, select, text, update
+from sqlalchemy import delete, func, insert, select, text, update
 from sqlalchemy.dialects.postgresql import Insert
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import Row
@@ -91,14 +91,14 @@ def _upsert_usage(conv_id: str, usage: dict) -> Insert:
 
 
 async def load_history(conv_id: str, after_id: int = 0) -> list[dict]:
-    """取摘要之后的消息；system 上下文即使早于摘要也保留。"""
+    """取摘要之后的消息，按时间正序返回。
+
+    记忆差量已不在 messages 里，这里只剩一段 id 区间，反向索引扫描扫够条数就停。
+    """
     async with get_conn() as conn:
         result = await conn.execute(
             select(Message.id, Message.role, Message.content, Message.route)
-            .where(
-                Message.conversation_id == conv_id,
-                or_(Message.id > after_id, Message.role == "system"),
-            )
+            .where(Message.conversation_id == conv_id, Message.id > after_id)
             .order_by(Message.id.desc())
             .limit(HISTORY_LIMIT)
         )
@@ -110,25 +110,22 @@ async def load_history(conv_id: str, after_id: int = 0) -> list[dict]:
 
 
 async def load_retained_messages(conv_id: str, upto: int) -> list[Row]:
-    """摘要之后仍在上下文里的消息；早于摘要的 system 记忆更新也会保留。
+    """摘要之后仍在上下文里的消息。
 
     与 load_history 的取数范围一致，自动压缩判断和用量展示共用这一份口径。
     """
     async with get_conn() as conn:
         result = await conn.execute(
             select(Message.id, Message.role, Message.content)
-            .where(
-                Message.conversation_id == conv_id,
-                or_(Message.id > upto, Message.role == "system"),
-            )
+            .where(Message.conversation_id == conv_id, Message.id > upto)
             .order_by(Message.id.desc())
             .limit(HISTORY_LIMIT)
         )
         return list(reversed(result.fetchall()))
 
 
-async def load_usage_context(conv_id: str) -> tuple[str, list[str]] | None:
-    """取摘要与保留上下文的正文；会话不存在返回 None。
+async def load_usage_context(conv_id: str) -> tuple[str, dict, list[str]] | None:
+    """取摘要、记忆补丁与保留上下文的正文；会话不存在返回 None。
 
     一条 SQL 完成，保证摘要水位和消息列表来自同一快照；
     LEFT JOIN LATERAL 是 PG 专属写法，保留 text()。
@@ -137,25 +134,26 @@ async def load_usage_context(conv_id: str) -> tuple[str, list[str]] | None:
         result = await conn.execute(
             text(
                 """SELECT c.summary,
+                          c.memory_updates,
                           COALESCE(array_agg(m.content ORDER BY m.id)
                                    FILTER (WHERE m.content IS NOT NULL), '{}'::text[]) AS contents
                      FROM conversations c
                      LEFT JOIN LATERAL (
                        SELECT id, content FROM messages
                         WHERE conversation_id = c.id
-                          AND (id > COALESCE(c.summary_upto, 0) OR role = 'system')
+                          AND id > COALESCE(c.summary_upto, 0)
                         ORDER BY id DESC
                         LIMIT :limit
                      ) m ON true
                     WHERE c.id = :conv_id
-                    GROUP BY c.id, c.summary"""
+                    GROUP BY c.id, c.summary, c.memory_updates"""
             ),
             {"conv_id": conv_id, "limit": HISTORY_LIMIT},
         )
         row = result.one_or_none()
     if row is None:
         return None
-    return row.summary or "", list(row.contents or [])
+    return row.summary or "", row.memory_updates or {}, list(row.contents or [])
 
 
 async def load_usage(conv_id: str) -> dict | None:
@@ -204,7 +202,7 @@ async def list_messages(conv_id: str, limit: int = 200) -> list[Row]:
                 Message.latency_ms,
                 Message.created_at,
             )
-            .where(Message.conversation_id == conv_id, Message.role != "system")
+            .where(Message.conversation_id == conv_id)
             .order_by(Message.id.desc())
             .limit(limit)
         )
@@ -213,7 +211,7 @@ async def list_messages(conv_id: str, limit: int = 200) -> list[Row]:
 
 async def list_messages_before(conv_id: str, before_id: int | None, limit: int) -> list[Row]:
     """向上翻页：取比 before_id 更早的 limit 条，仍按倒序返回。"""
-    conditions = [Message.conversation_id == conv_id, Message.role != "system"]
+    conditions = [Message.conversation_id == conv_id]
     if before_id is not None:
         conditions.append(Message.id < before_id)
     async with get_conn() as conn:

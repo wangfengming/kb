@@ -1,6 +1,7 @@
 import asyncio
 
 from kb.chat import usage
+from kb.chat.utils import estimate_tokens, memory_updates_text
 from kb.common.config import settings
 
 
@@ -40,7 +41,7 @@ def test_context_payload_reports_distance_to_compaction(monkeypatch):
     monkeypatch.setattr(settings, "context_high_watermark_tokens", 100)
     monkeypatch.setattr(settings, "context_hard_ceiling_tokens", 400)
 
-    payload = usage.context_payload("摘要", ["abcd", "中文"])
+    payload = usage.context_payload("摘要", "", ["abcd", "中文"])
 
     assert payload["used_tokens"] == 5
     assert payload["compaction_at_tokens"] == 100
@@ -49,11 +50,21 @@ def test_context_payload_reports_distance_to_compaction(monkeypatch):
     assert payload["ratio"] == 0.05
 
 
+def test_context_payload_counts_memory_updates(monkeypatch):
+    """记忆差量压缩不掉、常驻上下文，必须算进占用，否则水位显示比实际低。"""
+    monkeypatch.setattr(settings, "context_high_watermark_tokens", 100)
+
+    payload = usage.context_payload("摘要", "记忆", [])
+
+    assert payload["used_tokens"] == 4
+    assert payload["remaining_tokens"] == 96
+
+
 def test_context_payload_does_not_hide_overflow(monkeypatch):
     monkeypatch.setattr(settings, "context_high_watermark_tokens", 10)
     monkeypatch.setattr(settings, "context_hard_ceiling_tokens", 40)
 
-    payload = usage.context_payload("中" * 25, [])
+    payload = usage.context_payload("中" * 25, "", [])
 
     assert payload["used_tokens"] == 25
     assert payload["remaining_tokens"] == 0
@@ -98,9 +109,10 @@ def test_snapshot_returns_none_when_conversation_missing(monkeypatch):
 def test_snapshot_combines_context_and_cumulative(monkeypatch):
     monkeypatch.setattr(settings, "context_high_watermark_tokens", 100)
     monkeypatch.setattr(settings, "context_hard_ceiling_tokens", 400)
+    patch = {"m1": {"kind": "preference", "content": "住杭州"}}
 
     async def fake_context(conv_id: str):
-        return "摘要", ["中文"]
+        return "摘要", patch, ["中文"]
 
     async def fake_usage(conv_id: str):
         return {
@@ -116,5 +128,5 @@ def test_snapshot_combines_context_and_cumulative(monkeypatch):
     snapshot = asyncio.run(usage.snapshot("conv"))
 
     assert snapshot is not None
-    assert snapshot["context"]["used_tokens"] == 4
+    assert snapshot["context"]["used_tokens"] == 2 + estimate_tokens(memory_updates_text(patch)) + 2
     assert snapshot["cumulative"]["cache_hit_ratio"] == 0.5

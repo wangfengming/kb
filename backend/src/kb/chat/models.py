@@ -12,7 +12,7 @@ from kb.common.models import Base
 
 
 class Conversation(Base):
-    """会话；含长期记忆快照与滚动摘要水位。"""
+    """会话；含长期记忆快照、记忆补丁与滚动摘要水位。"""
 
     __tablename__ = "conversations"
 
@@ -21,6 +21,8 @@ class Conversation(Base):
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     memory_snapshot: Mapped[dict | None] = mapped_column(JSONB)
     memory_seen: Mapped[dict | None] = mapped_column(JSONB)
+    # 记忆差量补丁 {memory_id: {kind, content, from?, deleted?}}；按 id 覆盖，不随轮次增长
+    memory_updates: Mapped[dict | None] = mapped_column(JSONB)
     summary: Mapped[str | None]
     summary_upto: Mapped[int | None] = mapped_column(BigInteger)
 

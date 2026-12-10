@@ -1,6 +1,6 @@
 """conversations 表的读写：创建、列表检索、改名删除，以及记忆/摘要状态的推进。
 
-消息流与用量记账在 db.py；这里除记忆差量那条 system 消息外只碰 conversations 表。
+消息流与用量记账在 db.py；这里只碰 conversations 表。
 """
 
 from __future__ import annotations
@@ -9,15 +9,12 @@ import uuid
 from datetime import datetime
 from typing import cast
 
-from sqlalchemy import ColumnElement, Select, delete, func, insert, select, update
+from sqlalchemy import ColumnElement, Select, delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import Row
 
 from kb.chat.models import Conversation, Message
 from kb.common.db import begin_conn, get_conn
-
-# 列表只统计非 system 消息；同一个表达式对象复用，SQL 里只绑定一次
-_VISIBLE = Message.role != "system"
 
 
 async def ensure_conversation(conv_id: str | None, title: str) -> tuple[str, str | None]:
@@ -42,25 +39,47 @@ def _new_conversation_id() -> str:
     return str(uuid.uuid4())
 
 
-async def add_memory_update(conv_id: str, update_text: str, snapshot: dict, seen: dict) -> None:
-    """写入一条只给模型看的记忆差量，并推进已见版本。
+async def add_memory_update(conv_id: str, delta: dict, snapshot: dict, seen: dict) -> None:
+    """把本轮记忆变化并进补丁，并推进已见版本。
 
-    两者同事务：消息写失败时不能推进 seen，否则这条差量永久丢失；
-    前端历史查询会过滤 role=system。
+    补丁按 memory_id 覆盖，空间上限是本会话涉及过的记忆条数，不随轮次增长；
+    读-改-写锁住同一行，补丁与 seen 落在同一条 UPDATE 里，"写了一半"不存在。
     """
     async with begin_conn() as conn:
-        await conn.execute(
-            insert(Message).values(conversation_id=conv_id, role="system", content=update_text)
+        current = await conn.scalar(
+            select(Conversation.memory_updates).where(Conversation.id == conv_id).with_for_update()
         )
         await conn.execute(
             update(Conversation)
             .where(Conversation.id == conv_id)
-            .values(memory_snapshot=snapshot, memory_seen=seen)
+            .values(
+                memory_snapshot=snapshot,
+                memory_seen=seen,
+                memory_updates=_merge_memory_patch(current, delta),
+            )
         )
 
 
+def _merge_memory_patch(current: dict | None, delta: dict) -> dict:
+    """同一条记忆后出现的覆盖前一条；from 指向初始快照里的值，不被中间值覆盖。
+
+    中途新增的条目没有 from，后续更新也必须保持"新增"，不能谎称快照里有。
+    改回快照里的值等于没改，直接删掉这条：否则会渲染出"更新 X（原为：X）"。
+    """
+    patch = dict(current or {})
+    for memory_id, entry in delta.items():
+        previous = patch.get(memory_id)
+        if isinstance(previous, dict):
+            entry = {**entry, "from": previous.get("from")}
+        if entry.get("deleted") or entry.get("from") != entry.get("content"):
+            patch[memory_id] = entry
+        else:
+            patch.pop(memory_id, None)
+    return patch
+
+
 async def load_memory_state(conv_id: str) -> tuple[dict | None, dict | None]:
-    """会话级长期记忆快照与已见版本；快照固定，后续只追加更新。"""
+    """会话级长期记忆快照与已见版本；快照固定，后续变化只记在补丁列里。"""
     async with get_conn() as conn:
         result = await conn.execute(
             select(Conversation.memory_snapshot, Conversation.memory_seen).where(
@@ -81,18 +100,20 @@ async def save_memory_state(conv_id: str, snapshot: dict, seen: dict) -> None:
         )
 
 
-async def load_summary_state(conv_id: str) -> tuple[str, int]:
-    """取会话滚动摘要与已摘要到的消息 id。"""
+async def load_context_state(conv_id: str) -> tuple[str, int, dict]:
+    """取滚动摘要、已摘要到的消息 id 与记忆补丁；三者在同一行，一次读完。"""
     async with get_conn() as conn:
         result = await conn.execute(
-            select(Conversation.summary, Conversation.summary_upto).where(
-                Conversation.id == conv_id
-            )
+            select(
+                Conversation.summary,
+                Conversation.summary_upto,
+                Conversation.memory_updates,
+            ).where(Conversation.id == conv_id)
         )
         row = result.one_or_none()
     if not row:
-        return "", 0
-    return (row.summary or "", int(row.summary_upto or 0))
+        return "", 0, {}
+    return (row.summary or "", int(row.summary_upto or 0), row.memory_updates or {})
 
 
 async def save_summary_state(conv_id: str, summary: str, upto: int) -> None:
@@ -107,7 +128,7 @@ async def save_summary_state(conv_id: str, summary: str, upto: int) -> None:
 
 def _list_stmt(limit: int) -> Select[str, str | None, datetime, int, datetime]:
     """列表行的公共形状：消息数与最后活动时间，按最近活动倒序。"""
-    message_count = func.count(Message.id).filter(_VISIBLE)
+    message_count = func.count(Message.id)
     last_active = func.coalesce(func.max(Message.created_at), Conversation.created_at)
     return (
         select(

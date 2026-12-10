@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 
 from kb.chat import db
-from kb.chat.utils import estimate_tokens
+from kb.chat.utils import estimate_tokens, memory_updates_text
 from kb.common.config import settings
 
 # 供应商字段；OpenAI 兼容实现不一定全给，缺的按 0 或由 prompt 推导
@@ -43,12 +43,17 @@ def merge_usage(*parts: dict | None) -> dict[str, int]:
     return total
 
 
-def context_payload(summary: str, contents: list[str]) -> dict:
+def context_payload(summary: str, memory_text: str, contents: list[str]) -> dict:
     """当前保留上下文的估算占用，以及自动压缩 / 硬上限两个阈值。
 
+    记忆补丁渲染出的那段文本与摘要一样常驻上下文，压缩不掉，必须计入占用；
     `ratio` 不封顶：界面需要知道已经越过压缩水位，环形进度再自己截断。
     """
-    used = estimate_tokens(summary) + sum(estimate_tokens(text) for text in contents)
+    used = (
+        estimate_tokens(summary)
+        + estimate_tokens(memory_text)
+        + sum(estimate_tokens(text) for text in contents)
+    )
     threshold = max(1, settings.context_high_watermark_tokens)
     return {
         "used_tokens": used,
@@ -83,9 +88,9 @@ async def snapshot(conv_id: str) -> dict | None:
     )
     if context_row is None:
         return None
-    summary, contents = context_row
+    summary, memory_patch, contents = context_row
     return {
-        "context": context_payload(summary, contents),
+        "context": context_payload(summary, memory_updates_text(memory_patch), contents),
         "cumulative": cumulative_payload(usage_row),
     }
 

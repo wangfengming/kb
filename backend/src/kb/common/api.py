@@ -22,4 +22,3 @@ async def health(request: Request) -> dict:
         "llm_provider": settings.llm_provider,
         "web_search_enabled": settings.web_search_enabled,
     }
-

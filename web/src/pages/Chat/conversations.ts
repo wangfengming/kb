@@ -64,4 +64,3 @@ export async function deleteConversationById(id: string): Promise<void> {
     commit({ items: previous, error: "删除会话失败" });
   }
 }
-

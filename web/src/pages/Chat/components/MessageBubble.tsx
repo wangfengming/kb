@@ -18,11 +18,7 @@ interface Props {
   onRegenerate?: () => void;
 }
 
-export const MessageBubble = memo(function MessageBubble({
-  message,
-  onShowSources,
-  onRegenerate,
-}: Props) {
+export const MessageBubble = memo(function MessageBubble({ message, onShowSources, onRegenerate }: Props) {
   const [isCopied, setIsCopied] = useState(false);
 
   if (message.role === "user") {
@@ -66,12 +62,7 @@ export const MessageBubble = memo(function MessageBubble({
           {isCopied ? <span className={styles.copied}>已复制</span> : <CopyIcon />}
         </button>
         {onRegenerate && (
-          <button
-            className={styles.action}
-            title="重新生成"
-            aria-label="重新生成"
-            onClick={onRegenerate}
-          >
+          <button className={styles.action} title="重新生成" aria-label="重新生成" onClick={onRegenerate}>
             <RefreshIcon />
           </button>
         )}
@@ -85,4 +76,3 @@ export const MessageBubble = memo(function MessageBubble({
     </article>
   );
 });
-

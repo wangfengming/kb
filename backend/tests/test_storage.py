@@ -16,4 +16,3 @@ def test_content_addressed_storage(tmp_path):
     target2 = store.save_stream(again, digest, ".txt")
     assert target2 == target
     assert not again.exists()
-

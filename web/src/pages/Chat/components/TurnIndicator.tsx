@@ -71,8 +71,7 @@ export function TurnIndicator({ messages, scrollRef }: Props) {
     if (!root || !turn) return;
     const anchor = root.querySelector<HTMLElement>(`[data-turn-anchor="${turn.id}"]`);
     if (!anchor) return;
-    const top =
-      anchor.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop - JUMP_GAP;
+    const top = anchor.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop - JUMP_GAP;
     root.scrollTo({
       top: Math.max(top, 0),
       behavior: prefersReducedMotion() ? "auto" : "smooth",
@@ -82,11 +81,7 @@ export function TurnIndicator({ messages, scrollRef }: Props) {
   }
 
   return (
-    <div
-      className={styles.spot}
-      onMouseEnter={() => setIsOpen(true)}
-      onMouseLeave={() => setIsOpen(false)}
-    >
+    <div className={styles.spot} onMouseEnter={() => setIsOpen(true)} onMouseLeave={() => setIsOpen(false)}>
       <nav className={styles.rail} ref={railRef} aria-label="会话轮次">
         {turns.map((turn, index) => (
           <button

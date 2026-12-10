@@ -86,6 +86,7 @@ class Citations:
         self._keys[key] = len(self.items)
         return len(self.items)
 
+
 def _source_key(source: dict) -> tuple:
     if source.get("source_type") == "web":
         return ("web", source.get("url") or source.get("title"))

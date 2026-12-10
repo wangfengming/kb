@@ -62,7 +62,10 @@ $turn-row: 30px;
   height: 2px;
   border-radius: 999px;
   background: var(--line-strong);
-  transition: width 120ms ease, height 120ms ease, background-color 120ms ease;
+  transition:
+    width 120ms ease,
+    height 120ms ease,
+    background-color 120ms ease;
 }
 
 .tickActive .bar {
@@ -136,7 +139,10 @@ $turn-row: 30px;
   height: 2px;
   border-radius: 999px;
   background: var(--line-strong);
-  transition: width 120ms ease, height 120ms ease, background-color 120ms ease;
+  transition:
+    width 120ms ease,
+    height 120ms ease,
+    background-color 120ms ease;
 }
 
 .rowActive .rowText {

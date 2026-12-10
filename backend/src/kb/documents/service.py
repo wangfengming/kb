@@ -278,4 +278,3 @@ async def _embed(doc_id: str, chunks) -> list[list[float]]:
 
     await asyncio.gather(*(run(i) for i in range(0, len(chunks), providers.EMBED_BATCH)))
     return [vector or [] for vector in vectors]
-

@@ -210,11 +210,10 @@ references 末尾各有一节实例库（真实缺陷 + 已设的防线）。它
 ### 交付校验
 
 ```bash
-cd backend && uv run ruff check . && uv run pytest
-cd web && pnpm build
+cd backend && uv run ruff format --check . && uv run ruff check . && uv run pytest
+cd web && pnpm lint && pnpm format && pnpm typecheck && pnpm test
 ```
 
-- 前端脚本以 `web/package.json` 为准；补齐 lint / typecheck 后再加。
 - 只跑相关用例时说明覆盖范围，不把“跑过相关用例”说成“跑过全量”。
 - 未能运行（缺密钥、缺本地服务）时写明原因与残余风险，不用静态阅读冒充验证。
 

@@ -17,11 +17,7 @@ export async function getHealth(): Promise<Health> {
   return (await res.json()) as Health;
 }
 
-export async function listMessages(
-  convId: string,
-  before?: number,
-  limit = 50,
-): Promise<MessagePage> {
+export async function listMessages(convId: string, before?: number, limit = 50): Promise<MessagePage> {
   const params = new URLSearchParams({ limit: String(limit) });
   if (before !== undefined) params.set("before", String(before));
   const res = await fetch(`/api/conversations/${convId}/messages?${params}`);
@@ -110,10 +106,7 @@ export async function listMemories(): Promise<MemoryRow[]> {
   return (await res.json()) as MemoryRow[];
 }
 
-export async function createMemory(body: {
-  content: string;
-  kind: MemoryKind;
-}): Promise<MemoryRow> {
+export async function createMemory(body: { content: string; kind: MemoryKind }): Promise<MemoryRow> {
   const res = await fetch("/api/memories", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -147,10 +140,7 @@ async function _detail(res: Response, fallback: string): Promise<string> {
 }
 
 /** fetch 没有上传进度，必须用 XHR */
-export function uploadDocument(
-  file: File,
-  onProgress: (percent: number) => void,
-): Promise<Doc> {
+export function uploadDocument(file: File, onProgress: (percent: number) => void): Promise<Doc> {
   const xhr = new XMLHttpRequest();
   const form = new FormData();
   form.append("file", file);
@@ -255,4 +245,3 @@ function _dispatch(frame: string, onEvent: (event: StreamEvent) => void): void {
     onEvent({ type: "error", message: data.message });
   }
 }
-

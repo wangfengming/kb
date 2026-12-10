@@ -91,9 +91,7 @@ async def keyword_search(
     terms = query_terms(query)
     if not terms:
         return []
-    rows = await conn.fetch(
-        BM25_SQL, terms, doc_ids, settings.bm25_k1, settings.bm25_b, limit
-    )
+    rows = await conn.fetch(BM25_SQL, terms, doc_ids, settings.bm25_k1, settings.bm25_b, limit)
     return [_hit(row) for row in rows]
 
 

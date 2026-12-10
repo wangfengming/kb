@@ -46,9 +46,7 @@ class MemoryDraftItem(BaseModel):
 
     kind: Literal["profile", "preference", "context"]
     content: str = Field(description="第三人称陈述用户，4-80 字，不能是问句")
-    replace_id: str | None = Field(
-        default=None, description="要覆盖的已有记忆 id；没有就返回 null"
-    )
+    replace_id: str | None = Field(default=None, description="要覆盖的已有记忆 id；没有就返回 null")
 
 
 class ExtractedMemories(BaseModel):

@@ -18,7 +18,7 @@ tmp/
 *.log
 
 # 前端
-web/node_modules/
+node_modules/
 web/dist/
 web/.vite/
 .pnpm-debug.log*

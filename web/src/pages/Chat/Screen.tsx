@@ -161,11 +161,7 @@ export function ChatScreen() {
             aria-hidden={isSidebarOpen}
             inert={isSidebarOpen}
           >
-            <button
-              className={styles.icon}
-              aria-label="展开会话列表"
-              onClick={() => toggleSidebar(true)}
-            >
+            <button className={styles.icon} aria-label="展开会话列表" onClick={() => toggleSidebar(true)}>
               <PanelIcon />
             </button>
             <button className={styles.icon} aria-label="搜索会话" onClick={() => setIsSearching(true)}>

@@ -23,7 +23,7 @@ interface Props {
 export function Trace({ steps, isStreaming = false }: Props) {
   const [isOpen, setIsOpen] = useState(false);
   const [openSteps, setOpenSteps] = useState<Set<number>>(() => new Set());
-  const [, setTick] = useState(0);
+  const [elapsed, setElapsed] = useState<Record<string, number>>({});
   /** 未完成步骤的本地起始时间：后端只给最终耗时，进行中的数字只能前端计时 */
   const startedAt = useRef(new Map<string, number>());
 
@@ -40,9 +40,16 @@ export function Trace({ steps, isStreaming = false }: Props) {
 
   useEffect(() => {
     if (!hasRunning) return;
-    const timer = window.setInterval(() => setTick((value) => value + 1), 100);
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      setElapsed((current) => {
+        const next = { ...current };
+        for (const [key, started] of startedAt.current) next[key] = now - started;
+        return next;
+      });
+    }, 100);
     return () => clearInterval(timer);
-  }, [hasRunning]);
+  }, [hasRunning, steps]);
 
   if (steps.length === 0) return null;
 
@@ -63,17 +70,12 @@ export function Trace({ steps, isStreaming = false }: Props) {
   }
 
   function elapsedOf(key: string): number {
-    const started = startedAt.current.get(key);
-    return started === undefined ? 0 : Date.now() - started;
+    return elapsed[key] ?? 0;
   }
 
   return (
     <section className={styles.root}>
-      <button
-        className={styles.head}
-        aria-expanded={isOpen}
-        onClick={() => setIsOpen((open) => !open)}
-      >
+      <button className={styles.head} aria-expanded={isOpen} onClick={() => setIsOpen((open) => !open)}>
         <SparkIcon className={styles.icon} />
         <span className={styles.title}>{isStreaming ? "思考中" : title}</span>
         {isStreaming && (
@@ -106,25 +108,15 @@ export function Trace({ steps, isStreaming = false }: Props) {
                   disabled={!step.detail}
                   onClick={() => toggleStep(index)}
                 >
-                  {step.kind === "tool" ? (
-                    <ToolIcon className={styles.icon} />
-                  ) : (
-                    <SparkIcon className={styles.icon} />
-                  )}
+                  {step.kind === "tool" ? <ToolIcon className={styles.icon} /> : <SparkIcon className={styles.icon} />}
                   <span className={styles.stepTitle}>{step.title}</span>
                   {step.duration_ms !== null && (
                     <span className={styles.stepMeta}>{formatDuration(step.duration_ms)}</span>
                   )}
                   {step.duration_ms === null && (
-                    <span className={styles.stepPending}>
-                      执行中 · 已用时{formatDuration(elapsedOf(key))}
-                    </span>
+                    <span className={styles.stepPending}>执行中 · 已用时{formatDuration(elapsedOf(key))}</span>
                   )}
-                  {step.detail && (
-                    <ChevronIcon
-                      className={cx(styles.chevron, isStepOpen && styles.chevronOpen)}
-                    />
-                  )}
+                  {step.detail && <ChevronIcon className={cx(styles.chevron, isStepOpen && styles.chevronOpen)} />}
                 </button>
                 {isStepOpen && step.detail && <p className={styles.detail}>{step.detail}</p>}
               </li>
@@ -135,4 +127,3 @@ export function Trace({ steps, isStreaming = false }: Props) {
     </section>
   );
 }
-

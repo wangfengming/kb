@@ -83,4 +83,3 @@ export function clearStreamText(): void {
   }
   commit({ ...state, text: "" });
 }
-

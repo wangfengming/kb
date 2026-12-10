@@ -24,12 +24,7 @@ export function ContextMeter({ usage }: Props) {
 
   return (
     <div className={styles.root}>
-      <button
-        type="button"
-        className={styles.button}
-        aria-label={describe(usage)}
-        aria-describedby={tipId}
-      >
+      <button type="button" className={styles.button} aria-label={describe(usage)} aria-describedby={tipId}>
         <MeterRing context={context} />
       </button>
 

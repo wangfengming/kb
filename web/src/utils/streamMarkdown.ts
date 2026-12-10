@@ -8,4 +8,3 @@ export function splitStream(text: string): { stable: string; tail: string } {
   if (cut < 0) return { stable: "", tail: text };
   return { stable: text.slice(0, cut + 1), tail: text.slice(cut + 1) };
 }
-

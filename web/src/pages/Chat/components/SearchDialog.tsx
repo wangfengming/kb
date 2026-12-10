@@ -104,9 +104,7 @@ export function SearchDialog({ onClose }: Props) {
 
         <div className={styles.results}>
           {!keyword.trim() && <p className={styles.hint}>输入关键词，搜索会话标题与消息内容。</p>}
-          {keyword.trim() && !isLoading && hasError && (
-            <p className={styles.hint}>搜索失败，请稍后重试。</p>
-          )}
+          {keyword.trim() && !isLoading && hasError && <p className={styles.hint}>搜索失败，请稍后重试。</p>}
           {keyword.trim() && !isLoading && !hasError && items.length === 0 && (
             <p className={styles.hint}>没有匹配的会话。</p>
           )}
@@ -141,4 +139,3 @@ function formatDate(value: string): string {
   const date = new Date(value);
   return `${date.getMonth() + 1}月${date.getDate()}日`;
 }
-

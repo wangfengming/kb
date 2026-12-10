@@ -34,4 +34,3 @@ export function DocumentMeta({ doc }: { doc: Doc }) {
     </dl>
   );
 }
-

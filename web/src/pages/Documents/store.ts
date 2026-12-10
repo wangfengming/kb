@@ -1,11 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-import {
-  deleteDocument,
-  listDocuments,
-  reprocessDocument,
-  uploadDocument,
-} from "@/api/client";
+import { deleteDocument, listDocuments, reprocessDocument, uploadDocument } from "@/api/client";
 import type { Doc } from "@/api/types";
 import { createEmitter } from "@/utils/emitter";
 
@@ -110,9 +105,7 @@ export function toggleSelect(id: string): void {
   const isSelected = state.selected.includes(id);
   commit({
     ...state,
-    selected: isSelected
-      ? state.selected.filter((selectedId) => selectedId !== id)
-      : [...state.selected, id],
+    selected: isSelected ? state.selected.filter((selectedId) => selectedId !== id) : [...state.selected, id],
   });
 }
 
@@ -234,4 +227,3 @@ function removeLocal(id: string): void {
     selected: state.selected.filter((docId) => docId !== id),
   });
 }
-

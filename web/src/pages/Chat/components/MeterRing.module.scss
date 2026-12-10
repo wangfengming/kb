@@ -4,7 +4,9 @@
 
 .value {
   stroke: var(--accent);
-  transition: stroke-dashoffset 0.3s ease, stroke 0.2s ease;
+  transition:
+    stroke-dashoffset 0.3s ease,
+    stroke 0.2s ease;
 }
 
 .due {

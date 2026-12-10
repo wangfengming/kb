@@ -1,13 +1,7 @@
 import { useSyncExternalStore } from "react";
 
 import { getConversationUsage, getHealth, listMessages, streamChat } from "@/api/client";
-import type {
-  ChatStep,
-  ConversationUsage,
-  MessageRow,
-  Source,
-  StreamEvent,
-} from "@/api/types";
+import type { ChatStep, ConversationUsage, MessageRow, Source, StreamEvent } from "@/api/types";
 import { createEmitter } from "@/utils/emitter";
 
 import { upsertConversation } from "./conversations";
@@ -275,10 +269,7 @@ export async function loadConversation(convId: string): Promise<void> {
   commit({ isLoadingConversation: true });
   try {
     // 用量是增强信息：读不到也照常打开会话，图标显示空态
-    const [page, usage] = await Promise.all([
-      listMessages(convId),
-      getConversationUsage(convId).catch(() => null),
-    ]);
+    const [page, usage] = await Promise.all([listMessages(convId), getConversationUsage(convId).catch(() => null)]);
     // 期间又切了会话或点了新对话：这一份属于上一个地址，丢弃
     if (loadId !== loadSeq) return;
     resetStream();
@@ -339,4 +330,3 @@ export async function loadOlder(): Promise<void> {
     commit({ isLoadingOlder: false, error: "更早的消息加载失败" });
   }
 }
-

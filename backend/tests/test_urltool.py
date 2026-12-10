@@ -6,7 +6,9 @@ from kb.common.service import urltool
 
 
 def test_extract_url_strips_trailing_punctuation():
-    assert urltool.extract_url("看下 https://example.com/a?b=1。 谢谢") == "https://example.com/a?b=1"
+    assert (
+        urltool.extract_url("看下 https://example.com/a?b=1。 谢谢") == "https://example.com/a?b=1"
+    )
     assert urltool.extract_url("没有链接") is None
 
 
@@ -40,4 +42,3 @@ def test_private_hosts_are_rejected(host):
 def test_fetch_page_rejects_non_http_scheme():
     with pytest.raises(urltool.FetchError):
         asyncio.run(urltool.fetch_page("file:///etc/passwd"))
-

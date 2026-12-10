@@ -16,11 +16,7 @@ export function AppNav() {
       <span className={styles.brand}>知识库</span>
       <div className={styles.links}>
         {ITEMS.map((item) => (
-          <NavLink
-            key={item.to}
-            to={item.to}
-            className={({ isActive }) => cx(styles.link, isActive && styles.active)}
-          >
+          <NavLink key={item.to} to={item.to} className={({ isActive }) => cx(styles.link, isActive && styles.active)}>
             {item.label}
           </NavLink>
         ))}
@@ -28,4 +24,3 @@ export function AppNav() {
     </nav>
   );
 }
-

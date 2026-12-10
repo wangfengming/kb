@@ -40,4 +40,3 @@ export const Markdown = memo(function Markdown({ text, variant = "chat" }: Props
     </div>
   );
 });
-

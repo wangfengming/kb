@@ -62,11 +62,7 @@ export const MemoryItem = memo(function MemoryItem({ memory }: Props) {
           <button className={styles.action} onClick={() => setIsEditing(false)}>
             取消
           </button>
-          <button
-            className={styles.primary}
-            disabled={!draft.trim() || isSaving}
-            onClick={() => void save()}
-          >
+          <button className={styles.primary} disabled={!draft.trim() || isSaving} onClick={() => void save()}>
             {isSaving ? "保存中…" : "保存"}
           </button>
         </div>

@@ -32,4 +32,3 @@ export function SourcePanel({ sources, onClose }: Props) {
     </>
   );
 }
-

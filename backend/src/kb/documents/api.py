@@ -103,4 +103,3 @@ async def list_chunks(doc_id: str, limit: int = 20, offset: int = 0) -> list[dic
 async def get_content(doc_id: str) -> dict:
     """文档正文（markdown）。chunks 是检索单元，会被切碎并去掉结构。"""
     return await service.get_content(doc_id)
-

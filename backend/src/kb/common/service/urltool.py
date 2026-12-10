@@ -140,4 +140,3 @@ def _html_text(html: str) -> str:
     lines = [_SPACES.sub(" ", line).strip() for line in text.splitlines()]
     kept = [line for line in lines if line]
     return "\n".join(kept)[:MAX_CHARS]
-

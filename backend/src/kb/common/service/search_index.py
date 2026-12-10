@@ -66,9 +66,7 @@ async def remove_doc_terms(conn: Conn, doc_id: str) -> None:
         terms = [row["term"] for row in rows]
         await _bump_terms(conn, Counter({row["term"]: -row["df"] for row in rows}))
         # 只清理本次涉及的词项，避免每次删除都全表扫 term_stats
-        await conn.execute(
-            "DELETE FROM term_stats WHERE df <= 0 AND term = ANY($1::text[])", terms
-        )
+        await conn.execute("DELETE FROM term_stats WHERE df <= 0 AND term = ANY($1::text[])", terms)
     if totals["chunks"]:
         await _bump_chunks(conn, -totals["chunks"], -int(totals["terms"]))
 

@@ -107,9 +107,7 @@ async def bump_version(doc_id: str) -> asyncpg.Record | None:
         )
 
 
-async def set_status(
-    doc_id: str, status: str, progress: int, error: str | None = None
-) -> None:
+async def set_status(doc_id: str, status: str, progress: int, error: str | None = None) -> None:
     """推进状态机。"""
     pool = await get_pool()
     async with pool.acquire() as conn:
@@ -217,4 +215,3 @@ async def list_chunks(doc_id: str, limit: int, offset: int) -> list[asyncpg.Reco
             limit,
             offset,
         )
-

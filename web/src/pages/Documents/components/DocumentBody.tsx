@@ -39,4 +39,3 @@ export function DocumentBody({ sections, hasMore, isLoadingMore, onLoadMore }: P
     </article>
   );
 }
-

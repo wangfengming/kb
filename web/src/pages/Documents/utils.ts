@@ -130,4 +130,3 @@ function mergeTable(previous: string, next: string): string {
   const rows = repeated ? nextLines.slice(2) : nextLines;
   return previous + "\n" + rows.join("\n");
 }
-

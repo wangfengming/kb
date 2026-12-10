@@ -8,11 +8,7 @@ interface Props {
 
 export function SectionMeta({ page, pageEnd, ocr }: Props) {
   if (!page && !ocr) return null;
-  const pageLabel = !page
-    ? null
-    : pageEnd && pageEnd !== page
-      ? `第 ${page}–${pageEnd} 页`
-      : `第 ${page} 页`;
+  const pageLabel = !page ? null : pageEnd && pageEnd !== page ? `第 ${page}–${pageEnd} 页` : `第 ${page} 页`;
 
   return (
     <p className={styles.meta}>

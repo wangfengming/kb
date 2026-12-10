@@ -34,8 +34,10 @@
   max-width: 0;
   opacity: 0;
   transform: translateX(-6px);
-  transition: max-width 220ms cubic-bezier(0.2, 0, 0, 1),
-    opacity 150ms ease, transform 220ms cubic-bezier(0.2, 0, 0, 1);
+  transition:
+    max-width 220ms cubic-bezier(0.2, 0, 0, 1),
+    opacity 150ms ease,
+    transform 220ms cubic-bezier(0.2, 0, 0, 1);
 }
 
 .toolbarVisible {
@@ -114,4 +116,3 @@
     margin: 0 var(--space-4);
   }
 }
-

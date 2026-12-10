@@ -30,11 +30,14 @@
 改完代码必须校验（纯文档改动不用）：
 
 ```bash
-cd backend && uv run ruff check . && uv run pytest
-cd web && pnpm build
+cd backend && uv run ruff format --check . && uv run ruff check . && uv run pytest
+cd web && pnpm lint && pnpm format && pnpm typecheck && pnpm test
 ```
 
-前端脚本以 `web/package.json` 为准（当前只有 `dev` / `build` / `preview`，补齐 lint / typecheck 后再写进这里）。
+前端只改 `.ts` / `.tsx` 时，优先跑 `pnpm jest --findRelatedTests <本次修改的代码文件> --runInBand`；
+修改 Jest 配置、共享基础设施或跨领域公共模块时跑全量 `pnpm test`。
+
+提交时由根目录 Husky + lint-staged 自动处理暂存文件：前端先 Prettier 再 ESLint fix，后端先 Ruff format 再 Ruff check fix。自动处理完成后仍需按上面的命令完成校验，不能只依赖 pre-commit。
 
 只跑相关用例时说明覆盖范围，不把“相关用例”说成“全量”。
 

@@ -39,7 +39,10 @@
   opacity: 0;
   visibility: hidden;
   transform: translateY(4px);
-  transition: opacity 0.12s ease, transform 0.12s ease, visibility 0.12s;
+  transition:
+    opacity 0.12s ease,
+    transform 0.12s ease,
+    visibility 0.12s;
   /* 提示层不接收指针，否则会把 hover 从按钮上抢走，出现闪动 */
   pointer-events: none;
 }

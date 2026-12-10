@@ -43,4 +43,3 @@ export function StreamingBubble({ scrollRef, followRef }: Props) {
     </article>
   );
 }
-

@@ -100,9 +100,9 @@ cd backend
 uv run arq kb.worker.WorkerSettings
 
 # 3. 前端（http://localhost:5173）
-cd web
+cd "$(git rev-parse --show-toplevel)"
 pnpm install
-pnpm dev
+pnpm --dir web dev
 ```
 
 前端页面：`/chat` 问答（左侧会话边栏可收起，会话写回 URL，可刷新恢复）、`/documents` 文档管理、`/memories` 长期记忆。旧的 `/conversations` 会跳到问答页，会话列表已并入侧栏。
@@ -142,9 +142,12 @@ pnpm dev
 ## 五、校验
 
 ```bash
-cd backend && uv run ruff check . && uv run pytest
-cd web && pnpm build
+cd backend && uv run ruff format --check . && uv run ruff check . && uv run pytest
+cd web && pnpm lint && pnpm format && pnpm typecheck && pnpm test
 ```
+
+提交时根目录 Husky + lint-staged 会先修复暂存文件：前端 Prettier / ESLint，后端 Ruff；
+这只是提交前的自动修复，不能替代上面的校验命令。
 
 ## 六、待补的外部配置
 

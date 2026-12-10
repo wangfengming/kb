@@ -58,4 +58,3 @@ async def rejected_handler(request: Request, exc: Rejected) -> JSONResponse:
 async def not_found_handler(request: Request, exc: NotFound) -> JSONResponse:
     """资源不存在 → 404。"""
     return JSONResponse(status_code=404, content={"detail": str(exc)})
-

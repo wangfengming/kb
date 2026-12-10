@@ -18,4 +18,3 @@ def test_excel_rows_become_structured_text(tmp_path):
     text = parsed.blocks[0].text
     assert "区域: 华北" in text
     assert "销售额: 1200" in text
-

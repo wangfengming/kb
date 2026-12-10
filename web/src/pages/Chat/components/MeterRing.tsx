@@ -18,14 +18,7 @@ export function MeterRing({ context }: Props) {
 
   return (
     <svg width={SIZE} height={SIZE} viewBox={`0 0 ${SIZE} ${SIZE}`} aria-hidden="true">
-      <circle
-        className={styles.track}
-        cx={SIZE / 2}
-        cy={SIZE / 2}
-        r={RADIUS}
-        fill="none"
-        strokeWidth={STROKE}
-      />
+      <circle className={styles.track} cx={SIZE / 2} cy={SIZE / 2} r={RADIUS} fill="none" strokeWidth={STROKE} />
       {/* 低于 1% 时圆弧只有圆头一个点，看起来像加载态，直接留空环 */}
       {ratio >= 0.01 && (
         <circle

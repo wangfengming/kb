@@ -85,9 +85,7 @@ def _group_by_heading(blocks: list[Block]) -> list[_Section]:
             while stack and stack[-1][0] >= level:
                 stack.pop()
             stack.append((level, block.text.strip()))
-            current = _Section(
-                heading_path=" > ".join(text for _, text in stack), blocks=[]
-            )
+            current = _Section(heading_path=" > ".join(text for _, text in stack), blocks=[])
             sections.append(current)
             continue
 
@@ -149,4 +147,3 @@ def _split_rows(header: str, rows: list[str], limit: int = 900) -> list[str]:
     if buf:
         pieces.append("\n".join(([header] if header else []) + buf))
     return pieces
-

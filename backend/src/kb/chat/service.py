@@ -330,9 +330,7 @@ def _memory_candidate(
     )
 
 
-def _start_memory(
-    conv_id: str, message: str, context: str
-) -> asyncio.Task[tuple[int, int]] | None:
+def _start_memory(conv_id: str, message: str, context: str) -> asyncio.Task[tuple[int, int]] | None:
     """抽取与回答并发跑：不占回答时延，又能在收尾时把结果写进轨迹。"""
     if not settings.memory_enabled:
         return None

@@ -3,7 +3,8 @@
   flex: none;
   overflow: hidden;
   background: var(--surface-sunken);
-  transition: width 220ms cubic-bezier(0.2, 0, 0, 1),
+  transition:
+    width 220ms cubic-bezier(0.2, 0, 0, 1),
     box-shadow 220ms linear;
 }
 
@@ -156,4 +157,3 @@
 .itemRemove:hover {
   color: var(--danger);
 }
-

@@ -46,7 +46,9 @@ export function DocumentDetailScreen() {
   useEffect(() => {
     if (!doc || TERMINAL.has(doc.status)) return;
     const timer = window.setTimeout(() => {
-      void getDocument(doc.id).then(setDoc).catch(() => undefined);
+      void getDocument(doc.id)
+        .then(setDoc)
+        .catch(() => undefined);
     }, 2000);
     return () => clearTimeout(timer);
   }, [doc]);
@@ -151,14 +153,10 @@ export function DocumentDetailScreen() {
 
         {!doc && <p className={styles.loading}>加载中…</p>}
 
-        {doc?.status === "ready" && content?.markdown && (
-          <Markdown text={content.markdown} variant="reading" />
-        )}
+        {doc?.status === "ready" && content?.markdown && <Markdown text={content.markdown} variant="reading" />}
 
         {doc?.status === "ready" && content && !content.markdown && (
-          <p className={styles.hint}>
-            这篇文档由旧版本解析，没有保存段落结构。点「重新处理」可恢复原始换行与格式。
-          </p>
+          <p className={styles.hint}>这篇文档由旧版本解析，没有保存段落结构。点「重新处理」可恢复原始换行与格式。</p>
         )}
 
         {doc?.status === "ready" && (!content || !content.markdown) && (
@@ -170,11 +168,8 @@ export function DocumentDetailScreen() {
           />
         )}
 
-        {doc && doc.status !== "ready" && (
-          <p className={styles.loading}>{statusText(doc)}…</p>
-        )}
+        {doc && doc.status !== "ready" && <p className={styles.loading}>{statusText(doc)}…</p>}
       </article>
     </section>
   );
 }
-

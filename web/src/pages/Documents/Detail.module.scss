@@ -27,7 +27,9 @@
   color: var(--ink);
   font-size: var(--text-sm);
   cursor: pointer;
-  transition: border-color 0.15s ease, background 0.15s ease;
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease;
 
   &:hover {
     border-color: var(--accent);
@@ -153,4 +155,3 @@
     margin-bottom: var(--space-3);
   }
 }
-

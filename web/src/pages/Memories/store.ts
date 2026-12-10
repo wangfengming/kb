@@ -61,10 +61,7 @@ export async function setPinned(id: string, isPinned: boolean): Promise<boolean>
 }
 
 /** 改正文或置顶后只替换这一条，避免整页重新拉取 */
-async function patch(
-  id: string,
-  body: { content?: string; is_pinned?: boolean },
-): Promise<boolean> {
+async function patch(id: string, body: { content?: string; is_pinned?: boolean }): Promise<boolean> {
   listSeq += 1;
   try {
     const row = await updateMemory(id, body);

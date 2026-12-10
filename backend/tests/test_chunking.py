@@ -19,7 +19,7 @@ def test_long_section_splits_with_overlap():
     assert all(len(c.text) < 600 for c in chunks)
     # 后一块开头应落在前一块的尾部重叠区
     tail = chunks[0].text[-60:]
-    assert any(chunks[1].text.split("\n", 1)[1].startswith(tail[i:i + 20]) for i in range(0, 40))
+    assert any(chunks[1].text.split("\n", 1)[1].startswith(tail[i : i + 20]) for i in range(0, 40))
 
 
 def test_table_chunks_repeat_header():
@@ -39,4 +39,3 @@ def test_nested_headings_build_path():
     ]
     chunks = build_chunks(blocks, "年报")
     assert "一、总览 > 1.1 区域" in chunks[-1].text
-

@@ -28,9 +28,7 @@ export function MeterTip({ context, cumulative }: Props) {
       <p className={cx(styles.line, isDue && styles.warn)}>
         {isDue ? "已到压缩水位" : `距自动压缩还剩 ${formatTokens(context.remaining_tokens)}`}
       </p>
-      <p className={cx(styles.line, styles.muted)}>
-        硬上限 {formatTokens(context.hard_ceiling_tokens)}
-      </p>
+      <p className={cx(styles.line, styles.muted)}>硬上限 {formatTokens(context.hard_ceiling_tokens)}</p>
       <div className={styles.divider} />
       <p className={cx(styles.line, styles.muted)}>本会话累计</p>
       <p className={styles.line}>
@@ -45,8 +43,7 @@ export function MeterTip({ context, cumulative }: Props) {
         <span className={styles.muted}>缓存命中</span>
         <span>
           {formatTokens(cumulative.cache_hit_tokens)}
-          {cumulative.input_tokens > 0 &&
-            `（${(cumulative.cache_hit_ratio * 100).toFixed(1)}%）`}
+          {cumulative.input_tokens > 0 && `（${(cumulative.cache_hit_ratio * 100).toFixed(1)}%）`}
         </span>
       </p>
       <p className={styles.line}>

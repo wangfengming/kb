@@ -43,4 +43,3 @@ export function settleDialog(confirmed: boolean): void {
   changes.emit();
   resolve?.(confirmed);
 }
-

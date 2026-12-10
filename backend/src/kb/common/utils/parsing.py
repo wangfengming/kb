@@ -161,9 +161,7 @@ def _parse_excel(path: Path, suffix: str) -> ParsedDoc:
                     lines.append("; ".join(parts))
 
             if len(lines) > 1:
-                doc.blocks.append(
-                    Block(kind="table", text="\n".join(lines), page=None, level=0)
-                )
+                doc.blocks.append(Block(kind="table", text="\n".join(lines), page=None, level=0))
         return doc
     finally:
         wb.close()
@@ -288,4 +286,3 @@ def blocks_to_markdown(blocks: list[Block]) -> str:
             # 段内换行是并列字段，用 markdown 硬换行保持紧贴
             parts.append(text.replace("\n", "  \n"))
     return "\n\n".join(parts)
-

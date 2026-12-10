@@ -70,4 +70,3 @@ async def wait_for_db(timeout: float = 30) -> None:
             if loop.time() > deadline:
                 raise
             await asyncio.sleep(1)
-

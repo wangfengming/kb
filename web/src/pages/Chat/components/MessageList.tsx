@@ -52,9 +52,7 @@ export function MessageList({
       {messages.length === 0 && !isLoading && (
         <div className={styles.empty}>
           <p className={styles.emptyTitle}>你好，问点什么</p>
-          <p className={styles.emptyHint}>
-            先在文档里上传资料，解析完成后提问。回答会标出引用，点开可核对原文。
-          </p>
+          <p className={styles.emptyHint}>先在文档里上传资料，解析完成后提问。回答会标出引用，点开可核对原文。</p>
         </div>
       )}
       {messages.map((message, index) => (
@@ -62,15 +60,10 @@ export function MessageList({
           key={message.id}
           message={message}
           onShowSources={onShowSources}
-          onRegenerate={
-            message.role === "assistant" && index === lastIndex && !isPending
-              ? onRegenerate
-              : undefined
-          }
+          onRegenerate={message.role === "assistant" && index === lastIndex && !isPending ? onRegenerate : undefined}
         />
       ))}
       <StreamingBubble scrollRef={scrollRef} followRef={followRef} />
     </div>
   );
 }
-

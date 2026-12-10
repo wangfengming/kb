@@ -23,12 +23,7 @@ interface Props {
   uploadPercent: number | undefined;
 }
 
-export const DocumentRow = memo(function DocumentRow({
-  doc,
-  isSelected,
-  isSelecting,
-  uploadPercent,
-}: Props) {
+export const DocumentRow = memo(function DocumentRow({ doc, isSelected, isSelecting, uploadPercent }: Props) {
   const isUploading = uploadPercent !== undefined;
   const isProcessing = !isUploading && doc.status !== "ready" && doc.status !== "failed";
   const percent = isUploading ? Math.max(uploadPercent, 0) : doc.progress;
@@ -56,11 +51,7 @@ export const DocumentRow = memo(function DocumentRow({
 
   return (
     <li className={cx(styles.root, isSelected && styles.selected)}>
-      <Link
-        className={styles.hit}
-        to={`/documents/${doc.id}`}
-        aria-label={`打开 ${doc.name}`}
-      />
+      <Link className={styles.hit} to={`/documents/${doc.id}`} aria-label={`打开 ${doc.name}`} />
       {isSelecting && (
         <input
           className={styles.check}
@@ -73,9 +64,7 @@ export const DocumentRow = memo(function DocumentRow({
       )}
       <span className={styles.main}>
         <span className={styles.name}>{doc.name}</span>
-        <span className={styles.sub}>
-          {isUploading ? `上传中 ${percent}%` : documentSubline(doc)}
-        </span>
+        <span className={styles.sub}>{isUploading ? `上传中 ${percent}%` : documentSubline(doc)}</span>
       </span>
       <span className={cx(styles.status, TONE_CLASS[statusTone(doc)])}>
         <i className={styles.dot} />
@@ -90,10 +79,7 @@ export const DocumentRow = memo(function DocumentRow({
           <button className={styles.menuItem} onClick={reprocess}>
             重新处理
           </button>
-          <button
-            className={cx(styles.menuItem, styles.menuDanger)}
-            onClick={() => void confirmDelete()}
-          >
+          <button className={cx(styles.menuItem, styles.menuDanger)} onClick={() => void confirmDelete()}>
             删除
           </button>
         </div>
@@ -106,4 +92,3 @@ export const DocumentRow = memo(function DocumentRow({
     </li>
   );
 });
-

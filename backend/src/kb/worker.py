@@ -25,4 +25,3 @@ class WorkerSettings:
     keep_result = 3600
     on_startup = on_startup
     on_shutdown = on_shutdown
-

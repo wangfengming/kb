@@ -4,13 +4,7 @@ import { showDialog } from "@/utils/showDialog";
 
 import { DocumentRow } from "./components/DocumentRow";
 import { UploadZone } from "./components/UploadZone";
-import {
-  clearSelection,
-  refreshDocuments,
-  reprocessDocuments,
-  toggleSelectAll,
-  useDocuments,
-} from "./store";
+import { clearSelection, refreshDocuments, reprocessDocuments, toggleSelectAll, useDocuments } from "./store";
 import styles from "./Screen.module.scss";
 
 export function DocumentsScreen() {
@@ -96,13 +90,8 @@ export function DocumentsScreen() {
             ) : null;
           })}
         </ul>
-        {order.length === 0 && (
-          <p className={styles.empty}>
-            还没有文档。上传后会异步解析，解析完成即可提问。
-          </p>
-        )}
+        {order.length === 0 && <p className={styles.empty}>还没有文档。上传后会异步解析，解析完成即可提问。</p>}
       </div>
     </section>
   );
 }
-

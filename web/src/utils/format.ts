@@ -30,4 +30,3 @@ export function formatDuration(ms: number): string {
   }
   return minutes > 0 ? `${minutes}分钟${seconds}` : seconds;
 }
-

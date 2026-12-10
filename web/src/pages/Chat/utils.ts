@@ -29,9 +29,7 @@ export interface ConversationGroup<T> {
 }
 
 /** 会话按最近活动分组：今天 / 7 天内 / 30 天内 / 更早 */
-export function groupByTime<T extends { last_active_at: string }>(
-  items: T[],
-): ConversationGroup<T>[] {
+export function groupByTime<T extends { last_active_at: string }>(items: T[]): ConversationGroup<T>[] {
   const now = Date.now();
   const buckets: ConversationGroup<T>[] = [
     { label: "今天", items: [] },
@@ -49,4 +47,3 @@ export function groupByTime<T extends { last_active_at: string }>(
   }
   return buckets.filter((bucket) => bucket.items.length > 0);
 }
-

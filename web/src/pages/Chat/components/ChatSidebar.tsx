@@ -40,11 +40,7 @@ export function ChatSidebar({ isOpen, onNewChat, onCollapse, onSearch }: Props) 
   }
 
   return (
-    <aside
-      className={cx(styles.root, isOpen && styles.open)}
-      aria-hidden={!isOpen}
-      inert={!isOpen}
-    >
+    <aside className={cx(styles.root, isOpen && styles.open)} aria-hidden={!isOpen} inert={!isOpen}>
       <div className={styles.inner}>
         <div className={styles.top}>
           <button className={styles.icon} aria-label="搜索会话" onClick={onSearch}>
@@ -62,22 +58,13 @@ export function ChatSidebar({ isOpen, onNewChat, onCollapse, onSearch }: Props) 
 
         <div className={styles.scroll}>
           {error && <p className={styles.error}>{error}</p>}
-          {!isLoading && items.length === 0 && (
-            <p className={styles.empty}>还没有会话，提第一个问题。</p>
-          )}
+          {!isLoading && items.length === 0 && <p className={styles.empty}>还没有会话，提第一个问题。</p>}
           {groups.map((group) => (
             <section key={group.label} className={styles.group}>
               <h2 className={styles.groupLabel}>{group.label}</h2>
               {group.items.map((item) => (
-                <div
-                  key={item.id}
-                  className={cx(styles.item, item.id === convId && styles.active)}
-                >
-                  <button
-                    className={styles.itemTitle}
-                    title={item.title}
-                    onClick={() => navigate(`/chat/${item.id}`)}
-                  >
+                <div key={item.id} className={cx(styles.item, item.id === convId && styles.active)}>
+                  <button className={styles.itemTitle} title={item.title} onClick={() => navigate(`/chat/${item.id}`)}>
                     {item.title}
                   </button>
                   <button

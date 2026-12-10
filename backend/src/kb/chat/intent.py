@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from functools import cache
 from typing import Literal
 
 from langchain_core.prompts import ChatPromptTemplate
@@ -18,8 +19,6 @@ log = logging.getLogger(__name__)
 HISTORY_CHARS = 600
 # 摘要只用来让分类器知道早先聊过什么，太长会把 few-shot 的收益吃掉
 SUMMARY_CHARS = 300
-# 复用同一个 runnable：它持有 httpx 连接池，每次新建等于每轮多一次 TLS 握手
-_chain: Runnable | None = None
 
 
 class IntentResult(BaseModel):
@@ -207,8 +206,11 @@ PROMPT = ChatPromptTemplate.from_messages(
 )
 
 
-def _llm() -> ChatOpenAI:
-    """DeepSeek 走 OpenAI 兼容协议；连接参数与现有 provider 保持一致。"""
+def _build_llm() -> ChatOpenAI:
+    """每次调用都新建客户端，复用交给 `_chain_instance` 的缓存，这里不做单例。
+
+    DeepSeek 走 OpenAI 兼容协议；连接参数与现有 provider 保持一致。
+    """
     return ChatOpenAI(
         model=settings.llm_classifier_model,
         api_key=settings.deepseek_api_key,
@@ -218,19 +220,17 @@ def _llm() -> ChatOpenAI:
         # 只有 extra_body 里的 max_tokens 才真正限制输出长度
         extra_body={"max_tokens": settings.llm_intent_max_tokens},
         max_retries=1,
-        # 分类是首字前的同步等待，超时要短；供应商挂起时宁可降级也不要卡住 SSE
-        request_timeout=15,
+        timeout=settings.llm_intent_timeout_s,
     )
 
 
+# 复用同一个 runnable：它持有 httpx 连接池，每次新建等于每轮多一次 TLS 握手
+@cache
 def _chain_instance() -> Runnable:
-    """懒加载并缓存分类链；进程内复用同一个模型客户端。"""
-    global _chain
-    if _chain is None:
-        _chain = PROMPT | _llm().with_structured_output(
-            IntentResult, method="json_schema", include_raw=True
-        )
-    return _chain
+    """首次调用构造并缓存分类链；构造失败不写缓存，下次调用重试。"""
+    return PROMPT | _build_llm().with_structured_output(
+        IntentResult, method="json_schema", include_raw=True
+    )
 
 
 def _history_text(history: list[dict], summary: str) -> str:

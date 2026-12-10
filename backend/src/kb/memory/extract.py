@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import cache
 from typing import Literal
 
 from langchain_core.prompts import ChatPromptTemplate
@@ -57,26 +58,22 @@ class ExtractedMemories(BaseModel):
 
 PROMPT = ChatPromptTemplate.from_messages([("system", SYSTEM_PROMPT), ("human", HUMAN_PROMPT)])
 
+
 # 复用同一个 runnable：它持有 httpx 连接池，每次新建等于每次抽取多一次握手
-_chain: Runnable | None = None
-
-
+@cache
 def _chain_instance() -> Runnable:
-    """懒加载并缓存抽取链；进程内复用同一个模型客户端。"""
-    global _chain
-    if _chain is None:
-        llm = ChatOpenAI(
-            model=settings.llm_classifier_model,
-            api_key=settings.deepseek_api_key,
-            base_url=settings.llm_base_url,
-            temperature=0,
-            # 同 intent：DeepSeek 只认 max_tokens，langchain 默认发的 max_completion_tokens 会被忽略
-            extra_body={"max_tokens": settings.memory_extract_max_tokens},
-            max_retries=2,
-            request_timeout=30,
-        )
-        _chain = PROMPT | llm.with_structured_output(ExtractedMemories, method="json_schema")
-    return _chain
+    """首次调用构造并缓存抽取链；构造失败不写缓存，下次调用重试。"""
+    llm = ChatOpenAI(
+        model=settings.llm_classifier_model,
+        api_key=settings.deepseek_api_key,
+        base_url=settings.llm_base_url,
+        temperature=0,
+        # 同 intent：DeepSeek 只认 max_tokens，langchain 默认发的 max_completion_tokens 会被忽略
+        extra_body={"max_tokens": settings.memory_extract_max_tokens},
+        max_retries=2,
+        timeout=settings.memory_extract_timeout_s,
+    )
+    return PROMPT | llm.with_structured_output(ExtractedMemories, method="json_schema")
 
 
 async def extract_drafts(question: str, context: str, existing: str) -> dict:

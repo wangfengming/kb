@@ -52,6 +52,8 @@ class Settings(BaseSettings):
     memory_top_k: int = 6
     memory_max_items: int = 200
     memory_extract_max_tokens: int = 400
+    # 抽取在后台任务里跑，不影响回答时延，可以给宽
+    memory_extract_timeout_s: float = 30.0
 
     # 上传限制（见文档 §10.2）
     max_file_bytes: int = 100 * 1024 * 1024
@@ -77,6 +79,8 @@ class Settings(BaseSettings):
     llm_classifier_model: str = "deepseek-chat"
     # 结构化输出要容纳 standalone_question，给太小会在长问题上截断 JSON
     llm_intent_max_tokens: int = 300
+    # 意图分类是首字前的同步等待，超时要短；供应商挂起时宁可降级也不卡住 SSE
+    llm_intent_timeout_s: float = 15.0
     llm_base_url: str = "https://api.deepseek.com"
     deepseek_api_key: str = ""
 

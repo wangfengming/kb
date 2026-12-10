@@ -3,6 +3,7 @@
 import asyncpg
 
 from kb.common.db import Conn, get_pool
+from kb.common.service import search_index
 from kb.common.utils.chunking import Chunk
 from kb.common.utils.pgvector import vector_literal
 
@@ -80,10 +81,17 @@ async def insert_document(
 async def delete_document(doc_id: str) -> str | None:
     """删除文档并返回 storage_key；不存在返回 None。切片由外键级联删除。"""
     pool = await get_pool()
-    async with pool.acquire() as conn:
-        return await conn.fetchval(
-            "DELETE FROM documents WHERE id=$1 RETURNING storage_key", doc_id
+    async with pool.acquire() as conn, conn.transaction():
+        # 行锁：并发删除时只有一个事务能撤销统计，另一个拿到空行直接返回
+        row = await conn.fetchrow(
+            "SELECT storage_key FROM documents WHERE id=$1 FOR UPDATE", doc_id
         )
+        if row is None:
+            return None
+        # 级联删除会先带走 chunk_terms，df 必须在删文档前撤销
+        await search_index.remove_doc_terms(conn, doc_id)
+        await conn.execute("DELETE FROM documents WHERE id=$1", doc_id)
+    return row["storage_key"]
 
 
 async def bump_version(doc_id: str) -> asyncpg.Record | None:
@@ -133,9 +141,14 @@ async def replace_chunks(
     """事务内替换切片、写入正文并把状态置 ready；版本过期返回 False 且不改动。"""
     pool = await get_pool()
     async with pool.acquire() as conn, conn.transaction():
-        current = await conn.fetchval("SELECT version FROM documents WHERE id=$1", doc_id)
+        # 行锁把同一文档的重复入库串行化：后一个事务会先撤销前一个已写入的统计
+        current = await conn.fetchval(
+            "SELECT version FROM documents WHERE id=$1 FOR UPDATE", doc_id
+        )
         if current != version:
             return False
+        # 旧切片的词项与统计贡献先撤销，再写新切片
+        await search_index.remove_doc_terms(conn, doc_id)
         await conn.execute("DELETE FROM chunks WHERE doc_id=$1", doc_id)
         await _insert_chunks(conn, doc_id, chunks, vectors)
         await conn.execute(
@@ -185,6 +198,11 @@ async def _insert_chunks(
             )
             for chunk, vector in zip(chunks, vectors, strict=True)
         ],
+    )
+    ordered = sorted(chunks, key=lambda chunk: chunk.ord)
+    rows = await conn.fetch("SELECT id, ord FROM chunks WHERE doc_id=$1 ORDER BY ord", doc_id)
+    await search_index.index_chunks(
+        conn, [(row["id"], chunk.text) for row, chunk in zip(rows, ordered, strict=True)]
     )
 
 

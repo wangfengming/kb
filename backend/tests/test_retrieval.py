@@ -2,23 +2,33 @@ import asyncio
 
 from kb.chat.tools import Citations, format_hits
 from kb.common.service import retrieval
-from kb.common.service.retrieval import Hit, _diversify, _union, kw_patterns, search_knowledge
+from kb.common.service.retrieval import Hit, _diversify, _union, search_knowledge
+from kb.common.utils.text import query_terms, token_counts
 
 
 def test_cjk_bigrams():
-    patterns = kw_patterns("华北区销售额")
-    assert "%华北%" in patterns
-    assert "%售额%" in patterns
+    terms = query_terms("华北区销售额")
+    assert "华北" in terms
+    assert "售额" in terms
 
 
 def test_latin_word_kept_whole():
-    patterns = kw_patterns("RGB-2024 型号")
-    assert "%RGB-2024%" in patterns
+    terms = query_terms("RGB-2024 型号")
+    assert "rgb-2024" in terms
 
 
-def test_patterns_capped():
-    patterns = kw_patterns("一" * 200)
-    assert len(patterns) <= 32
+def test_terms_capped_and_single_char_kept():
+    assert len(query_terms("一" * 200)) <= 32
+    assert query_terms("税") == ["税"]
+
+
+def test_token_counts_are_reusable_for_index():
+    counts = token_counts("住宿标准 800 元")
+    assert counts["住宿"] == 1
+    assert counts["标准"] == 1
+    assert counts["元"] == 1
+    assert counts["800"] == 1
+    assert sum(counts.values()) == 5
 
 
 def _hit(chunk_id: int, doc_id: str, text: str = "正文", similarity: float = 0.0) -> Hit:
@@ -56,7 +66,7 @@ def _fake_search(monkeypatch, keyword_hits, vector_hits):
 
 
 def test_keyword_hits_survive_vector_similarity_threshold(monkeypatch):
-    """关键词命中的 bigm 分数远低于向量阈值，不能因此被丢掉。"""
+    """关键词命中的 BM25 分数与余弦量纲不同，不能套向量阈值。"""
     keyword = [_hit(1, "a", similarity=0.05)]
     vector = [_hit(2, "b", similarity=0.9), _hit(3, "b", similarity=0.1)]
     _fake_search(monkeypatch, keyword, vector)

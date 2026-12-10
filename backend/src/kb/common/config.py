@@ -23,6 +23,9 @@ class Settings(BaseSettings):
     rerank_min_candidates: int = 80
     rerank_timeout_s: float = 1.5
     rerank_score_floor: float = 0.35
+    # BM25：k1 控制词频饱和，b 控制长度归一（0 不归一，1 完全归一）
+    bm25_k1: float = 1.2
+    bm25_b: float = 0.75
     # 预取后最多再补查两次；最后一步不带工具
     agent_max_steps: int = 3
     tool_max_chars: int = 2800

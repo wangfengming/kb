@@ -1,0 +1,70 @@
+# 本地依赖：Postgres 16（pgvector）+ Redis 是默认栈；
+# Elasticsearch 放在 search profile 里，只在做关键词方案对照时手动起（见 docs/架构/问答检索与成本优化.md §6.2）。
+# 应用（API / worker / web）仍在本机跑，保留热重载。
+# 起停：docker compose up -d --wait postgres redis / docker compose down
+name: kb
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: kb-postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: kb
+      # 本地开发沿用无密码连接，和 backend/.env 里的 DATABASE_URL 一致
+      POSTGRES_HOST_AUTH_METHOD: trust
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d kb"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    container_name: kb-redis
+    # 队列/缓存不需要落盘，重启即清空
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  elasticsearch:
+    # 默认不启动：单容器常驻约 1.1GiB 内存，而 PG 自建 BM25 在小语料上召回与延迟都更好。
+    # 需要对照时：docker compose --profile search up -d --build elasticsearch
+    profiles: ["search"]
+    build: ./docker/elasticsearch
+    image: kb-elasticsearch:8.19.26
+    container_name: kb-elasticsearch
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - xpack.security.http.ssl.enabled=false
+      - ES_JAVA_OPTS=-Xms512m -Xmx512m
+      - bootstrap.memory_lock=true
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    ports:
+      # 只绑回环：本地调试用，不暴露到局域网
+      - "127.0.0.1:9200:9200"
+    volumes:
+      - esdata:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS 'http://localhost:9200/_cluster/health?wait_for_status=yellow' >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 40s
+
+volumes:
+  pgdata:
+  esdata:

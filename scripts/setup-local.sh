@@ -1,29 +1,35 @@
 #!/usr/bin/env bash
-# 本地依赖：Postgres 16 + pgvector + pg_bigm + Redis
+# 本地依赖：Postgres 16（pgvector）+ Redis，全部跑在 Docker
 set -euo pipefail
 
-brew install postgresql@16 redis
-export PATH="/opt/homebrew/opt/postgresql@16/bin:$PATH"
+cd "$(dirname "$0")/.."
 
-WORK=$(mktemp -d)
-echo "构建目录：$WORK"
+if ! command -v docker >/dev/null 2>&1; then
+  echo "需要 Docker：Docker Desktop，或 brew install colima docker docker-compose && colima start" >&2
+  exit 1
+fi
 
-git clone --depth 1 https://github.com/pgvector/pgvector.git "$WORK/pgvector"
-make -C "$WORK/pgvector" PG_CONFIG="$(which pg_config)"
-make -C "$WORK/pgvector" PG_CONFIG="$(which pg_config)" install
+running() {
+  docker compose ps --format '{{.Service}} {{.State}}' 2>/dev/null | grep -q "^$1 running"
+}
 
-git clone --depth 1 https://github.com/pgbigm/pg_bigm.git "$WORK/pg_bigm"
-make -C "$WORK/pg_bigm" USE_PGXS=1 PG_CONFIG="$(which pg_config)"
-make -C "$WORK/pg_bigm" USE_PGXS=1 PG_CONFIG="$(which pg_config)" install
+# 本机 brew 的 PG/Redis 还在跑时，容器会因端口占用起不来；给出可执行的提示
+check_port() {
+  if lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1 && ! running "$2"; then
+    echo "端口 $1 已被占用（$3）" >&2
+    exit 1
+  fi
+}
 
-brew services start postgresql@16
-brew services start redis
-sleep 3
+check_port 5432 postgres "可能是 brew 的 postgresql@16：brew services stop postgresql@16"
+check_port 6379 redis "可能是 brew 的 redis：brew services stop redis"
 
-createdb kb 2>/dev/null || true
-psql -d kb -c "CREATE EXTENSION IF NOT EXISTS vector; CREATE EXTENSION IF NOT EXISTS pg_bigm;"
-psql -d kb -c "SELECT extname, extversion FROM pg_extension WHERE extname IN ('vector','pg_bigm');"
+docker compose up -d --wait postgres redis
 
-echo "完成"
+docker compose exec -T postgres psql -U postgres -d kb \
+  -c "CREATE EXTENSION IF NOT EXISTS vector;"
+docker compose exec -T postgres psql -U postgres -d kb \
+  -c "SELECT extname, extversion FROM pg_extension WHERE extname = 'vector';"
 
-KBEOF && chmod +x 'scripts/setup-local.sh' 2>/dev/null || true
+echo "完成：postgres=127.0.0.1:5432/kb redis=127.0.0.1:6379"
+echo "ES 只在关键词方案对照时才需要：docker compose --profile search up -d --build elasticsearch"

@@ -57,13 +57,32 @@ scripts/                本地环境脚本
 
 ## 一、环境
 
-需要 Postgres 16（带 pgvector + pg_bigm）和 Redis。macOS 上一条命令装好：
+依赖 Postgres 16（pgvector）和 Redis，用 Docker 起（官方 `pgvector/pgvector:pg16` 镜像）：
 
 ```bash
 ./scripts/setup-local.sh
 ```
 
-脚本会 brew 安装依赖、从源码编译两个扩展、启动服务并建库 `kb`。
+没有 Docker Desktop 时用 Colima：`brew install colima docker docker-compose && colima start`。
+应用（API / worker / web）仍在本机跑，保留热重载。
+
+### Elasticsearch（默认不启动，仅对照实验用）
+
+关键词路当前走 PG 自建 BM25（2-gram 词项），ES + IK 只保留成可复现的对照环境，
+放在 compose 的 search profile 里，默认只起 PG / Redis 时不会拉起它：
+
+```bash
+docker compose --profile search up -d --build elasticsearch
+curl -s 'http://127.0.0.1:9200/_cat/plugins?v'   # 应看到 analysis-ik 8.19.26
+docker compose stop elasticsearch
+```
+
+- 实测（18 切片、6 条中文查询）：ES(cjk 2-gram) 排序与 PG BM25 完全一致，PG 中位延迟 0.7ms、ES 3ms；
+  ES(ik_max_word) 只在长词切分上略有差异，没有可测的召回收益；代价是常驻约 1.1GiB 内存和一套索引同步。
+  结论与复测条件见 `docs/架构/问答检索与成本优化.md` §6.2。
+- 镜像定义在 `docker/elasticsearch/`：ES 8.19.26 + IK 8.19.26，版本必须一致
+- 词典在 `docker/elasticsearch/custom.dic`，加词后 `docker compose --profile search build elasticsearch`
+- 只绑 `127.0.0.1:9200`，堆内存 512m
 
 ## 二、启动
 

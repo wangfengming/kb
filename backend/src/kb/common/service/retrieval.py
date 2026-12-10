@@ -1,10 +1,9 @@
-"""混合检索：pg_bigm 关键词 ∥ 向量 → RRF 与向量并集；rerank 只在大候选集兜底。"""
+"""混合检索：BM25（2-gram 词项）∥ 向量 → RRF 与向量并集；rerank 只在大候选集兜底。"""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-import re
 from dataclasses import dataclass
 
 import asyncpg
@@ -12,21 +11,40 @@ import asyncpg
 from kb.common.config import settings
 from kb.common.db import Conn, get_pool
 from kb.common.service import providers
+from kb.common.utils.text import query_terms
 
 log = logging.getLogger(__name__)
 
-_CJK = re.compile(r"[\u4e00-\u9fff]+")
-_WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.\-]*")
-
-KEYWORD_SQL = """
+BM25_SQL = """
+WITH q AS (
+  SELECT DISTINCT term FROM unnest($1::text[]) AS term
+), stats AS (
+  SELECT chunk_count, avg_terms FROM search_stats WHERE id = 1
+), cand AS (
+  SELECT ct.chunk_id,
+         sum(
+           ln(1 + (stats.chunk_count - s.df + 0.5) / (s.df + 0.5))
+           * (ct.tf * ($3::float8 + 1))
+           / (ct.tf + $3::float8 *
+              (1 - $4::float8 + $4::float8 * c.term_count / greatest(stats.avg_terms, 1)))
+         ) AS score
+  FROM q
+  JOIN term_stats s ON s.term = q.term
+  JOIN chunk_terms ct ON ct.term = q.term
+  JOIN chunks c ON c.id = ct.chunk_id
+  JOIN documents d ON d.id = c.doc_id
+  JOIN stats ON true
+  WHERE d.status = 'ready'
+    AND ($2::uuid[] IS NULL OR c.doc_id = ANY($2::uuid[]))
+  GROUP BY ct.chunk_id
+)
 SELECT c.id, c.doc_id, d.name AS doc_name, c.page, c.heading_path, c.text, c.parent_text,
-       bigm_similarity(c.text, $1) AS similarity
-FROM chunks c JOIN documents d ON d.id = c.doc_id
-WHERE d.status = 'ready'
-  AND ($2::uuid[] IS NULL OR c.doc_id = ANY($2::uuid[]))
-  AND c.text LIKE ANY($3::text[])
-ORDER BY bigm_similarity(c.text, $1) DESC
-LIMIT $4
+       cand.score AS similarity
+FROM cand
+JOIN chunks c ON c.id = cand.chunk_id
+JOIN documents d ON d.id = c.doc_id
+ORDER BY cand.score DESC, c.id
+LIMIT $5
 """
 
 VECTOR_SQL = """
@@ -53,7 +71,7 @@ class Hit:
     text: str
     parent_text: str | None
     score: float
-    # 向量命中是余弦相似度，关键词命中是 bigm_similarity；两者量纲不同，
+    # 向量命中是余弦相似度，关键词命中是 BM25 分数；两者量纲不同，
     # 只有向量命中参与 retrieval_min_similarity 过滤
     similarity: float = 0.0
 
@@ -66,40 +84,16 @@ class SearchOutcome:
     summary: str
 
 
-def kw_patterns(query: str) -> list[str]:
-    """用 2-gram 构造 LIKE 模式：中文无需分词，编号/型号也不会被切错。"""
-    patterns: list[str] = []
-    for run in _CJK.findall(query):
-        if len(run) == 1:
-            patterns.append(run)
-        patterns.extend(run[i : i + 2] for i in range(len(run) - 1))
-    patterns.extend(word for word in _WORD.findall(query) if len(word) >= 2)
-    return _unique_patterns(patterns)
-
-
-def _unique_patterns(patterns: list[str]) -> list[str]:
-    seen: set[str] = set()
-    unique: list[str] = []
-    for pattern in patterns:
-        if pattern not in seen:
-            seen.add(pattern)
-            unique.append(f"%{_escape_like(pattern)}%")
-    return unique[:32]
-
-
-def _escape_like(value: str) -> str:
-    """用户输入里的 % 和 _ 是 LIKE 通配符，必须转义成普通字符。"""
-    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
 async def keyword_search(
     conn: Conn, query: str, doc_ids: list[str] | None, limit: int
 ) -> list[Hit]:
-    """关键词召回；无可用 2-gram 时返回空。"""
-    patterns = kw_patterns(query)
-    if not patterns:
+    """BM25 关键词召回；查询切不出词项时返回空。"""
+    terms = query_terms(query)
+    if not terms:
         return []
-    rows = await conn.fetch(KEYWORD_SQL, query, doc_ids, patterns, limit)
+    rows = await conn.fetch(
+        BM25_SQL, terms, doc_ids, settings.bm25_k1, settings.bm25_b, limit
+    )
     return [_hit(row) for row in rows]
 
 
@@ -138,8 +132,8 @@ async def search_knowledge(
     if vector is None and not reuse_vector:
         vector = await embed_query(query)
     keyword_hits, vector_hits, fallback = await _recall(pool, query, vector, doc_ids)
-    # 关键词命中的 bigm 分数与余弦不可比（实测长切片只有 0.05 上下），
-    # 若按向量门槛统一过滤，等于把关键词这一路丢掉
+    # 关键词命中是 BM25 分数，与余弦量纲不同；只有向量参与 cosine 门槛，
+    # 否则关键词这一路会被整体丢掉
     if vector is not None:
         vector_hits = [
             hit for hit in vector_hits if hit.similarity >= settings.retrieval_min_similarity

@@ -1,5 +1,4 @@
 CREATE EXTENSION IF NOT EXISTS vector;
-CREATE EXTENSION IF NOT EXISTS pg_bigm;
 
 CREATE TABLE IF NOT EXISTS documents (
   id uuid PRIMARY KEY,
@@ -33,9 +32,38 @@ CREATE TABLE IF NOT EXISTS chunks (
   embedding halfvec(1024)
 );
 
-CREATE INDEX IF NOT EXISTS chunks_bigm ON chunks USING gin (text gin_bigm_ops);
+-- 关键词检索已改 BM25（chunk_terms），旧的 pg_bigm 索引不再需要，顺手清掉
+DROP INDEX IF EXISTS chunks_bigm;
+-- 老库升级时自动卸掉扩展，否则换到不带 pg_bigm 的镜像后 dump/恢复会失败
+DROP EXTENSION IF EXISTS pg_bigm;
 CREATE INDEX IF NOT EXISTS chunks_vec ON chunks USING hnsw (embedding halfvec_cosine_ops);
 CREATE INDEX IF NOT EXISTS chunks_doc ON chunks (doc_id, ord);
+
+-- BM25：切片词项、文档频率与全局统计（写入见 common/service/search_index.py）
+ALTER TABLE chunks ADD COLUMN IF NOT EXISTS term_count int NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS chunk_terms (
+  chunk_id bigint NOT NULL REFERENCES chunks(id) ON DELETE CASCADE,
+  term text NOT NULL,
+  tf int NOT NULL,
+  PRIMARY KEY (chunk_id, term)
+);
+CREATE INDEX IF NOT EXISTS chunk_terms_term ON chunk_terms (term);
+
+CREATE TABLE IF NOT EXISTS term_stats (
+  term text PRIMARY KEY,
+  df int NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS search_stats (
+  id smallint PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  chunk_count int NOT NULL DEFAULT 0,
+  sum_terms bigint NOT NULL DEFAULT 0,
+  avg_terms real NOT NULL DEFAULT 0,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE search_stats ADD COLUMN IF NOT EXISTS sum_terms bigint NOT NULL DEFAULT 0;
+INSERT INTO search_stats (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS conversations (
   id uuid PRIMARY KEY,

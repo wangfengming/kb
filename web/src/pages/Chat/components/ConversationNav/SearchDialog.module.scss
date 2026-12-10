@@ -5,7 +5,7 @@
   display: flex;
   justify-content: center;
   padding-top: 12vh;
-  background: rgb(22 32 31 / 34%);
+  background: var(--overlay);
 }
 
 .panel {
@@ -15,7 +15,7 @@
   display: flex;
   flex-direction: column;
   background: var(--surface);
-  border-radius: 12px;
+  border-radius: var(--radius-dialog);
   box-shadow: var(--shadow-pop);
   overflow: hidden;
 }
@@ -102,7 +102,7 @@
   justify-content: center;
   width: 30px;
   height: 30px;
-  border-radius: 50%;
+  border-radius: var(--radius-circle);
   border: 1px solid var(--line);
   color: var(--muted);
 }

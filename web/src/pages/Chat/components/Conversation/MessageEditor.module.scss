@@ -3,7 +3,7 @@
   padding: var(--space-3);
   /* 与气泡同一套形状，避免编辑时整块跳位 */
   border: 1px solid var(--accent);
-  border-radius: 18px 18px 4px 18px;
+  border-radius: var(--radius-bubble);
   background: var(--surface);
 }
 
@@ -36,7 +36,7 @@
   height: 28px;
   padding: 0 12px;
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--surface);
   color: var(--ink-soft);
   font-size: var(--text-xs);
@@ -52,9 +52,9 @@
   height: 28px;
   padding: 0 14px;
   border: none;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--accent);
-  color: #fff;
+  color: var(--ink-inverse);
   font-size: var(--text-xs);
   cursor: pointer;
 

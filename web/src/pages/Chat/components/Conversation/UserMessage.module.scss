@@ -15,7 +15,7 @@
   max-width: 100%;
   padding: var(--space-3) var(--space-4);
   /* 右下角切平，指向发送者；其余三角给足圆角 */
-  border-radius: 18px 18px 4px 18px;
+  border-radius: var(--radius-bubble);
   background: var(--accent-weak);
   color: var(--ink);
 }

@@ -37,7 +37,7 @@
   i {
     width: 4px;
     height: 4px;
-    border-radius: 50%;
+    border-radius: var(--radius-circle);
     background: currentColor;
     animation: dotPulse 1.2s ease-in-out infinite;
   }

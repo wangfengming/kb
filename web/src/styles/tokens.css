@@ -5,6 +5,8 @@
   --surface-sunken: #f5f8f7;
   --ink: #16201f;
   --ink-soft: #384644;
+  /* 强调色/危险色填充上的反白文字 */
+  --ink-inverse: #fff;
   --muted: #667573;
   --line: #dbe3e1;
   --line-strong: #c3d0cd;
@@ -12,9 +14,14 @@
   --accent-hover: #0a4748;
   --accent-weak: #dfeeec;
   --danger: #a33a2b;
+  --danger-hover: #8d3123;
   --danger-weak: #f7e8e4;
   --success: #2f6b4f;
   --warn: #8a6a1f;
+
+  /* 遮罩两档：模态弹窗与侧边抽屉 */
+  --overlay: rgb(22 32 31 / 38%);
+  --overlay-soft: rgb(22 32 31 / 24%);
 
   /* 衬线只用于“作品名/页面标题/引用序号”，其余一律无衬线 */
   --font-sans: "Hiragino Sans GB", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
@@ -24,6 +31,7 @@
   --text-sm: 13px;
   --text-base: 14px;
   --text-prose: 15px;
+  --text-brand: 19px;
   --text-title: 21px;
   --text-display: 30px;
 
@@ -35,10 +43,23 @@
   --space-6: 32px;
   --space-7: 48px;
 
-  --radius-control: 3px;
-  --radius-panel: 6px;
+  /* 圆角先定尺寸再定角色：角色 token 引用尺寸，纯数值场景直接用尺寸 */
+  --radius-xs: 3px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 22px;
+  --radius-bubble: 18px 18px 4px 18px;
+  --radius-pill: 999px;
+  --radius-circle: 50%;
+
+  --radius-control: var(--radius-xs);
+  --radius-panel: var(--radius-sm);
+  --radius-dialog: var(--radius-md);
+  /* 底部问答输入外壳专用 */
+  --radius-input: var(--radius-lg);
   --shadow-pop: 0 16px 40px rgb(22 32 31 / 16%), 0 2px 6px rgb(22 32 31 / 8%);
   --shadow-bar: 0 1px 0 var(--line), 0 10px 24px rgb(22 32 31 / 6%);
+  --shadow-card: 0 1px 2px rgb(22 32 31 / 5%);
 }
 
 * {

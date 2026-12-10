@@ -37,7 +37,7 @@
 
 .skeletonLine {
   height: 12px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--line);
   animation: shimmer 1.4s ease-in-out infinite;
 

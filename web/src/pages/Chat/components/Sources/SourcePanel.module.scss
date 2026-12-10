@@ -62,7 +62,7 @@
     position: fixed;
     inset: 52px 0 0 0;
     z-index: 49;
-    background: rgb(22 32 31 / 24%);
+    background: var(--overlay-soft);
   }
 
   .root {

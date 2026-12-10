@@ -60,7 +60,7 @@ $turn-row: 30px;
 .bar {
   width: 8px;
   height: 2px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--line-strong);
   transition:
     width 120ms ease,
@@ -99,7 +99,7 @@ $turn-row: 30px;
 
   &::-webkit-scrollbar-thumb {
     border: none;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: var(--line-strong);
     background-clip: border-box;
   }
@@ -137,7 +137,7 @@ $turn-row: 30px;
   flex: none;
   width: 8px;
   height: 2px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--line-strong);
   transition:
     width 120ms ease,

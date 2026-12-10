@@ -107,8 +107,9 @@
 .stop {
   background: var(--danger);
 
-  &:hover {
-    background: var(--danger);
+  /* 与 .submit 的 hover 同权重并靠后，否则悬停会被 .submit:hover 覆盖成强调色 */
+  &:hover:not(:disabled) {
+    background: var(--danger-hover);
   }
 }
 

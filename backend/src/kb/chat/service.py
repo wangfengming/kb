@@ -47,8 +47,11 @@ async def stream_reply(
 ) -> AsyncIterator[ChatEvent]:
     """产出 session → trace → meta → token… → done；断开时不再写助手回答。"""
     started = time.perf_counter()
-    conv_id = await conversations.ensure_conversation(request.conversation_id, request.message)
-    yield ChatEvent("session", {"conversation_id": conv_id})
+    conv_id, title = await conversations.ensure_conversation(
+        request.conversation_id, request.message
+    )
+    # title 只在新建会话时非空：侧栏乐观插入用，已存在的会话以列表里的标题为准
+    yield ChatEvent("session", {"conversation_id": conv_id, "title": title})
 
     trace = Trace()
     citations = Citations()

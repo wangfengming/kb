@@ -73,7 +73,8 @@ export function ChatScreen() {
     void sendMessage(text);
   }, []);
   const isEmpty = messages.length === 0 && !pending && !isLoadingConversation;
-  // 页头与侧栏共用会话标题：改名后三处（侧栏、页头、搜索）一起变
+  // 页头与侧栏共用会话记录里的标题：改名后三处（侧栏、页头、搜索）一起变。
+  // 刷新页面时列表还没回来就先用占位词，不拿首条提问现拼——那会把 markdown 源码露在页头
   const conversationTitle = conversations.find((item) => item.id === convId)?.title;
 
   useEffect(() => {
@@ -157,7 +158,7 @@ export function ChatScreen() {
               <PlusIcon />
             </button>
           </div>
-          <h1 className={styles.title}>{conversationTitle ?? titleOf(messages)}</h1>
+          <h1 className={styles.title}>{conversationTitle ?? "问答"}</h1>
         </header>
 
         <ConversationBody
@@ -205,11 +206,4 @@ export function ChatScreen() {
       {isSearching && <SearchDialog onClose={() => setIsSearching(false)} />}
     </section>
   );
-}
-
-/** 会话标题还没进内存时的兜底：取第一条用户消息 */
-function titleOf(messages: { role: string; content: string }[]): string {
-  const first = messages.find((item) => item.role === "user");
-  if (!first) return "问答";
-  return first.content.slice(0, 40);
 }

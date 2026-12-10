@@ -73,7 +73,8 @@ describe("Chat store", () => {
 
   it("发送消息：建会话、落用户消息、按 meta 与 done 定稿回答", async () => {
     streamMock.mockImplementation(async (_body, onEvent) => {
-      onEvent({ type: "session", conversation_id: "conv-1" });
+      // 标题由服务端派生，和本地提问不必一致（markdown 已被剥掉）
+      onEvent({ type: "session", conversation_id: "conv-1", title: "知识库是什么" });
       onEvent({ type: "meta", meta });
       onEvent({ type: "token", text: "第一段" });
       onEvent({ type: "usage", usage });
@@ -96,7 +97,7 @@ describe("Chat store", () => {
     expect(result.current.messages[1].sources).toEqual(meta.sources);
     expect(result.current.messages[1].route).toBe("kb");
     expect(result.current.usage).toEqual(usage);
-    expect(upsertMock).toHaveBeenCalledWith("conv-1", "什么是知识库");
+    expect(upsertMock).toHaveBeenCalledWith("conv-1", "知识库是什么");
     expect(created).toEqual(["conv-1"]);
     expect(streamMock.mock.calls[0][0]).toMatchObject({
       message: "什么是知识库",
@@ -173,7 +174,7 @@ describe("Chat store", () => {
     );
     usageMock.mockResolvedValue(usage);
     streamMock.mockImplementation(async (_body, onEvent) => {
-      onEvent({ type: "session", conversation_id: "conv-1" });
+      onEvent({ type: "session", conversation_id: "conv-1", title: null });
       onEvent({ type: "done", content: "第二次回答" });
     });
     const { result } = renderHook(() => useChat());

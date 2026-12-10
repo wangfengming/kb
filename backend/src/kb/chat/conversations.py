@@ -4,12 +4,63 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 
 from sqlalchemy.engine import Row
 
 from kb.chat import conversation_index, conversations_db, db
 
 log = logging.getLogger(__name__)
+
+# 标题直接进侧栏，首条提问里的 markdown 源码不能原样留着。只覆盖常见语法：
+# 目标是与正文渲染出来的样子一致，不追求完整解析。
+_FENCE_LINE = re.compile(r"^[ \t]*(?:`{3,}|~{3,})")
+_RULE_LINE = re.compile(r"^[ \t]{0,3}(?:[-*_][ \t]*){3,}$")
+_BLOCK_PREFIX = re.compile(r"^[ \t]{0,3}(?:#{1,6}[ \t]+|>[ \t]?|(?:[-+*]|\d{1,9}[.)])[ \t]+)")
+# 表头分隔行（|---|:--:|）是纯排版，整行丢掉；要求带竖线，避免把普通分隔线当表格
+_TABLE_SEPARATOR = re.compile(
+    r"^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*$"
+)
+_IMAGE = re.compile(r"!\[([^\]\n]*)\]\([^)\n]*\)")
+_LINK = re.compile(r"\[([^\]\n]+)\]\([^)\n]*\)")
+_BOLD = re.compile(r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1")
+_STRIKE = re.compile(r"~~(?=\S)(.+?)(?<=\S)~~")
+# 与 CommonMark 一致：* 可以在词中间成对（中文*重点*内容），_ 不行（snake_case 要原样留下）
+_ITALIC_STAR = re.compile(r"\*(?=\S)(.+?)(?<=\S)\*")
+_ITALIC_UNDER = re.compile(r"(?<![\w_])_(?=\S)(.+?)(?<=\S)_")
+_CODE = re.compile(r"`+([^`\n]*)`+")
+_HTML_TAG = re.compile(r"</?[A-Za-z][^>\n]*>")
+
+
+def _table_cells(line: str) -> str:
+    """表格行 → 单元格文字；竖线是排版符号，不进标题。"""
+    cells = (cell.strip() for cell in line.strip(" \t|").split("|"))
+    return " ".join(cell for cell in cells if cell)
+
+
+def derive_title(message: str) -> str:
+    """首条提问 → 会话标题：去掉 markdown 标记并折叠空白，截断由 db 层负责。
+
+    代码围栏只去掉围栏行，代码内容保留；整条消息都是标记时返回空串，由调用方兜底。
+    """
+    lines: list[str] = []
+    for line in message.splitlines():
+        if _FENCE_LINE.match(line) or _RULE_LINE.match(line) or _TABLE_SEPARATOR.match(line):
+            continue
+        if line.lstrip().startswith("|"):
+            lines.append(_table_cells(line))
+        else:
+            lines.append(_BLOCK_PREFIX.sub("", line))
+    text = " ".join(lines)
+    text = _IMAGE.sub(r"\1", text)
+    text = _LINK.sub(r"\1", text)
+    text = _BOLD.sub(r"\2", text)
+    text = _STRIKE.sub(r"\1", text)
+    text = _ITALIC_STAR.sub(r"\1", text)
+    text = _ITALIC_UNDER.sub(r"\1", text)
+    text = _CODE.sub(r"\1", text)
+    text = _HTML_TAG.sub(" ", text)
+    return " ".join(text.split())
 
 
 async def list_conversations(limit: int, keyword: str) -> list[dict]:
@@ -42,12 +93,17 @@ async def _rows_in_es_order(ids: list[str]) -> list[Row]:
     return [by_id[conv_id] for conv_id in ids if conv_id in by_id]
 
 
-async def ensure_conversation(conv_id: str | None, title: str) -> str:
-    """取或建会话；新建时把标题索引丢到后台，不占首 token 时延。"""
+async def ensure_conversation(conv_id: str | None, first_message: str) -> tuple[str, str | None]:
+    """取或建会话，返回 (会话 id, 新建时的标题)。
+
+    标题由首条提问派生；已存在的会话返回 None —— 后来的提问不改标题。
+    新建时把标题索引丢到后台，不占首 token 时延。
+    """
+    title = derive_title(first_message) or "未命名会话"
     new_id, stored_title = await conversations_db.ensure_conversation(conv_id, title)
     if stored_title is not None:
         _index_title_in_background(new_id, stored_title)
-    return new_id
+    return new_id, stored_title
 
 
 # 标题索引后台任务：不留引用的话，任务对象可能被 GC 提前回收

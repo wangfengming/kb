@@ -33,12 +33,12 @@ export async function refreshConversations(keyword = ""): Promise<void> {
   }
 }
 
-/** 首轮提问刚创建会话时先插到本地，免得等下一次刷新才出现 */
-export function upsertConversation(id: string, title: string): void {
-  if (state.items.some((item) => item.id === id)) return;
+/** 首轮提问刚创建会话时先插到本地，免得等下一次刷新才出现；标题由服务端派生 */
+export function upsertConversation(id: string, title: string | null): void {
+  if (title === null || state.items.some((item) => item.id === id)) return;
   const row: ConversationRow = {
     id,
-    title: title.slice(0, 40),
+    title,
     message_count: 1,
     last_active_at: new Date().toISOString(),
   };

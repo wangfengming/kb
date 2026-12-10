@@ -131,7 +131,8 @@ export interface ConversationUsage {
 }
 
 export type StreamEvent =
-  | { type: "session"; conversation_id: string }
+  /** title 只在新建会话时给出：服务端派生好的标题，侧栏乐观插入用 */
+  | { type: "session"; conversation_id: string; title: string | null }
   | { type: "trace"; trace: TracePayload }
   | { type: "retract" }
   | { type: "meta"; meta: ChatMeta }

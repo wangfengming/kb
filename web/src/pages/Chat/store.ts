@@ -142,7 +142,7 @@ async function runStream(message: string, isRegenerate = false): Promise<void> {
         regenerate: isRegenerate,
       },
       (event) => {
-        if (runId === runSeq) handleEvent(event, message);
+        if (runId === runSeq) handleEvent(event);
       },
       local.signal,
     );
@@ -163,12 +163,12 @@ async function runStream(message: string, isRegenerate = false): Promise<void> {
   }
 }
 
-function handleEvent(event: StreamEvent, message: string): void {
+function handleEvent(event: StreamEvent): void {
   if (event.type === "session") {
     const isNew = state.conversationId === null;
     commit({ conversationId: event.conversation_id });
     // 侧栏立刻出现这一条，不必等下次刷新
-    upsertConversation(event.conversation_id, message);
+    upsertConversation(event.conversation_id, event.title);
     if (isNew) {
       created.emit(event.conversation_id);
     }

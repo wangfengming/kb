@@ -228,7 +228,11 @@ function _dispatch(frame: string, onEvent: (event: StreamEvent) => void): void {
   const data = JSON.parse(dataLines.join("\n"));
 
   if (event === "session") {
-    onEvent({ type: "session", conversation_id: data.conversation_id });
+    onEvent({
+      type: "session",
+      conversation_id: data.conversation_id,
+      title: typeof data.title === "string" ? data.title : null,
+    });
   } else if (event === "meta") {
     onEvent({ type: "meta", meta: data });
   } else if (event === "trace") {

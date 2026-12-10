@@ -102,7 +102,7 @@ def test_new_conversation_indexes_title_in_background(monkeypatch):
     monkeypatch.setattr(conversation_index, "index_title", fake_index)
 
     async def run() -> str:
-        conv_id = await conversations.ensure_conversation(None, "首条消息")
+        conv_id, _title = await conversations.ensure_conversation(None, "首条消息")
         await asyncio.sleep(0.01)
         return conv_id
 

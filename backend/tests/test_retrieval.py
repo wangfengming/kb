@@ -1,5 +1,6 @@
 import asyncio
 import json
+from types import SimpleNamespace
 
 import httpx
 
@@ -14,15 +15,16 @@ def _hit(chunk_id: int, doc_id: str, text: str = "正文", similarity: float = 0
 
 
 def _row(chunk_id: int, doc_id: str, text: str = "正文") -> dict:
-    return {
-        "id": chunk_id,
-        "doc_id": doc_id,
-        "doc_name": f"文档{doc_id}",
-        "page": 1,
-        "heading_path": None,
-        "text": text,
-        "parent_text": None,
-    }
+    # db 层返回 SQLAlchemy Row（属性访问），mock 对齐同一语义
+    return SimpleNamespace(
+        id=chunk_id,
+        doc_id=doc_id,
+        doc_name=f"文档{doc_id}",
+        page=1,
+        heading_path=None,
+        text=text,
+        parent_text=None,
+    )
 
 
 class _FakeConn:
@@ -31,7 +33,15 @@ class _FakeConn:
     def __init__(self, rows: list[dict]) -> None:
         self.rows = rows
 
-    async def fetch(self, sql: str, chunk_ids: list[int], doc_ids: list[str] | None) -> list[dict]:
+    async def execute(self, stmt: object, params: dict) -> "_FakeResult":
+        return _FakeResult(self.rows)
+
+
+class _FakeResult:
+    def __init__(self, rows: list[dict]) -> None:
+        self.rows = rows
+
+    def fetchall(self) -> list[dict]:
         return self.rows
 
 
@@ -194,13 +204,13 @@ def test_format_hits_adds_citation_and_truncates():
 
 
 def _fake_search(monkeypatch, keyword_hits, vector_hits):
-    async def fake_pool():
+    async def fake_engine():
         return None
 
-    async def fake_recall(pool, query, vector, doc_ids):
+    async def fake_recall(engine, query, vector, doc_ids):
         return keyword_hits, vector_hits, ""
 
-    monkeypatch.setattr(retrieval, "get_pool", fake_pool)
+    monkeypatch.setattr(retrieval, "get_engine", fake_engine)
     monkeypatch.setattr(retrieval, "_recall", fake_recall)
 
 

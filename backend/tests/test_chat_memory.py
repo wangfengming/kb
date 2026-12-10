@@ -1,4 +1,5 @@
 import asyncio
+from types import SimpleNamespace
 
 from kb.chat import context, service
 from kb.chat.intent import IntentResult
@@ -85,12 +86,13 @@ def test_memory_candidate_falls_back_to_regex_and_chat_statement():
 
 
 def test_maybe_summarize_triggers_on_token_watermark(monkeypatch):
+    # db 层返回 SQLAlchemy Row（属性访问），mock 对齐同一语义
     rows = [
-        {
-            "id": index,
-            "role": "user" if index % 2 else "assistant",
-            "content": "内容" * 200,
-        }
+        SimpleNamespace(
+            id=index,
+            role="user" if index % 2 else "assistant",
+            content="内容" * 200,
+        )
         for index in range(1, 7)
     ]
     saved: dict[str, object] = {}
@@ -125,7 +127,7 @@ def test_maybe_summarize_triggers_on_token_watermark(monkeypatch):
 
 def test_maybe_summarize_ignores_many_short_turns(monkeypatch):
     rows = [
-        {"id": index, "role": "user" if index % 2 else "assistant", "content": "短"}
+        SimpleNamespace(id=index, role="user" if index % 2 else "assistant", content="短")
         for index in range(1, 21)
     ]
     saved: dict[str, object] = {}

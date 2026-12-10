@@ -8,9 +8,11 @@ import logging
 from collections.abc import AsyncIterator
 
 import httpx
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kb.common.config import settings
-from kb.common.db import Conn, get_pool
+from kb.common.db import get_conn
 
 log = logging.getLogger(__name__)
 
@@ -64,15 +66,14 @@ async def ensure_index() -> None:
         )
         resp.raise_for_status()
         log.info("创建 ES 索引 %s", settings.es_index)
-    pool = await get_pool()
-    async with pool.acquire() as conn:
-        if not await conn.fetchval("SELECT pg_try_advisory_lock($1)", SYNC_LOCK_KEY):
+    async with get_conn() as conn:
+        if not await conn.scalar(text("SELECT pg_try_advisory_lock(:key)"), {"key": SYNC_LOCK_KEY}):
             log.info("另一个进程正在对账 ES 索引，跳过")
             return
         try:
             await _rebuild_if_stale(conn)
         finally:
-            await conn.execute("SELECT pg_advisory_unlock($1)", SYNC_LOCK_KEY)
+            await conn.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": SYNC_LOCK_KEY})
 
 
 async def index_document(doc_id: str, version: int, rows: list[tuple[int, str]]) -> None:
@@ -148,9 +149,8 @@ async def rebuild() -> None:
         f"/{settings.es_index}", json=INDEX_BODY, timeout=settings.es_write_timeout_s
     )
     resp.raise_for_status()
-    pool = await get_pool()
     total = 0
-    async with pool.acquire() as conn:
+    async with get_conn() as conn:
         async for rows in _iter_ready_rows(conn):
             await _bulk(rows)
             total += len(rows)
@@ -174,13 +174,15 @@ async def _wait_ready(client: httpx.AsyncClient, timeout: float = 30.0) -> None:
         await asyncio.sleep(1)
 
 
-async def _rebuild_if_stale(conn: Conn) -> None:
+async def _rebuild_if_stale(conn: AsyncConnection) -> None:
     """ES 与 PG 的 ready 切片数不一致就重建；两边都按同一条件统计。"""
     client = await _get_client()
     es_count = (await client.post(f"/{settings.es_index}/_count")).json()["count"]
-    pg_count = await conn.fetchval(
-        """SELECT count(*) FROM chunks c JOIN documents d ON d.id = c.doc_id
-           WHERE d.status = 'ready'"""
+    pg_count = await conn.scalar(
+        text(
+            """SELECT count(*) FROM chunks c JOIN documents d ON d.id = c.doc_id
+               WHERE d.status = 'ready'"""
+        )
     )
     if es_count == pg_count:
         return
@@ -188,21 +190,25 @@ async def _rebuild_if_stale(conn: Conn) -> None:
     await rebuild()
 
 
-async def _iter_ready_rows(conn: Conn) -> AsyncIterator[list[tuple[int, str, str, int]]]:
+async def _iter_ready_rows(conn: AsyncConnection) -> AsyncIterator[list[tuple[int, str, str, int]]]:
     """按 chunk id 键集翻页取 ready 切片，避免大 offset 与新数据错位。"""
     after = 0
     while True:
-        rows = await conn.fetch(
-            """SELECT c.id, c.doc_id, c.text, d.version
-               FROM chunks c JOIN documents d ON d.id = c.doc_id
-               WHERE d.status = 'ready' AND c.id > $1 ORDER BY c.id LIMIT $2""",
-            after,
-            SYNC_BATCH,
-        )
+        rows = (
+            await conn.execute(
+                text(
+                    """SELECT c.id, c.doc_id, c.text, d.version
+                       FROM chunks c JOIN documents d ON d.id = c.doc_id
+                       WHERE d.status = 'ready' AND c.id > :after
+                       ORDER BY c.id LIMIT :limit"""
+                ),
+                {"after": after, "limit": SYNC_BATCH},
+            )
+        ).fetchall()
         if not rows:
             return
-        yield [(row["id"], str(row["doc_id"]), row["text"], row["version"]) for row in rows]
-        after = rows[-1]["id"]
+        yield [(row.id, str(row.doc_id), row.text, row.version) for row in rows]
+        after = rows[-1].id
 
 
 async def _bulk(rows: list[tuple[int, str, str, int]]) -> None:
@@ -211,9 +217,9 @@ async def _bulk(rows: list[tuple[int, str, str, int]]) -> None:
         return
     client = await _get_client()
     lines: list[str] = []
-    for chunk_id, doc_id, text, version in rows:
+    for chunk_id, doc_id, chunk_text, version in rows:
         lines.append(json.dumps({"index": {"_id": chunk_id}}))
-        lines.append(json.dumps({"doc_id": doc_id, "text": text, "version": version}))
+        lines.append(json.dumps({"doc_id": doc_id, "text": chunk_text, "version": version}))
     resp = await client.post(
         f"/{settings.es_index}/_bulk",
         params={"refresh": "wait_for"},

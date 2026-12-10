@@ -1,0 +1,130 @@
+"""db 层迁移集成验证：连真实 PG 走各模块主链路，不属于 pytest 套件。"""
+
+import asyncio
+import uuid
+
+from kb.chat import db as chat_db
+from kb.common.db import close_engine, get_engine
+from kb.common.utils.chunking import Chunk
+from kb.documents import db as doc_db
+from kb.memory import db as memory_db
+from kb.retrieval import retrieval
+
+
+def _vec(seed: float) -> list[float]:
+    return [round(seed, 6)] * 1024
+
+
+async def main() -> None:
+    # --- chat ---
+    conv_id = await chat_db.ensure_conversation(None, "smoke 会话")
+    msg_id = await chat_db.add_user_message(conv_id, "你好", None)
+    assert msg_id > 0
+    await chat_db.add_assistant_message(
+        conv_id,
+        "回答",
+        "kb",
+        {
+            "confidence": 0.9,
+            "reason": "命中",
+            "probe_top1": 0.8,
+            "sources": [{"doc_name": "x", "snippet": "y"}],
+            "trace": [{"step": "search"}],
+            "latency_ms": {"total": 12},
+        },
+        {
+            "prompt_tokens": 10,
+            "completion_tokens": 5,
+            "prompt_cache_hit_tokens": 3,
+            "prompt_cache_miss_tokens": 7,
+        },
+    )
+    history = await chat_db.load_history(conv_id)
+    assert [m["role"] for m in history] == ["user", "assistant"]
+    usage = await chat_db.load_usage(conv_id)
+    assert usage["input_tokens"] == 10 and usage["cache_hit_tokens"] == 3
+
+    # 通配符字面量语义：敲 100%_ 不应命中所有会话
+    assert await chat_db.list_conversations(20, "100%_") == []
+    rows = await chat_db.list_conversations(20, "smoke")
+    assert any(row.id == conv_id for row in rows), rows
+    assert rows[0].message_count >= 2
+    # 无关键词的列表页不带消息摘要；搜索命中时才回填 snippet
+    assert await chat_db.list_conversations(20, "") and all(
+        row.snippet is None for row in await chat_db.list_conversations(20, "")
+    )
+    by_content = await chat_db.list_conversations(20, "回答")
+    content_matched = [row for row in by_content if row.id == conv_id]
+    assert content_matched and content_matched[0].snippet, by_content
+
+    await chat_db.save_summary_state(conv_id, "摘要", msg_id)
+    summary, upto = await chat_db.load_summary_state(conv_id)
+    assert summary == "摘要" and upto == msg_id
+    assert await chat_db.rename_conversation(conv_id, "改名")
+    assert await chat_db.delete_conversation(conv_id)
+
+    # --- documents + chunks（版本事务与批插） ---
+    doc_id = str(uuid.uuid4())
+    row = await doc_db.insert_document(
+        doc_id,
+        "smoke.pdf",
+        "application/pdf",
+        100,
+        f"key/{doc_id}",
+        uuid.uuid4().hex,
+        "text-embedding-v4",
+        1024,
+    )
+    assert row.status == "pending"
+    version = await doc_db.load_version(doc_id)
+    indexed = await doc_db.replace_chunks(
+        doc_id,
+        version,
+        [
+            Chunk(ord=1, page=1, heading_path="一", text="第一段", parent_text=None, ocr=False),
+            Chunk(ord=2, page=2, heading_path="二", text="第二段", parent_text=None, ocr=False),
+        ],
+        [_vec(0.1), _vec(0.9)],
+        2,
+        0,
+        "# 正文",
+    )
+    assert indexed is not None and len(indexed) == 2
+    assert (await doc_db.find_document(doc_id)).status == "ready"
+
+    # --- retrieval（向量召回连真实 PG） ---
+    engine = await get_engine()
+    async with engine.connect() as conn:
+        hits = await retrieval.vector_search(conn, _vec(0.9), None, 3)
+    assert any(hit.doc_id == doc_id for hit in hits), hits
+
+    bumped = await doc_db.bump_version(doc_id)
+    assert bumped.status == "pending"
+    assert await doc_db.load_version(doc_id) == version + 1
+    stale = await doc_db.replace_chunks(
+        doc_id,
+        version,
+        [Chunk(ord=3, page=None, heading_path="三", text="x", parent_text=None, ocr=False)],
+        [_vec(0.5)],
+        3,
+        0,
+        "# 新",
+    )
+    assert stale is None, "过期版本必须整体拒绝"
+
+    # --- memory（向量写读） ---
+    mem = await memory_db.insert("preference", "喜欢简洁", _vec(0.5), None)
+    assert mem.kind == "preference"
+    similar = await memory_db.similar(_vec(0.5), 5)
+    assert any(row.id == mem.id for row in similar)
+    updated = await memory_db.update(mem.id, "喜欢极简", _vec(0.6), True, None)
+    assert updated.content == "喜欢极简" and updated.is_pinned
+    assert await memory_db.delete(mem.id)
+
+    await doc_db.delete_document(doc_id)
+    await close_engine()
+    print("DB SMOKE OK")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

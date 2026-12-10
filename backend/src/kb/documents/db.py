@@ -1,50 +1,67 @@
 """documents / chunks 的读写；关键词索引由 service 层在提交后同步。"""
 
-import asyncpg
+from __future__ import annotations
 
-from kb.common.db import Conn, get_pool
+from sqlalchemy import delete, func, insert, select, update
+from sqlalchemy.engine import Row
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from kb.common.db import begin_conn, get_conn
 from kb.common.utils.chunking import Chunk
-from kb.common.utils.pgvector import vector_literal
+from kb.documents.models import Chunk as ChunkModel
+from kb.documents.models import Document
 
-DOCUMENT_COLUMNS = """
-id, name, mime, size_bytes, status, progress, error, page_count, ocr_pages,
-embedding_model, embedding_dim, created_at, updated_at
-"""
+_VIEW = (
+    Document.id,
+    Document.name,
+    Document.mime,
+    Document.size_bytes,
+    Document.status,
+    Document.progress,
+    Document.error,
+    Document.page_count,
+    Document.ocr_pages,
+    Document.embedding_model,
+    Document.embedding_dim,
+    Document.created_at,
+    Document.updated_at,
+)
 
 
-async def list_documents() -> list[asyncpg.Record]:
+async def list_documents() -> list[Row]:
     """按创建时间倒序列出最近文档。"""
-    pool = await get_pool()
-    async with pool.acquire() as conn:
-        return await conn.fetch(
-            f"SELECT {DOCUMENT_COLUMNS} FROM documents ORDER BY created_at DESC LIMIT 200"
-        )
+    async with get_conn() as conn:
+        result = await conn.execute(select(*_VIEW).order_by(Document.created_at.desc()).limit(200))
+        return list(result.fetchall())
 
 
-async def find_document(doc_id: str) -> asyncpg.Record | None:
+async def find_document(doc_id: str) -> Row | None:
     """按 id 取文档。"""
-    pool = await get_pool()
-    async with pool.acquire() as conn:
-        return await conn.fetchrow(f"SELECT {DOCUMENT_COLUMNS} FROM documents WHERE id=$1", doc_id)
+    async with get_conn() as conn:
+        result = await conn.execute(select(*_VIEW).where(Document.id == doc_id))
+        return result.one_or_none()
 
 
-async def load_for_ingest(doc_id: str) -> asyncpg.Record | None:
+async def load_for_ingest(doc_id: str) -> Row | None:
     """worker 需要的字段：文件位置、类型、版本。"""
-    pool = await get_pool()
-    async with pool.acquire() as conn:
-        return await conn.fetchrow(
-            "SELECT id, name, mime, storage_key, version FROM documents WHERE id=$1",
-            doc_id,
+    async with get_conn() as conn:
+        result = await conn.execute(
+            select(
+                Document.id,
+                Document.name,
+                Document.mime,
+                Document.storage_key,
+                Document.version,
+            ).where(Document.id == doc_id)
         )
+        return result.one_or_none()
 
 
-async def find_by_hash(content_hash: str) -> asyncpg.Record | None:
+async def find_by_hash(content_hash: str) -> Row | None:
     """按内容 hash 去重查询。"""
-    pool = await get_pool()
-    async with pool.acquire() as conn:
-        return await conn.fetchrow(
-            f"SELECT {DOCUMENT_COLUMNS} FROM documents WHERE content_hash=$1", content_hash
-        )
+    async with get_conn() as conn:
+        result = await conn.execute(select(*_VIEW).where(Document.content_hash == content_hash))
+        return result.one_or_none()
 
 
 async def insert_document(
@@ -56,71 +73,73 @@ async def insert_document(
     content_hash: str,
     embedding_model: str,
     embedding_dim: int,
-) -> asyncpg.Record:
+) -> Row:
     """插入待解析记录并返回该行。"""
-    pool = await get_pool()
-    async with pool.acquire() as conn:
-        return await conn.fetchrow(
-            f"""INSERT INTO documents
-                (id, name, mime, size_bytes, storage_key, content_hash, status,
-                 embedding_model, embedding_dim)
-                VALUES ($1,$2,$3,$4,$5,$6,'pending',$7,$8)
-                RETURNING {DOCUMENT_COLUMNS}""",
-            doc_id,
-            name,
-            mime,
-            size_bytes,
-            storage_key,
-            content_hash,
-            embedding_model,
-            embedding_dim,
+    async with begin_conn() as conn:
+        result = await conn.execute(
+            insert(Document)
+            .values(
+                id=doc_id,
+                name=name,
+                mime=mime,
+                size_bytes=size_bytes,
+                storage_key=storage_key,
+                content_hash=content_hash,
+                status="pending",
+                embedding_model=embedding_model,
+                embedding_dim=embedding_dim,
+            )
+            .returning(*_VIEW)
         )
+        return result.one()
 
 
 async def delete_document(doc_id: str) -> str | None:
     """删除文档并返回 storage_key；不存在返回 None。切片由外键级联删除。"""
-    pool = await get_pool()
-    async with pool.acquire() as conn, conn.transaction():
-        row = await conn.fetchrow(
-            "SELECT storage_key FROM documents WHERE id=$1 FOR UPDATE", doc_id
-        )
+    async with begin_conn() as conn:
+        row = (
+            await conn.execute(
+                select(Document.storage_key).where(Document.id == doc_id).with_for_update()
+            )
+        ).one_or_none()
         if row is None:
             return None
-        await conn.execute("DELETE FROM documents WHERE id=$1", doc_id)
-    return row["storage_key"]
+        await conn.execute(delete(Document).where(Document.id == doc_id))
+    return str(row.storage_key)
 
 
-async def bump_version(doc_id: str) -> asyncpg.Record | None:
+async def bump_version(doc_id: str) -> Row | None:
     """重置为 pending 并加版本号，旧任务的结果会被丢弃。"""
-    pool = await get_pool()
-    async with pool.acquire() as conn:
-        return await conn.fetchrow(
-            f"""UPDATE documents
-                SET status='pending', progress=0, error=NULL, version=version+1,
-                    updated_at=now()
-                WHERE id=$1 RETURNING {DOCUMENT_COLUMNS}""",
-            doc_id,
+    async with begin_conn() as conn:
+        result = await conn.execute(
+            update(Document)
+            .where(Document.id == doc_id)
+            .values(
+                status="pending",
+                progress=0,
+                error=None,
+                version=Document.version + 1,
+                updated_at=func.now(),
+            )
+            .returning(*_VIEW)
         )
+        return result.one_or_none()
 
 
 async def set_status(doc_id: str, status: str, progress: int, error: str | None = None) -> None:
     """推进状态机。"""
-    pool = await get_pool()
-    async with pool.acquire() as conn:
+    async with begin_conn() as conn:
         await conn.execute(
-            "UPDATE documents SET status=$2, progress=$3, error=$4, updated_at=now() WHERE id=$1",
-            doc_id,
-            status,
-            progress,
-            error,
+            update(Document)
+            .where(Document.id == doc_id)
+            .values(status=status, progress=progress, error=error, updated_at=func.now())
         )
 
 
 async def load_version(doc_id: str) -> int | None:
     """读取当前版本号，用于判断任务是否已过期。"""
-    pool = await get_pool()
-    async with pool.acquire() as conn:
-        return await conn.fetchval("SELECT version FROM documents WHERE id=$1", doc_id)
+    async with get_conn() as conn:
+        return await conn.scalar(select(Document.version).where(Document.id == doc_id))
 
 
 async def replace_chunks(
@@ -136,77 +155,91 @@ async def replace_chunks(
 
     返回 (chunk_id, text) 供调用方在提交后同步关键词索引；版本过期返回 None 且不改动。
     """
-    pool = await get_pool()
-    async with pool.acquire() as conn, conn.transaction():
-        current = await conn.fetchval(
-            "SELECT version FROM documents WHERE id=$1 FOR UPDATE", doc_id
+    async with begin_conn() as conn:
+        current = await conn.scalar(
+            select(Document.version).where(Document.id == doc_id).with_for_update()
         )
         if current != version:
             return None
-        await conn.execute("DELETE FROM chunks WHERE doc_id=$1", doc_id)
+        await conn.execute(delete(ChunkModel).where(ChunkModel.doc_id == doc_id))
         indexed = await _insert_chunks(conn, doc_id, chunks, vectors)
         await conn.execute(
-            """UPDATE documents
-               SET status='ready', progress=100, error=NULL,
-                   page_count=$2, ocr_pages=$3, markdown=$4, updated_at=now()
-               WHERE id=$1""",
-            doc_id,
-            page_count,
-            ocr_pages,
-            markdown,
+            update(Document)
+            .where(Document.id == doc_id)
+            .values(
+                status="ready",
+                progress=100,
+                error=None,
+                page_count=page_count,
+                ocr_pages=ocr_pages,
+                markdown=markdown,
+                updated_at=func.now(),
+            )
         )
     return indexed
 
 
 async def load_content(doc_id: str) -> dict | None:
     """详情页正文数据；文档不存在返回 None，未解析完时 markdown 为 None。"""
-    pool = await get_pool()
-    async with pool.acquire() as conn:
-        row = await conn.fetchrow(
-            "SELECT markdown, page_count, status FROM documents WHERE id=$1", doc_id
+    async with get_conn() as conn:
+        result = await conn.execute(
+            select(Document.markdown, Document.page_count, Document.status).where(
+                Document.id == doc_id
+            )
         )
-    return None if row is None else dict(row)
+        row = result.one_or_none()
+    return (
+        None
+        if row is None
+        else {"markdown": row.markdown, "page_count": row.page_count, "status": row.status}
+    )
 
 
 async def _insert_chunks(
-    conn: Conn,
-    doc_id: str,
-    chunks: list[Chunk],
-    vectors: list[list[float]],
+    conn: AsyncConnection, doc_id: str, chunks: list[Chunk], vectors: list[list[float]]
 ) -> list[tuple[int, str]]:
     """写入切片并返回 (chunk_id, text)，供提交后写 ES 索引。"""
-    await conn.executemany(
-        """INSERT INTO chunks
-           (doc_id, ord, page, heading_path, text, parent_text, token_count, ocr, embedding)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::halfvec)""",
+    await conn.execute(
+        insert(ChunkModel),
         [
-            (
-                doc_id,
-                chunk.ord,
-                chunk.page,
-                chunk.heading_path,
-                chunk.text,
-                chunk.parent_text,
-                len(chunk.text),
-                chunk.ocr,
-                vector_literal(vector),
-            )
+            {
+                "doc_id": doc_id,
+                "ord": chunk.ord,
+                "page": chunk.page,
+                "heading_path": chunk.heading_path,
+                "text": chunk.text,
+                "parent_text": chunk.parent_text,
+                "token_count": len(chunk.text),
+                "ocr": chunk.ocr,
+                "embedding": vector,
+            }
             for chunk, vector in zip(chunks, vectors, strict=True)
         ],
     )
     ordered = sorted(chunks, key=lambda chunk: chunk.ord)
-    rows = await conn.fetch("SELECT id, ord FROM chunks WHERE doc_id=$1 ORDER BY ord", doc_id)
-    return [(row["id"], chunk.text) for row, chunk in zip(rows, ordered, strict=True)]
+    result = await conn.execute(
+        select(ChunkModel.id, ChunkModel.ord)
+        .where(ChunkModel.doc_id == doc_id)
+        .order_by(ChunkModel.ord)
+    )
+    rows = result.fetchall()
+    return [(row.id, chunk.text) for row, chunk in zip(rows, ordered, strict=True)]
 
 
-async def list_chunks(doc_id: str, limit: int, offset: int) -> list[asyncpg.Record]:
+async def list_chunks(doc_id: str, limit: int, offset: int) -> list[Row]:
     """按顺序分页读取切片（调试用）。"""
-    pool = await get_pool()
-    async with pool.acquire() as conn:
-        return await conn.fetch(
-            """SELECT ord, page, heading_path, text, ocr FROM chunks
-               WHERE doc_id=$1 ORDER BY ord LIMIT $2 OFFSET $3""",
-            doc_id,
-            limit,
-            offset,
+    async with get_conn() as conn:
+        result = await conn.execute(
+            select(
+                ChunkModel.ord,
+                ChunkModel.page,
+                ChunkModel.heading_path,
+                ChunkModel.text,
+                ChunkModel.ocr,
+            )
+            .where(ChunkModel.doc_id == doc_id)
+            .order_by(ChunkModel.ord)
+            .limit(limit)
+            .offset(offset)
         )
+        return list(result.fetchall())

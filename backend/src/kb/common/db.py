@@ -1,61 +1,78 @@
-"""连接池与建表。"""
+"""数据库连接：SQLAlchemy async 引擎（asyncpg 驱动）。"""
 
 import asyncio
-import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 import asyncpg
-from asyncpg.pool import PoolConnectionProxy
+import sqlalchemy.exc as sa_exc
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
 from kb.common.config import settings
 
-# pool.acquire() 交出的是代理对象，不是 Connection，两者都要能传进来
-Conn = asyncpg.Connection | PoolConnectionProxy
-
-_pool: asyncpg.Pool | None = None
+_engine: AsyncEngine | None = None
 
 
-async def get_pool() -> asyncpg.Pool:
-    """返回全局连接池，首次调用时创建。"""
-    global _pool
-    if _pool is None:
-        _pool = await asyncpg.create_pool(
-            settings.database_url, min_size=1, max_size=8, init=_init_connection
-        )
-    return _pool
+async def get_engine() -> AsyncEngine:
+    """返回全局 async 引擎；底层驱动仍是 asyncpg。"""
+    global _engine
+    if _engine is None:
+        dsn = settings.database_url
+        if dsn.startswith("postgresql://"):
+            dsn = dsn.replace("postgresql://", "postgresql+asyncpg://", 1)
+        _engine = create_async_engine(dsn, pool_size=1, max_overflow=7)
+    return _engine
 
 
-async def _init_connection(conn: asyncpg.Connection) -> None:
-    """jsonb 默认读成字符串，前端拿到 '[...]' 会按字符长度算条数。
+@asynccontextmanager
+async def get_conn() -> AsyncIterator[AsyncConnection]:
+    """从引擎取一条连接；只读查询直接用，写操作自行包 begin() 提交。"""
+    engine = await get_engine()
+    async with engine.connect() as conn:
+        yield conn
 
-    注册编解码器后，jsonb 字段在 Python 侧就是 list / dict，写入也直接传对象。
+
+@asynccontextmanager
+async def begin_conn() -> AsyncIterator[AsyncConnection]:
+    """写事务：拿连接即开事务，块退出自动提交 / 异常回滚。
+
+    SQLAlchemy 连接有 autobegin 语义：先执行过语句就不能再显式 begin，
+    所以写操作必须从这个入口进，不要在 get_conn 的连接上补 begin()。
     """
-    for name in ("jsonb", "json"):
-        await conn.set_type_codec(
-            name,
-            encoder=json.dumps,
-            decoder=json.loads,
-            schema="pg_catalog",
-        )
+    engine = await get_engine()
+    async with engine.begin() as conn:
+        yield conn
 
 
-async def close_pool() -> None:
-    """关闭连接池；进程退出时调用。"""
-    global _pool
-    if _pool is not None:
-        await _pool.close()
-        _pool = None
+async def scalar(sql: str, params: dict[str, Any] | None = None) -> Any:
+    """执行单条 text() 查询取第一列；健康检查这类一次性读用。"""
+    async with get_conn() as conn:
+        return (await conn.execute(text(sql), params or {})).scalar()
 
 
 async def init_schema() -> None:
-    """执行 schema.sql（幂等）。本地库用户即超级用户，可建扩展。"""
-    pool = await get_pool()
-    async with pool.acquire() as conn:
-        await conn.execute(_schema_sql())
+    """执行 schema.sql（幂等）。本地库用户即超级用户，可建扩展。
+
+    SQLAlchemy 的 asyncpg 适配层走 PREPARE 协议，多语句脚本无法一次执行；
+    建表只在启动时跑一次，这里直接用 asyncpg 连接。
+    """
+    sql = (Path(__file__).resolve().parent.parent / "schema.sql").read_text(encoding="utf-8")
+    conn = await asyncpg.connect(settings.database_url)
+    try:
+        await conn.execute(sql)
+    finally:
+        await conn.close()
 
 
-def _schema_sql() -> str:
-    return (Path(__file__).resolve().parent.parent / "schema.sql").read_text(encoding="utf-8")
+async def close_engine() -> None:
+    """释放连接池；进程退出时调用。"""
+    global _engine
+    if _engine is not None:
+        await _engine.dispose()
+        _engine = None
 
 
 async def wait_for_db(timeout: float = 30) -> None:
@@ -67,6 +84,11 @@ async def wait_for_db(timeout: float = 30) -> None:
             await init_schema()
             return
         except (OSError, asyncpg.PostgresError):
-            if loop.time() > deadline:
+            pass
+        except sa_exc.DBAPIError as exc:
+            # 只有连接问题才值得等（库未起 / 认证慢）；SQL 本身的错误重试没有意义
+            if not exc.is_disconnect and not isinstance(exc.orig, ConnectionError | OSError):
                 raise
-            await asyncio.sleep(1)
+        if loop.time() > deadline:
+            raise
+        await asyncio.sleep(1)

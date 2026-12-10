@@ -1,6 +1,7 @@
 """pgvector 入参格式。
 
-halfvec 是扩展类型，asyncpg 不认识；统一转成文本字面量再用 ::halfvec 显式转换。
+halfvec 是扩展类型；ORM 列直接传 list[float]，text() 场景统一转文本字面量
+再显式 CAST 成 halfvec。
 """
 
 

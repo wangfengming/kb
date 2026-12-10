@@ -13,7 +13,7 @@ from kb import providers
 from kb.chat.api import router as chat_router
 from kb.common import api as common_api
 from kb.common.config import settings
-from kb.common.db import close_pool, wait_for_db
+from kb.common.db import close_engine, wait_for_db
 from kb.common.errors import NotFound, Rejected
 from kb.documents.api import router as documents_router
 from kb.memory.api import router as memory_router
@@ -34,7 +34,7 @@ async def lifespan(app: FastAPI):
         await app.state.redis.close()
         await es_index.close()
         await providers.close_client()
-        await close_pool()
+    await close_engine()
 
 
 app = FastAPI(title="知识库问答", lifespan=lifespan)

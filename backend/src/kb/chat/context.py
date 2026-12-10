@@ -21,14 +21,14 @@ def history_token_budget(summary: str) -> int:
 async def maybe_summarize(conv_id: str, summary: str, upto: int) -> tuple[str, int]:
     """未摘要历史达到 token 高水位时生成滚动摘要；失败保留旧摘要。"""
     rows = await db.load_retained_messages(conv_id, upto)
-    dialog = [row for row in rows if row["role"] != "system"]
+    dialog = [row for row in rows if row.role != "system"]
     keep_recent = settings.summary_raw_tail_turns * 2
     # 最近几轮保留原文：摘要只压更早的部分，但水位判断看完整上下文
     source = dialog[:-keep_recent] if len(dialog) > keep_recent else []
     if not source:
         return summary, upto
-    projected = estimate_tokens(summary) + sum(estimate_tokens(str(row["content"])) for row in rows)
-    turns = sum(1 for row in source if row["role"] == "user")
+    projected = estimate_tokens(summary) + sum(estimate_tokens(str(row.content)) for row in rows)
+    turns = sum(1 for row in source if row.role == "user")
     if projected < settings.context_hard_ceiling_tokens and turns < settings.summary_min_new_turns:
         return summary, upto
     # 只按 token 触发：短对话攒满消息条数也不值得多花一次摘要调用
@@ -38,7 +38,7 @@ async def maybe_summarize(conv_id: str, summary: str, upto: int) -> tuple[str, i
     text = await _summarize(summary, source)
     if not text:
         return summary, upto
-    next_upto = int(source[-1]["id"])
+    next_upto = int(source[-1].id)
     try:
         await db.save_summary_state(conv_id, text, next_upto)
     except Exception as exc:  # noqa: BLE001 - 摘要失败不影响本轮回答
@@ -50,8 +50,7 @@ async def maybe_summarize(conv_id: str, summary: str, upto: int) -> tuple[str, i
 async def _summarize(summary: str, rows: list) -> str:
     """调用小模型压缩旧消息；失败时用有界本地摘要兜底。"""
     lines = [
-        f"{'用户' if row['role'] == 'user' else '助手'}：{str(row['content'])[:600]}"
-        for row in rows
+        f"{'用户' if row.role == 'user' else '助手'}：{str(row.content)[:600]}" for row in rows
     ]
     prompt = SUMMARY_PROMPT.format(
         max_chars=settings.summary_max_chars,
@@ -76,9 +75,9 @@ def _local_summary(summary: str, rows: list) -> str:
     """模型不可用时的本地兜底：保留旧摘要和最近用户原话。"""
     items = [summary] if summary else []
     for row in rows:
-        if row["role"] != "user":
+        if row.role != "user":
             continue
-        text = str(row["content"]).strip()[:160]
+        text = str(row.content).strip()[:160]
         if text:
             items.append(f"用户曾{text}")
     return "\n".join(items)[-settings.summary_max_chars :]

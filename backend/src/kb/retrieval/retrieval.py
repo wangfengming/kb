@@ -6,11 +6,13 @@ import asyncio
 import logging
 from dataclasses import dataclass
 
-import asyncpg
+from sqlalchemy import text
+from sqlalchemy.engine import Row
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from kb import providers
 from kb.common.config import settings
-from kb.common.db import Conn, get_pool
+from kb.common.db import get_engine
 from kb.retrieval import es_index
 
 log = logging.getLogger(__name__)
@@ -19,20 +21,20 @@ log = logging.getLogger(__name__)
 HYDRATE_SQL = """
 SELECT c.id, c.doc_id, d.name AS doc_name, c.page, c.heading_path, c.text, c.parent_text
 FROM chunks c JOIN documents d ON d.id = c.doc_id
-WHERE c.id = ANY($1::bigint[])
+WHERE c.id = ANY(CAST(:ids AS bigint[]))
   AND d.status = 'ready'
-  AND ($2::uuid[] IS NULL OR c.doc_id = ANY($2::uuid[]))
+  AND (CAST(:doc_ids AS uuid[]) IS NULL OR c.doc_id = ANY(CAST(:doc_ids AS uuid[])))
 """
 
 VECTOR_SQL = """
 SELECT c.id, c.doc_id, d.name AS doc_name, c.page, c.heading_path, c.text, c.parent_text,
-       1 - (c.embedding <=> $1::halfvec) AS similarity
+       1 - (c.embedding <=> CAST(:vec AS halfvec)) AS similarity
 FROM chunks c JOIN documents d ON d.id = c.doc_id
 WHERE c.embedding IS NOT NULL
   AND d.status = 'ready'
-  AND ($2::uuid[] IS NULL OR c.doc_id = ANY($2::uuid[]))
-ORDER BY c.embedding <=> $1::halfvec
-LIMIT $3
+  AND (CAST(:doc_ids AS uuid[]) IS NULL OR c.doc_id = ANY(CAST(:doc_ids AS uuid[])))
+ORDER BY c.embedding <=> CAST(:vec AS halfvec)
+LIMIT :limit
 """
 
 
@@ -62,26 +64,33 @@ class SearchOutcome:
 
 
 async def keyword_search(
-    conn: Conn, query: str, doc_ids: list[str] | None, limit: int
+    conn: AsyncConnection, query: str, doc_ids: list[str] | None, limit: int
 ) -> list[Hit]:
     """ES BM25 召回后回 PG 取正文，保持 ES 的排序。"""
     matches = await es_index.search(query, doc_ids, limit)
     if not matches:
         return []
-    rows = await conn.fetch(HYDRATE_SQL, [chunk_id for chunk_id, _ in matches], doc_ids)
-    by_id = {row["id"]: row for row in rows}
+    result = await conn.execute(
+        text(HYDRATE_SQL),
+        {"ids": [chunk_id for chunk_id, _ in matches], "doc_ids": doc_ids},
+    )
+    by_id = {row.id: row for row in result.fetchall()}
     return [_hit(by_id[chunk_id], score) for chunk_id, score in matches if chunk_id in by_id]
 
 
 async def vector_search(
-    conn: Conn, vec: list[float], doc_ids: list[str] | None, limit: int
+    conn: AsyncConnection, vec: list[float], doc_ids: list[str] | None, limit: int
 ) -> list[Hit]:
     """向量召回；过滤条件会削弱 HNSW，需放开迭代扫描。"""
     literal = "[" + ",".join(f"{value:.6f}" for value in vec) + "]"
-    async with conn.transaction():
-        await conn.execute("SET LOCAL hnsw.iterative_scan = relaxed_order")
-        rows = await conn.fetch(VECTOR_SQL, literal, doc_ids, limit)
-    return [_hit(row, float(row["similarity"])) for row in rows]
+    async with conn.begin():
+        await conn.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
+        rows = (
+            await conn.execute(
+                text(VECTOR_SQL), {"vec": literal, "doc_ids": doc_ids, "limit": limit}
+            )
+        ).fetchall()
+    return [_hit(row, float(row.similarity)) for row in rows]
 
 
 async def embed_query(query: str) -> list[float] | None:
@@ -102,12 +111,12 @@ async def search_knowledge(
     limit: int | None = None,
 ) -> SearchOutcome:
     """关键词与向量并行召回，按 RRF + 向量并集选证据；候选多时才 rerank。"""
-    pool = await get_pool()
+    engine = await get_engine()
     context_limit = max(1, limit or settings.retrieval_context_k)
     vector = query_vector
     if vector is None and not reuse_vector:
         vector = await embed_query(query)
-    keyword_hits, vector_hits, fallback = await _recall(pool, query, vector, doc_ids)
+    keyword_hits, vector_hits, fallback = await _recall(engine, query, vector, doc_ids)
     # 关键词命中是 BM25 分数，与余弦量纲不同；只有向量参与 cosine 门槛，
     # 否则关键词这一路会被整体丢掉
     if vector is not None:
@@ -139,13 +148,13 @@ async def search_knowledge(
 
 
 async def _recall(
-    pool: asyncpg.Pool,
+    engine: AsyncEngine,
     query: str,
     vector: list[float] | None,
     doc_ids: list[str] | None,
 ) -> tuple[list[Hit], list[Hit], str]:
     """并行跑关键词和向量召回；任一路失败只丢这一路。"""
-    async with pool.acquire() as first, pool.acquire() as second:
+    async with engine.connect() as first, engine.connect() as second:
         calls = [keyword_search(first, query, doc_ids, settings.keyword_top_k)]
         if vector is not None:
             calls.append(vector_search(second, vector, doc_ids, settings.embed_top_k))
@@ -226,15 +235,15 @@ def _diversify(hits: list[Hit], limit: int) -> list[Hit]:
     return out
 
 
-def _hit(row: asyncpg.Record, similarity: float = 0.0) -> Hit:
+def _hit(row: Row, similarity: float = 0.0) -> Hit:
     return Hit(
-        id=row["id"],
-        doc_id=str(row["doc_id"]),
-        doc_name=row["doc_name"],
-        page=row["page"],
-        heading_path=row["heading_path"],
-        text=row["text"],
-        parent_text=row["parent_text"],
+        id=row.id,
+        doc_id=str(row.doc_id),
+        doc_name=row.doc_name,
+        page=row.page,
+        heading_path=row.heading_path,
+        text=row.text,
+        parent_text=row.parent_text,
         score=0.0,
         similarity=similarity,
     )

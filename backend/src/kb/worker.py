@@ -3,7 +3,7 @@
 from arq.connections import RedisSettings
 
 from kb.common.config import settings
-from kb.common.db import close_pool, wait_for_db
+from kb.common.db import close_engine, wait_for_db
 from kb.documents.service import ingest_document
 from kb.retrieval import es_index
 
@@ -15,7 +15,7 @@ async def on_startup(ctx) -> None:
 
 async def on_shutdown(ctx) -> None:
     await es_index.close()
-    await close_pool()
+    await close_engine()
 
 
 class WorkerSettings:

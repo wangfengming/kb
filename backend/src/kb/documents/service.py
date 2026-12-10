@@ -56,19 +56,19 @@ class DocumentView:
 def to_view(row) -> DocumentView:
     """数据库行 → 视图，隔离列结构。"""
     return DocumentView(
-        id=str(row["id"]),
-        name=row["name"],
-        mime=row["mime"],
-        size_bytes=row["size_bytes"],
-        status=row["status"],
-        progress=row["progress"],
-        error=row["error"],
-        page_count=row["page_count"],
-        ocr_pages=row["ocr_pages"],
-        embedding_model=row["embedding_model"],
-        embedding_dim=row["embedding_dim"],
-        created_at=row["created_at"],
-        updated_at=row["updated_at"],
+        id=str(row.id),
+        name=row.name,
+        mime=row.mime,
+        size_bytes=row.size_bytes,
+        status=row.status,
+        progress=row.progress,
+        error=row.error,
+        page_count=row.page_count,
+        ocr_pages=row.ocr_pages,
+        embedding_model=row.embedding_model,
+        embedding_dim=row.embedding_dim,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
     )
 
 
@@ -234,13 +234,13 @@ async def ingest_document(ctx, doc_id: str) -> None:
         return
     try:
         parsed = await _parse(doc_id, row)
-        chunks = await asyncio.to_thread(build_chunks, parsed.blocks, row["name"])
+        chunks = await asyncio.to_thread(build_chunks, parsed.blocks, row.name)
         if not chunks:
             raise ParseError("没有解析出可索引的内容")
         vectors = await _embed(doc_id, chunks)
         indexed = await db.replace_chunks(
             doc_id,
-            row["version"],
+            row.version,
             chunks,
             vectors,
             parsed.page_count,
@@ -249,7 +249,7 @@ async def ingest_document(ctx, doc_id: str) -> None:
         )
         if indexed is not None:
             # PG 已提交；索引写失败抛出去，让 worker 整次重试，不留“已提交但没索引”的静默状态
-            await es_index.index_document(doc_id, row["version"], indexed)
+            await es_index.index_document(doc_id, row.version, indexed)
     except ParseError as exc:
         log.warning("文档 %s 解析失败：%s", doc_id, exc)
         await db.set_status(doc_id, "failed", 0, str(exc))
@@ -265,7 +265,7 @@ async def _parse(doc_id: str, row) -> ParsedDoc:
     """解析走线程池：docling / openpyxl 都是 CPU 密集，不能占事件循环。"""
     await db.set_status(doc_id, "parsing", 10)
     parsed = await asyncio.to_thread(
-        parse_document, storage.path_for(row["storage_key"]), row["mime"] or "", row["name"]
+        parse_document, storage.path_for(row.storage_key), row.mime or "", row.name
     )
     if (parsed.page_count or 0) > settings.max_pdf_pages:
         raise ParseError(f"超过 {settings.max_pdf_pages} 页")

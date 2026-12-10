@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
-import asyncpg
+from sqlalchemy.engine import Row
 
 from kb import providers
 from kb.common.config import settings
@@ -35,14 +35,14 @@ class Memory:
     content: str
 
 
-async def list_all() -> list[asyncpg.Record]:
+async def list_all() -> list[Row]:
     """全部记忆，供管理页展示。"""
     return await db.list_all(LIST_LIMIT)
 
 
 async def all_map() -> dict[str, Memory]:
     """当前全部记忆的 id → 内容映射，用于会话级记忆增量比对。"""
-    return {row["id"]: _memory(row) for row in await db.list_all(LIST_LIMIT)}
+    return {row.id: _memory(row) for row in await db.list_all(LIST_LIMIT)}
 
 
 async def recall_with_vector(vector: list[float] | None) -> list[Memory]:
@@ -55,7 +55,7 @@ async def recall_with_vector(vector: list[float] | None) -> list[Memory]:
     merged = _merge(identities, rows, unembedded)
     # 记账失败只影响淘汰顺序，不能把已经召回的上下文丢掉
     try:
-        await db.touch([row["id"] for row in merged])
+        await db.touch([row.id for row in merged])
     except Exception as exc:  # noqa: BLE001
         log.warning("记忆使用次数更新失败：%s", exc)
     return [_memory(row) for row in merged]
@@ -90,7 +90,7 @@ async def remember_turn(question: str, conversation_id: str, context: str = "") 
     return added, updated
 
 
-async def create(content: str, kind: str, is_pinned: bool) -> asyncpg.Record:
+async def create(content: str, kind: str, is_pinned: bool) -> Row:
     """人工新增一条记忆。"""
     text = _require_content(content)
     _require_kind(kind)
@@ -105,7 +105,7 @@ async def update(
     content: str | None,
     is_pinned: bool | None,
     kind: str | None,
-) -> asyncpg.Record | None:
+) -> Row | None:
     """改正文 / 置顶 / 类型；正文变了就同步重算向量。"""
     text = _require_content(content) if content is not None else None
     if kind is not None:
@@ -165,18 +165,18 @@ def _require_kind(kind: str) -> None:
         raise Rejected("未知的记忆类型")
 
 
-def _memory(row: asyncpg.Record) -> Memory:
-    return Memory(row["id"], row["kind"], row["content"])
+def _memory(row: Row) -> Memory:
+    return Memory(row.id, row.kind, row.content)
 
 
-def _merge(*groups: list[asyncpg.Record]) -> list[asyncpg.Record]:
+def _merge(*groups: list[Row]) -> list[Row]:
     """按 id 去重合并，前面的组优先：身份 → 向量召回 → 无向量兜底。"""
     seen: set[str] = set()
-    merged: list[asyncpg.Record] = []
+    merged: list[Row] = []
     for group in groups:
         for row in group:
-            if row["id"] in seen:
+            if row.id in seen:
                 continue
-            seen.add(row["id"])
+            seen.add(row.id)
             merged.append(row)
     return merged

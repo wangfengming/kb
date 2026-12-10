@@ -29,15 +29,15 @@ class MemoryPatch(BaseModel):
 
 def _payload(row) -> dict:
     return {
-        "id": row["id"],
-        "kind": row["kind"],
-        "content": row["content"],
-        "is_pinned": row["is_pinned"],
-        "use_count": row["use_count"],
-        "source_conversation_id": row["source_conversation_id"],
-        "last_used_at": row["last_used_at"].isoformat() if row["last_used_at"] else None,
-        "created_at": row["created_at"].isoformat(),
-        "updated_at": row["updated_at"].isoformat(),
+        "id": row.id,
+        "kind": row.kind,
+        "content": row.content,
+        "is_pinned": row.is_pinned,
+        "use_count": row.use_count,
+        "source_conversation_id": row.source_conversation_id,
+        "last_used_at": row.last_used_at.isoformat() if row.last_used_at else None,
+        "created_at": row.created_at.isoformat(),
+        "updated_at": row.updated_at.isoformat(),
     }
 
 

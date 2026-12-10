@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from kb import observability
 from kb.common import es
 from kb.common.config import settings
 from kb.common.db import get_conn
@@ -76,6 +77,7 @@ async def remove_document(doc_id: str) -> None:
     await es.delete_by_query(settings.es_index, {"term": {"doc_id": doc_id}})
 
 
+@observability.observed("es.search", as_type="retriever", capture_input=False)
 async def search(query: str, doc_ids: list[str] | None, limit: int) -> list[tuple[int, float]]:
     """BM25 召回，返回 (chunk_id, 分数)，顺序即 ES 排序。"""
     # 显式传空列表表示限定到零篇文档，结果必然为空；照常查会白扫一遍全库

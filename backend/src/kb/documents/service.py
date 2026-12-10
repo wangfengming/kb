@@ -14,7 +14,7 @@ from pathlib import Path
 from arq.connections import ArqRedis
 from sqlalchemy.engine import Row
 
-from kb import providers
+from kb import observability, providers
 from kb.common.config import settings
 from kb.common.errors import NotFound, Rejected
 from kb.common.utils.chunking import Chunk, build_chunks
@@ -229,6 +229,7 @@ async def _register(
 # ---------------------------------------------------------------- 入库任务
 
 
+@observability.observed("ingest.document", capture_input=False)
 async def ingest_document(ctx: dict, doc_id: str) -> None:
     """arq 任务入口；任何异常都转成 failed 状态，避免任务无提示丢失。"""
     row = await db.load_for_ingest(doc_id)
@@ -255,15 +256,19 @@ async def ingest_document(ctx: dict, doc_id: str) -> None:
             await es_index.index_document(doc_id, row.version, indexed)
     except ParseError as exc:
         log.warning("文档 %s 解析失败：%s", doc_id, exc)
+        observability.mark_error(str(exc))
         await db.set_status(doc_id, "failed", 0, str(exc))
     except providers.ProviderError as exc:
         log.warning("文档 %s 向量化失败：%s", doc_id, exc)
+        observability.mark_error(f"向量化失败：{exc}")
         await db.set_status(doc_id, "failed", 0, f"向量化失败：{exc}")
     except Exception as exc:  # noqa: BLE001
         log.exception("文档 %s 入库异常", doc_id)
+        observability.mark_error(f"入库失败：{exc}")
         await db.set_status(doc_id, "failed", 0, f"入库失败：{exc}")
 
 
+@observability.observed("ingest.parse", capture_input=False)
 async def _parse(doc_id: str, row: Row) -> ParsedDoc:
     """解析走线程池：docling / openpyxl 都是 CPU 密集，不能占事件循环。"""
     await db.set_status(doc_id, "parsing", 10)

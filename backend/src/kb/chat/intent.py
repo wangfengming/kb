@@ -12,7 +12,7 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import Runnable
 from pydantic import BaseModel, Field
 
-from kb import models
+from kb import models, observability
 from kb.chat.utils import format_history
 from kb.common.config import settings
 
@@ -235,6 +235,7 @@ def _history_text(history: list[dict], summary: str) -> str:
     return text
 
 
+@observability.observed("intent.classify", capture_input=False)
 async def classify_intent(
     message: str, history: list[dict], summary: str = ""
 ) -> tuple[IntentResult | None, dict]:
@@ -246,7 +247,8 @@ async def classify_intent(
 
     try:
         result = await _chain_instance().ainvoke(
-            {"history": _history_text(history, summary), "message": message}
+            {"history": _history_text(history, summary), "message": message},
+            config=observability.langchain_config(),
         )
     except Exception as exc:  # noqa: BLE001 - 分类失败不能阻断问答
         log.warning("LangChain 意图分类失败：%s", exc)

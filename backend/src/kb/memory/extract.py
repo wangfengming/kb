@@ -9,7 +9,7 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import Runnable
 from pydantic import BaseModel, Field
 
-from kb import models
+from kb import models, observability
 from kb.common.config import settings
 
 # 静态规则单独成 system：抽取调用每次内容不同，但这段前缀能命中上下文缓存
@@ -73,6 +73,7 @@ def _chain_instance() -> Runnable:
     return PROMPT | llm.with_structured_output(ExtractedMemories, method="json_schema")
 
 
+@observability.observed("memory.extract", capture_input=False)
 async def extract_drafts(question: str, context: str, existing: str) -> dict:
     """抽取长期记忆，返回 parse_drafts 可消费的 payload；不可用时返回空。
 
@@ -81,6 +82,7 @@ async def extract_drafts(question: str, context: str, existing: str) -> dict:
     if settings.llm_provider == "stub" or not settings.deepseek_api_key:
         return {}
     result = await _chain_instance().ainvoke(
-        {"question": question, "context": context, "existing": existing}
+        {"question": question, "context": context, "existing": existing},
+        config=observability.langchain_config(),
     )
     return result.model_dump() if isinstance(result, ExtractedMemories) else {}

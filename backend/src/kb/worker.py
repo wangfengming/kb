@@ -1,5 +1,6 @@
 """解析 worker：arq，并发 2（见文档 §10.2）。"""
 
+from kb import observability
 from kb.chat import conversation_index
 from kb.common import es
 from kb.common.db import close_engine, wait_for_db
@@ -15,6 +16,7 @@ async def on_startup(ctx: dict) -> None:
 
 
 async def on_shutdown(ctx: dict) -> None:
+    await observability.shutdown()
     await es.close()
     await close_engine()
 

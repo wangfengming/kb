@@ -93,6 +93,21 @@ class Settings(BaseSettings):
     web_search_enabled: bool = False
     # 逗号分隔的域名白名单；留空表示不限制
     web_search_allowed_domains: str = ""
+
+    # ---- 观测（Langfuse 自托管）----
+    # 两个 KEY 都配置才上报；未配置时整条链路退化为空操作
+    langfuse_host: str = "http://127.0.0.1:3000"
+    langfuse_public_key: str = ""
+    langfuse_secret_key: str = ""
+    # 运维开关：不删 KEY 也能临时停掉上报
+    langfuse_tracing_enabled: bool = True
+    langfuse_environment: str = "local"
+    # 与发布版本对齐（可用 git sha），便于按版本对比质量
+    langfuse_release: str = ""
+    langfuse_sample_rate: float = 1.0
+    langfuse_timeout_s: int = 5
+    # 单字段上报长度上限；0 表示不截断
+    langfuse_max_chars: int = 2000
     # pdf_parser: pypdf（默认，无模型依赖）| docling（版面/表格/OCR，需安装 heavy 依赖）
     pdf_parser: str = "pypdf"
     ocr_enabled: bool = True

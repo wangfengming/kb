@@ -16,7 +16,7 @@ from langchain_core.tools import BaseTool, StructuredTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import BaseModel, Field, ValidationError
 
-from kb import providers
+from kb import observability, providers
 from kb.chat import urltool
 from kb.common.config import settings
 from kb.common.utils.messages import text_of
@@ -48,6 +48,10 @@ class Citations:
         self.items.append(source)
         self._keys[key] = len(self.items)
         return len(self.items)
+
+    def payload(self) -> list[dict]:
+        """补上 1 起的编号：模型用 [n]，前端按同一套编号展示。"""
+        return [{"index": index, **item} for index, item in enumerate(self.items, start=1)]
 
 
 def _source_key(source: dict) -> tuple:
@@ -175,7 +179,8 @@ async def run(tool: BaseTool | None, raw_args: str, call_id: str = "tool") -> To
     try:
         # 传 tool_call 结构才能拿到带 artifact 的 ToolMessage；缺了 id 时框架只返回正文
         message = await tool.ainvoke(
-            {"type": "tool_call", "name": tool.name, "args": args, "id": call_id}
+            {"type": "tool_call", "name": tool.name, "args": args, "id": call_id},
+            config=observability.langchain_config(),
         )
     except ValidationError as exc:
         return ToolOutcome(_validation_text(exc), "参数不合法")

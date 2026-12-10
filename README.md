@@ -174,10 +174,18 @@ cd web && pnpm lint && pnpm format && pnpm typecheck && pnpm test
 提交时根目录 Husky + lint-staged 会先修复暂存文件：前端 Prettier / ESLint，后端 Ruff；
 这只是提交前的自动修复，不能替代上面的校验命令。
 
+改动检索、分块或提示词后，先跑一次离线评测并附前后对比（详见 `backend/evals/README.md`）：
+
+```bash
+cd backend && uv run python -m kb.evals.runner --level all
+```
+
 ## 六、待补的外部配置
 
 - `DASHSCOPE_API_KEY`：百炼 embedding + rerank
 - `DEEPSEEK_API_KEY`：对话模型 + 联网搜索
+- `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY`：可观测性（自托管，可选；未配置时零上报，
+  部署与排障见 `docs/运维/langfuse.md`）
 - 扫描件 / 图片型 PDF：`uv sync --extra ocr`，无文字层的页会自动逐页 OCR（约 15MB 模型）
 - 版面与表格结构：`uv sync --extra heavy` + `PDF_PARSER=docling`（需能下载约 600MB 版面模型）
 

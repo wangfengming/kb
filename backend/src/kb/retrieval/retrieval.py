@@ -10,7 +10,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from kb import providers
+from kb import observability, providers
 from kb.common.config import settings
 from kb.common.db import get_engine
 from kb.retrieval import es_index
@@ -136,6 +136,7 @@ async def embed_query(query: str) -> list[float] | None:
         return None
 
 
+@observability.observed("retrieval.search", capture_input=False)
 async def search_knowledge(
     query: str,
     doc_ids: list[str] | None = None,

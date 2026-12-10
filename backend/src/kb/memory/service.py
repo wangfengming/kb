@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from sqlalchemy.engine import Row
 
-from kb import providers
+from kb import observability, providers
 from kb.common.config import settings
 from kb.common.errors import Rejected
 from kb.memory import db, extract
@@ -45,6 +45,7 @@ async def all_map() -> dict[str, Memory]:
     return {row.id: _memory(row) for row in await db.list_all(LIST_LIMIT)}
 
 
+@observability.observed("memory.recall", capture_input=False)
 async def recall_with_vector(vector: list[float] | None) -> list[Memory]:
     """用已算好的 query 向量召回记忆；画像身份始终带上，失败由调用方降级。"""
     if not settings.memory_enabled:
@@ -61,6 +62,7 @@ async def recall_with_vector(vector: list[float] | None) -> list[Memory]:
     return [_memory(row) for row in merged]
 
 
+@observability.observed("memory.remember", capture_input=False)
 async def remember_turn(question: str, conversation_id: str, context: str = "") -> tuple[int, int]:
     """从用户这句话抽取记忆，返回（新增条数，更新条数）。
 

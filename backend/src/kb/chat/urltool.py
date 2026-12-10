@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from kb import providers
+from kb import observability, providers
 
 MAX_BYTES = 2 * 1024 * 1024
 MAX_CHARS = 12000
@@ -78,6 +78,7 @@ def _check_host(hostname: str) -> None:
             raise FetchError("出于安全考虑，不能读取内网地址")
 
 
+@observability.observed("url.fetch", capture_input=False)
 async def fetch_page(url: str) -> tuple[str, str]:
     """返回 (标题, 正文)，正文已截断到 MAX_CHARS。"""
     parsed = urlparse(url)

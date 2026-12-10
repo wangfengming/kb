@@ -1,0 +1,10 @@
+{"question": "你好", "route": "chat"}
+{"question": "帮我把这句话翻译成英文：今天下雨", "route": "chat"}
+{"question": "公司差旅住宿标准是多少", "route": "kb"}
+{"question": "上季度销售复盘会议纪要说了什么", "route": "kb"}
+{"question": "帮我总结一下我上传的合同里有哪些违约条款", "route": "kb"}
+{"question": "我转正了吗", "route": "kb"}
+{"question": "以后回答都用表格，公司的报销流程是什么", "route": "kb"}
+{"question": "大乘期才有逆袭系统这本小说评价怎么样", "route": "web"}
+{"question": "2026 年诺贝尔文学奖得主是谁", "route": "web"}
+{"question": "https://example.com/news 这篇报道讲了什么", "route": "web"}

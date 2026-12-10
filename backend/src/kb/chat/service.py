@@ -10,7 +10,7 @@ import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 
-from kb import providers
+from kb import observability, providers
 from kb.chat import agent, conversations, conversations_db, db, tools, urltool
 from kb.chat import context as context_service
 from kb.chat import intent as intent_service
@@ -68,6 +68,17 @@ async def stream_reply(
     user_context = format_user_context(history)
 
     timings = {"intent_ms": 0, "retrieval_ms": 0, "memory_ms": 0, "llm_ms": 0}
+    # 整轮请求挂在一个根 span 下：检索、工具、模型调用都会自动嵌套
+    span = observability.open_span(
+        "chat.turn",
+        session_id=conv_id,
+        tags=["chat", request.web_mode],
+        metadata={
+            "regenerate": request.regenerate,
+            "edit": getattr(request, "edit_message_id", None) is not None,
+        },
+        input={"message": request.message, "doc_ids": request.doc_ids},
+    )
 
     try:
         decision = _rule_decision(request.message, request.web_mode)
@@ -181,7 +192,10 @@ async def stream_reply(
             log.warning("会话用量读取失败：%s", exc)
         yield ChatEvent("done", {"conversation_id": conv_id, "content": content})
     except providers.ProviderError as exc:
+        span.update(level="ERROR", status_message=str(exc))
         yield ChatEvent("error", {"message": str(exc)})
+    finally:
+        span.close()
 
 
 def _rule_decision(message: str, web_mode: str) -> Decision | None:

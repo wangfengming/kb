@@ -18,7 +18,7 @@ from urllib.parse import urlparse
 import httpx
 from langchain_core.messages import AIMessageChunk, BaseMessage
 
-from kb import models
+from kb import models, observability
 from kb.common.config import settings
 from kb.common.errors import ProviderError
 from kb.common.utils.messages import text_of
@@ -46,6 +46,7 @@ async def close_client() -> None:
 # ---------------------------------------------------------------- embedding
 
 
+@observability.observed("embedding", as_type="embedding", capture_input=False)
 async def embed(texts: list[str], text_type: str) -> list[list[float]]:
     """text_type: query | document，百炼要求区分，混用会拉低召回。"""
     if not texts:
@@ -97,6 +98,7 @@ def _normalize(vec: list[float]) -> list[float]:
 # ---------------------------------------------------------------- rerank
 
 
+@observability.observed("rerank", capture_input=False)
 async def rerank(query: str, docs: list[str], top_n: int) -> list[tuple[int, float]]:
     """返回 (原始下标, 分数)，按分数降序。"""
     if not docs:
@@ -157,7 +159,9 @@ async def stream_chat_with_tools(
     accumulated: AIMessageChunk | None = None
 
     try:
-        async for chunk in bound.astream(models.to_messages(messages)):
+        async for chunk in bound.astream(
+            models.to_messages(messages), config=observability.langchain_config()
+        ):
             if isinstance(chunk, AIMessageChunk):
                 accumulated = chunk if accumulated is None else accumulated + chunk
             for event in _chunk_events(chunk):
@@ -195,7 +199,7 @@ async def complete_text(prompt: str, model: str | None = None, max_tokens: int =
         max_retries=1,
     )
     try:
-        message = await chat.ainvoke(prompt)
+        message = await chat.ainvoke(prompt, config=observability.langchain_config())
     except Exception as exc:  # noqa: BLE001 - 统一转成可展示的 ProviderError
         raise ProviderError(models.error_message(exc)) from exc
     return text_of(message).strip()
@@ -204,6 +208,7 @@ async def complete_text(prompt: str, model: str | None = None, max_tokens: int =
 # ---------------------------------------------------------------- web search
 
 
+@observability.observed("web.search", as_type="retriever", capture_input=False)
 async def web_search(query: str, count: int = 5) -> list[dict]:
     if not settings.deepseek_api_key:
         raise ProviderError("未配置 DEEPSEEK_API_KEY，无法联网")

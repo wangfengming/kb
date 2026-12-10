@@ -58,6 +58,7 @@ scripts/                本地环境脚本
 ## 一、环境
 
 三个依赖都用 Docker：Postgres 16（pgvector）、Redis、Elasticsearch（IK 分词，关键词检索）。
+另有可选的 Kibana（ES 可视化，业务不依赖）。
 
 ```bash
 ./scripts/setup-local.sh
@@ -77,9 +78,29 @@ curl -s 'http://127.0.0.1:9200/_cat/plugins?v'   # 应看到 analysis-ik 8.19.26
 ```
 
 - 索引是派生数据：启动时按 `chunks` 与 ES 的 ready 切片数对账，不一致就按 PG 全量重建
-- 镜像定义在 `docker/elasticsearch/`：ES 8.19.26 + IK 8.19.26，版本必须一致
+- 镜像定义在 `docker/elasticsearch/`：ES 8.19.26 + IK 8.19.26，版本必须一致；`compose.yaml` 里的 Kibana 也要跟着改
 - 词典在 `docker/elasticsearch/custom.dic`，加词后 `docker compose build elasticsearch`
 - 只绑 `127.0.0.1:9200`，堆内存 512m
+
+### Kibana（可选，ES 可视化调试）
+
+ES 的 JDBC 入口属于白金许可，basic 许可下 WebStorm 数据库工具连不上，报：
+
+```
+Failed to retrieve table types. current license is non-compliant for [jdbc].
+```
+
+看索引和文档改用 Kibana（走 REST，basic 许可即可）。它挂在 `viz` profile 下，
+`docker compose up -d` 不会带起它，需要时显式指定服务名：
+
+```bash
+docker compose up -d --wait kibana   # 首次拉镜像约 2.3GB，启动约 1 分钟
+open http://127.0.0.1:5601           # Dev Tools 里可直接跑 _sql、DSL
+```
+
+- 版本固定 8.19.26，与 ES 一致；`ELASTICSEARCH_HOSTS` 指容器内网
+- saved objects 存在 ES 的 `.kibana*` 索引里（另有 `.internal.*`），没有独立数据卷，`docker compose down -v` 会一并清掉
+- 只绑 `127.0.0.1:5601`，堆上限 2g
 
 ## 二、启动
 

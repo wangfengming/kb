@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
+import cx from "classnames";
 import { getDocument, getDocumentContent, listChunks } from "@/api/client";
 import type { Chunk, Doc, DocumentContent } from "@/api/types";
 import { Markdown } from "@/components/Markdown";
-import cx from "classnames";
 import { showDialog } from "@/utils/showDialog";
 
 import { DocMetaLine } from "./components/DocMetaLine";

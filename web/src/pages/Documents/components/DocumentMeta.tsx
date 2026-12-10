@@ -4,7 +4,7 @@ import { formatSize } from "@/utils/format";
 import { STATUS_TEXT } from "../utils";
 import styles from "./DocumentMeta.module.scss";
 
-const ROWS: Array<{ label: string; value: (doc: Doc) => string }> = [
+const ROWS: { label: string; value: (doc: Doc) => string }[] = [
   { label: "状态", value: (doc) => STATUS_TEXT[doc.status] },
   { label: "类型", value: (doc) => doc.mime || "未知" },
   { label: "大小", value: (doc) => formatSize(doc.size_bytes) },

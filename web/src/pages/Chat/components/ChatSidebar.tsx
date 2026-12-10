@@ -1,13 +1,13 @@
 import { useEffect } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
-import { deleteConversationById, refreshConversations, useConversations } from "../conversations";
-import { groupByTime } from "../utils";
+import cx from "classnames";
 import { PanelIcon } from "@/icons/PanelIcon";
 import { PlusIcon } from "@/icons/PlusIcon";
 import { SearchIcon } from "@/icons/SearchIcon";
-import cx from "classnames";
 import { showDialog } from "@/utils/showDialog";
+import { groupByTime } from "../utils";
+import { deleteConversationById, refreshConversations, useConversations } from "../conversations";
 import styles from "./ChatSidebar.module.scss";
 
 interface Props {

@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 
+import cx from "classnames";
 import type { ChatStep } from "@/api/types";
 import { ChevronIcon } from "@/icons/ChevronIcon";
 import { SparkIcon } from "@/icons/SparkIcon";
 import { ToolIcon } from "@/icons/ToolIcon";
-import cx from "classnames";
 import { formatDuration } from "@/utils/format";
 
 import styles from "./Trace.module.scss";

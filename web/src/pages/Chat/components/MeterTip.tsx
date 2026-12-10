@@ -1,5 +1,5 @@
-import type { ContextUsage, CumulativeUsage } from "@/api/types";
 import cx from "classnames";
+import type { ContextUsage, CumulativeUsage } from "@/api/types";
 import { formatTokens } from "@/utils/format";
 
 import styles from "./MeterTip.module.scss";

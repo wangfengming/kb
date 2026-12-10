@@ -1,5 +1,5 @@
-import type { ContextUsage } from "@/api/types";
 import cx from "classnames";
+import type { ContextUsage } from "@/api/types";
 
 import styles from "./MeterRing.module.scss";
 

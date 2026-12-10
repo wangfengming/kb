@@ -1,8 +1,10 @@
 import asyncio
 
 from kb.chat import usage
-from kb.chat.utils import estimate_tokens, memory_updates_text
+from kb.chat.utils import estimate_tokens
 from kb.common.config import settings
+from kb.memory.service import Memory
+from kb.memory.utils import render_for_prompt
 
 
 def test_merge_usage_sums_agent_rounds_and_intent_call():
@@ -50,8 +52,8 @@ def test_context_payload_reports_distance_to_compaction(monkeypatch):
     assert payload["ratio"] == 0.05
 
 
-def test_context_payload_counts_memory_updates(monkeypatch):
-    """记忆差量压缩不掉、常驻上下文，必须算进占用，否则水位显示比实际低。"""
+def test_context_payload_counts_memory_block(monkeypatch):
+    """记忆块压缩不掉、常驻上下文，必须算进占用，否则水位显示比实际低。"""
     monkeypatch.setattr(settings, "context_high_watermark_tokens", 100)
 
     payload = usage.context_payload("摘要", "记忆", [])
@@ -109,10 +111,14 @@ def test_snapshot_returns_none_when_conversation_missing(monkeypatch):
 def test_snapshot_combines_context_and_cumulative(monkeypatch):
     monkeypatch.setattr(settings, "context_high_watermark_tokens", 100)
     monkeypatch.setattr(settings, "context_hard_ceiling_tokens", 400)
-    patch = {"m1": {"kind": "preference", "content": "住杭州"}}
+    items = [Memory("m1", "preference", "住杭州")]
 
     async def fake_context(conv_id: str):
-        return "摘要", patch, ["中文"]
+        return "摘要", ["m1"], ["中文"]
+
+    async def fake_by_ids(memory_ids: list[str]):
+        assert memory_ids == ["m1"]
+        return items
 
     async def fake_usage(conv_id: str):
         return {
@@ -124,9 +130,10 @@ def test_snapshot_combines_context_and_cumulative(monkeypatch):
 
     monkeypatch.setattr(usage.db, "load_usage_context", fake_context)
     monkeypatch.setattr(usage.db, "load_usage", fake_usage)
+    monkeypatch.setattr(usage.memory_service, "by_ids", fake_by_ids)
 
     snapshot = asyncio.run(usage.snapshot("conv"))
 
     assert snapshot is not None
-    assert snapshot["context"]["used_tokens"] == 2 + estimate_tokens(memory_updates_text(patch)) + 2
+    assert snapshot["context"]["used_tokens"] == 2 + estimate_tokens(render_for_prompt(items)) + 2
     assert snapshot["cumulative"]["cache_hit_ratio"] == 0.5

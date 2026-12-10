@@ -38,6 +38,15 @@ async def list_all(limit: int) -> list[Row]:
         return list(result.fetchall())
 
 
+async def list_by_ids(ids: list[str]) -> list[Row]:
+    """按 id 批量取记忆当前值；顺序不保证，调用方自己排。"""
+    if not ids:
+        return []
+    async with get_conn() as conn:
+        result = await conn.execute(select(*RETURNING).where(Memory.id.in_(ids)))
+        return list(result.fetchall())
+
+
 async def recall(vector: list[float] | None, limit: int) -> list[Row]:
     """按问题向量召回；没有向量时退回最近使用的那几条。"""
     async with get_conn() as conn:

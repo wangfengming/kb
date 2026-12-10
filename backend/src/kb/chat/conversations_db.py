@@ -39,81 +39,40 @@ def _new_conversation_id() -> str:
     return str(uuid.uuid4())
 
 
-async def add_memory_update(conv_id: str, delta: dict, snapshot: dict, seen: dict) -> None:
-    """把本轮记忆变化并进补丁，并推进已见版本。
+async def add_memory_ids(conv_id: str, memory_ids: list[str], alive_ids: set[str]) -> list[str]:
+    """并入新的记忆 id 并返回合并结果；记忆库里已删除的 id 顺手清掉。
 
-    补丁按 memory_id 覆盖，空间上限是本会话涉及过的记忆条数，不随轮次增长；
-    读-改-写锁住同一行，补丁与 seen 落在同一条 UPDATE 里，"写了一半"不存在。
+    锁住同一行再合并：两个并发轮次各带各的召回结果时，后写的不会把前一个的 id 覆盖掉。
+    alive_ids 传当前记忆库的 id 集合：不传"过期与否"的判断，只传事实，清理规则留在这里。
     """
     async with begin_conn() as conn:
         current = await conn.scalar(
-            select(Conversation.memory_updates).where(Conversation.id == conv_id).with_for_update()
+            select(Conversation.memory_ids).where(Conversation.id == conv_id).with_for_update()
         )
-        await conn.execute(
-            update(Conversation)
-            .where(Conversation.id == conv_id)
-            .values(
-                memory_snapshot=snapshot,
-                memory_seen=seen,
-                memory_updates=_merge_memory_patch(current, delta),
+        previous = sorted(current or [])
+        # 新召回的一定存在于库里，直接保留；旧 id 只在记忆还在时留下
+        merged = sorted((set(previous) & alive_ids) | set(memory_ids))
+        if merged != previous:
+            await conn.execute(
+                update(Conversation).where(Conversation.id == conv_id).values(memory_ids=merged)
             )
-        )
+    return merged
 
 
-def _merge_memory_patch(current: dict | None, delta: dict) -> dict:
-    """同一条记忆后出现的覆盖前一条；from 指向初始快照里的值，不被中间值覆盖。
-
-    中途新增的条目没有 from，后续更新也必须保持"新增"，不能谎称快照里有。
-    改回快照里的值等于没改，直接删掉这条：否则会渲染出"更新 X（原为：X）"。
-    """
-    patch = dict(current or {})
-    for memory_id, entry in delta.items():
-        previous = patch.get(memory_id)
-        if isinstance(previous, dict):
-            entry = {**entry, "from": previous.get("from")}
-        if entry.get("deleted") or entry.get("from") != entry.get("content"):
-            patch[memory_id] = entry
-        else:
-            patch.pop(memory_id, None)
-    return patch
-
-
-async def load_memory_state(conv_id: str) -> tuple[dict | None, dict | None]:
-    """会话级长期记忆快照与已见版本；快照固定，后续变化只记在补丁列里。"""
-    async with get_conn() as conn:
-        result = await conn.execute(
-            select(Conversation.memory_snapshot, Conversation.memory_seen).where(
-                Conversation.id == conv_id
-            )
-        )
-        row = result.one_or_none()
-    return (row.memory_snapshot, row.memory_seen) if row else (None, None)
-
-
-async def save_memory_state(conv_id: str, snapshot: dict, seen: dict) -> None:
-    """首次保存快照与已见版本；快照写入后不再变化。"""
-    async with begin_conn() as conn:
-        await conn.execute(
-            update(Conversation)
-            .where(Conversation.id == conv_id)
-            .values(memory_snapshot=snapshot, memory_seen=seen)
-        )
-
-
-async def load_context_state(conv_id: str) -> tuple[str, int, dict]:
-    """取滚动摘要、已摘要到的消息 id 与记忆补丁；三者在同一行，一次读完。"""
+async def load_context_state(conv_id: str) -> tuple[str, int, list[str]]:
+    """取滚动摘要、已摘要到的消息 id 与本会话接触过的记忆 id；同一行一次读完。"""
     async with get_conn() as conn:
         result = await conn.execute(
             select(
                 Conversation.summary,
                 Conversation.summary_upto,
-                Conversation.memory_updates,
+                Conversation.memory_ids,
             ).where(Conversation.id == conv_id)
         )
         row = result.one_or_none()
     if not row:
-        return "", 0, {}
-    return (row.summary or "", int(row.summary_upto or 0), row.memory_updates or {})
+        return "", 0, []
+    return (row.summary or "", int(row.summary_upto or 0), list(row.memory_ids or []))
 
 
 async def save_summary_state(conv_id: str, summary: str, upto: int) -> None:

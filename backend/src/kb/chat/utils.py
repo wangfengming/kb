@@ -16,10 +16,10 @@ GREETING = re.compile(
 
 MAX_HISTORY_CHARS = 4000
 MAX_HISTORY_TOKENS = 4000
-# 单条历史在分类器文本里的长度上限；记忆差量是一整段，超长时只留开头
+# 单条历史在分类器文本里的长度上限；记忆块是一整段，超长时只留开头
 _HISTORY_LINE_CHARS = 600
-# 分类器读的是纯文本：system 背景是长期记忆补丁，不能当成助手说过的话
-_ROLE_LABELS = {"user": "用户", "assistant": "助手", "system": "背景（长期记忆）"}
+# 分类器读的是纯文本：非对话角色统一标成"背景"，不能当成助手说过的话
+_ROLE_LABELS = {"user": "用户", "assistant": "助手"}
 
 SUMMARY_PROMPT = """把较早的对话压缩成一段可继续使用的会话摘要。
 只输出摘要正文，不要 JSON、标题或解释。
@@ -203,28 +203,6 @@ def estimate_tokens(text: str) -> int:
     ascii_chars = sum(1 for char in text if ord(char) < 128)
     non_ascii_chars = len(text) - ascii_chars
     return (ascii_chars + 3) // 4 + non_ascii_chars
-
-
-def memory_updates_text(patch: dict | None) -> str:
-    """把记忆补丁渲染成给模型的背景文本；空补丁返回空串。
-
-    `kind` 不参与渲染：模型只需要知道"和快照不一样的是什么"，分组反而占行数。
-    `from` 写"原为"而不是"快照里是"：本轮新增的变化里它是上一轮的值，不是快照值。
-    键固定排序：jsonb 本身不稳定，不显式排序会让同一份补丁在不同轮次渲染出不同文本。
-    """
-    if not patch:
-        return ""
-    lines = ["## 长期记忆更新（与初始快照不同，以本节为准）"]
-    for memory_id in sorted(patch):
-        entry = patch[memory_id] or {}
-        content = str(entry.get("content") or "")
-        if entry.get("deleted"):
-            lines.append(f"- [删除] {content}")
-        elif entry.get("from"):
-            lines.append(f"- [更新] {content}（原为：{entry['from']}）")
-        else:
-            lines.append(f"- [新增] {content}")
-    return "\n".join(lines)
 
 
 def format_history(history: list[dict], max_chars: int = MAX_HISTORY_CHARS) -> str:

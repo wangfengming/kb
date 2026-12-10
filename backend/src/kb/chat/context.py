@@ -23,7 +23,7 @@ async def maybe_summarize(
 ) -> tuple[str, int]:
     """未摘要历史达到 token 高水位时生成滚动摘要；失败保留旧摘要。
 
-    memory_text（记忆补丁渲染出来的那段）与摘要一样压缩不掉，但确实占上下文，所以计入触发判断——
+    memory_text（记忆块渲染出来的那段）与摘要一样压缩不掉，但确实占上下文，所以计入触发判断——
     界面上的「距下次压缩」才和这里同口径。
     """
     rows = await db.load_retained_messages(conv_id, upto)

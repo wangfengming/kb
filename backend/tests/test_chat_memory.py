@@ -1,9 +1,9 @@
 import asyncio
 from types import SimpleNamespace
 
-from kb.chat import context, conversations_db, service
+from kb.chat import context, service
 from kb.chat.intent import IntentResult
-from kb.chat.utils import Decision, Trace, format_user_context, memory_updates_text
+from kb.chat.utils import Decision, Trace, format_user_context
 from kb.common.config import settings
 from kb.memory.service import Memory
 from kb.retrieval.retrieval import SearchOutcome
@@ -149,8 +149,8 @@ def test_maybe_summarize_ignores_many_short_turns(monkeypatch):
     assert saved == {}
 
 
-def test_maybe_summarize_counts_memory_updates(monkeypatch):
-    """记忆差量压缩不掉但常驻上下文：它单独把水位顶过去时也必须触发压缩。"""
+def test_maybe_summarize_counts_memory_block(monkeypatch):
+    """记忆块压缩不掉但常驻上下文：它单独把水位顶过去时也必须触发压缩。"""
     rows = [
         SimpleNamespace(id=index, role="user" if index % 2 else "assistant", content="短")
         for index in range(1, 5)
@@ -187,86 +187,92 @@ def test_maybe_summarize_counts_memory_updates(monkeypatch):
     assert upto == 4
 
 
-def test_memory_sync_commits_update_and_state_together(monkeypatch):
-    """新增记忆必须作为一条差量落库，且 seen 与差量一起推进。"""
-    snapshot = {"m1": {"kind": "preference", "content": "用户希望先看结论"}}
-    calls: dict[str, object] = {}
+def test_memory_sync_records_ids_and_renders_current_values(monkeypatch):
+    """会话只记记忆 id；块用当前值渲染，库里删除的 id 自动跳过。"""
+    calls: list[list[str]] = []
 
-    async def fake_load(conv_id: str):
-        return snapshot, dict(snapshot)
+    async def fake_add(conv_id: str, memory_ids: list[str], alive: set[str]) -> list[str]:
+        calls.append(memory_ids)
+        return sorted({"m1", *memory_ids} & alive)
 
-    async def fake_all_map():
-        return {
-            "m1": Memory("m1", "preference", "用户希望先看结论"),
-            "m2": Memory("m2", "profile", "用户叫王风鸣"),
-        }
+    monkeypatch.setattr(service.conversations_db, "add_memory_ids", fake_add)
+    memory_map = {"m2": Memory("m2", "profile", "用户叫王风鸣老师")}
 
-    async def fake_add(conv_id: str, delta: dict, snapshot_arg: dict, seen: dict) -> None:
-        calls.update({"conv_id": conv_id, "delta": delta, "snapshot": snapshot_arg, "seen": seen})
-
-    monkeypatch.setattr(service.conversations_db, "load_memory_state", fake_load)
-    monkeypatch.setattr(service.memory_service, "all_map", fake_all_map)
-    monkeypatch.setattr(service.conversations_db, "add_memory_update", fake_add)
-
-    _, update = asyncio.run(
-        service._sync_memory_context("conv", [Memory("m2", "profile", "用户叫王风鸣")])
+    block = asyncio.run(
+        service._sync_memory_context(
+            "conv", [Memory("m2", "profile", "用户叫王风鸣")], [], memory_map
+        )
     )
 
-    assert "[新增] 用户叫王风鸣" in update
-    assert calls["delta"]["m2"] == {"kind": "profile", "content": "用户叫王风鸣"}
-    assert set(calls["seen"]) == {"m1", "m2"}
+    # 只把本轮新召回的 id 交给合并，旧 id 由库里那一行负责累积
+    assert calls == [["m2"]]
+    # 用库里的当前值，不是召回那一刻的快照值
+    assert "王风鸣老师" in block
+    # 库里已经没有的 id 渲染时直接跳过
+    assert "m1" not in block
 
 
-def test_memory_patch_overwrites_same_id_and_keeps_snapshot_value():
-    """同一记忆改多次只留一条；from 始终是快照里的值，不被中间值覆盖。"""
-    first = conversations_db._merge_memory_patch(
-        {}, {"m1": {"kind": "preference", "content": "住杭州", "from": "住上海"}}
-    )
-    again = conversations_db._merge_memory_patch(
-        first, {"m1": {"kind": "preference", "content": "住南京", "from": "住杭州"}}
-    )
+def test_memory_sync_skips_db_when_nothing_recalled(monkeypatch):
+    """没召回新记忆就不碰库，直接用会话里已有的 id 渲染。"""
+    called = False
 
-    assert list(again) == ["m1"]
-    assert again["m1"]["content"] == "住南京"
-    assert again["m1"]["from"] == "住上海"
+    async def fake_add(conv_id: str, memory_ids: list[str], alive: set[str]) -> list[str]:
+        nonlocal called
+        called = True
+        return memory_ids
 
+    monkeypatch.setattr(service.conversations_db, "add_memory_ids", fake_add)
+    item = Memory("m1", "preference", "用户希望先看结论")
 
-def test_memory_patch_keeps_added_items_and_drops_reverts():
-    """中途新增的条目一直是"新增"；改回快照里的值等于没改，不留条目。"""
-    added = conversations_db._merge_memory_patch(
-        {}, {"m2": {"kind": "profile", "content": "王风鸣"}}
-    )
-    updated = conversations_db._merge_memory_patch(
-        added, {"m2": {"kind": "profile", "content": "王风鸣老师", "from": "王风鸣"}}
-    )
+    block = asyncio.run(service._sync_memory_context("conv", [], ["m1"], {"m1": item}))
 
-    assert updated["m2"]["content"] == "王风鸣老师"
-    assert not updated["m2"].get("from")
-    assert "[新增] 王风鸣老师" in memory_updates_text(updated)
-
-    reverted = conversations_db._merge_memory_patch(
-        {"m1": {"kind": "preference", "content": "住杭州", "from": "住上海"}},
-        {"m1": {"kind": "preference", "content": "住上海", "from": "住杭州"}},
-    )
-    assert reverted == {}
-    assert memory_updates_text(reverted) == ""
+    assert called is False
+    assert "用户希望先看结论" in block
 
 
-def test_memory_updates_text_marks_changes_and_is_stable():
-    patch = {
-        "b": {"kind": "profile", "content": "用户叫王风鸣"},
-        "a": {"kind": "preference", "content": "住杭州", "from": "住上海"},
-        "c": {"kind": "context", "content": "用户偏好表格", "deleted": True},
-    }
+def test_memory_sync_prunes_ids_missing_from_library(monkeypatch):
+    """记忆库里已删除的 id 不再留在会话里；这一轮没召回也要清一次。"""
+    seen: list[list[str]] = []
 
-    text = memory_updates_text(patch)
+    async def fake_add(conv_id: str, memory_ids: list[str], alive: set[str]) -> list[str]:
+        seen.append(sorted(alive))
+        return sorted(({"m1", "gone"} & alive) | set(memory_ids))
 
-    assert "- [更新] 住杭州（原为：住上海）" in text
-    assert "- [新增] 用户叫王风鸣" in text
-    assert "- [删除] 用户偏好表格" in text
-    # 键排序固定：同一份补丁必须渲染出同一段文本，否则前缀缓存会无故失效
-    assert text == memory_updates_text(dict(reversed(list(patch.items()))))
-    assert memory_updates_text({}) == ""
+    monkeypatch.setattr(service.conversations_db, "add_memory_ids", fake_add)
+    item = Memory("m1", "preference", "用户希望先看结论")
+
+    block = asyncio.run(service._sync_memory_context("conv", [], ["m1", "gone"], {"m1": item}))
+
+    assert seen == [["m1"]]
+    assert "用户希望先看结论" in block
+
+
+def test_memory_sync_keeps_ids_when_memory_unavailable(monkeypatch):
+    """读不到记忆库时不清空已记录的 id：一次抖动不能把记忆列表抹掉。"""
+    called = False
+
+    async def fake_add(conv_id: str, memory_ids: list[str], alive: set[str]) -> list[str]:
+        nonlocal called
+        called = True
+        return []
+
+    monkeypatch.setattr(service.conversations_db, "add_memory_ids", fake_add)
+
+    block = asyncio.run(service._sync_memory_context("conv", [], ["m1"], None))
+
+    assert called is False
+    assert block == ""
+
+
+def test_memory_map_degrades_when_library_fails(monkeypatch):
+    """记忆库读失败只是本轮没有记忆，不能把整轮回答带崩。"""
+
+    async def boom():
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(service.memory_service, "all_map", boom)
+
+    assert asyncio.run(service._memory_map()) is None
 
 
 def test_memory_context_keeps_user_lines_only():

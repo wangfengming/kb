@@ -58,28 +58,18 @@ async def main() -> None:
     assert any(row.id == conv_id for row in await conv_db.list_by_ids([conv_id]))
 
     await conv_db.save_summary_state(conv_id, "摘要", msg_id)
-    summary, upto, patch = await conv_db.load_context_state(conv_id)
-    assert summary == "摘要" and upto == msg_id and patch == {}
-    # 记忆补丁按 id 覆盖：同一条记忆改两次仍然只有一条
-    await conv_db.add_memory_update(
-        conv_id,
-        {"m1": {"kind": "preference", "content": "住杭州", "from": "住上海"}},
-        {"m1": {}},
-        {"m1": {}},
-    )
-    await conv_db.add_memory_update(
-        conv_id,
-        {"m1": {"kind": "preference", "content": "住南京", "from": "住杭州"}},
-        {"m1": {}},
-        {"m1": {}},
-    )
-    _, _, patch = await conv_db.load_context_state(conv_id)
-    assert list(patch) == ["m1"] and patch["m1"]["content"] == "住南京"
-    # from 保留第一次变更时的快照值，不被中间值覆盖
-    assert patch["m1"]["from"] == "住上海"
-    # text() 查出来的 jsonb 必须已经是 dict：按字符串遍历会静默算错 token
-    _, usage_patch, _ = await chat_db.load_usage_context(conv_id)
-    assert isinstance(usage_patch, dict) and usage_patch["m1"]["content"] == "住南京"
+    summary, upto, memory_ids = await conv_db.load_context_state(conv_id)
+    assert summary == "摘要" and upto == msg_id and memory_ids == []
+    # 会话只记记忆 id，值不落这里；合并是幂等的，重复并入不会重复
+    assert await conv_db.add_memory_ids(conv_id, ["m1", "m2"], {"m1", "m2"}) == ["m1", "m2"]
+    assert await conv_db.add_memory_ids(conv_id, ["m1"], {"m1", "m2"}) == ["m1", "m2"]
+    # 记忆库里已经删掉的那条，下次合并时顺手清掉
+    assert await conv_db.add_memory_ids(conv_id, [], {"m1"}) == ["m1"]
+    _, _, memory_ids = await conv_db.load_context_state(conv_id)
+    assert memory_ids == ["m1"]
+    # text() 查出来的 jsonb 数组必须已经是 list：按字符串处理会静默算错
+    _, usage_ids, _ = await chat_db.load_usage_context(conv_id)
+    assert isinstance(usage_ids, list) and usage_ids == ["m1"]
     # 记忆不再落 messages：历史里只有对话
     assert [m["role"] for m in await chat_db.load_history(conv_id)] == ["user", "assistant"]
     assert await conv_db.rename_conversation(conv_id, "改名")
@@ -153,6 +143,9 @@ async def main() -> None:
     # --- memory（向量写读） ---
     mem = await memory_db.insert("preference", "喜欢简洁", _vec(0.5), None)
     assert mem.kind == "preference"
+    rows = await memory_db.list_by_ids([mem.id])
+    assert len(rows) == 1 and rows[0].content == "喜欢简洁"
+    assert await memory_db.list_by_ids([]) == []
     similar = await memory_db.similar(_vec(0.5), 5)
     assert any(row.id == mem.id for row in similar)
     updated = await memory_db.update(mem.id, "喜欢极简", _vec(0.6), True, None)

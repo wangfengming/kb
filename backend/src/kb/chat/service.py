@@ -25,7 +25,6 @@ from kb.chat.utils import (
     Trace,
     elapsed_ms,
     format_user_context,
-    memory_updates_text,
     web_allowed,
 )
 from kb.common.config import settings
@@ -70,16 +69,16 @@ async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
 
     trace = Trace()
     citations = Citations()
-    summary, summary_upto, memory_patch = await conversations_db.load_context_state(conv_id)
-    memory_text = memory_updates_text(memory_patch)
+    greeting = bool(GREETING.match(request.message))
+    summary, summary_upto, memory_ids = await conversations_db.load_context_state(conv_id)
+    # 记忆只存 id、值每轮现读；问候轮不召回记忆，也就不必读库。
+    # 这里先按上一轮结束时的集合估一次上下文占用，给下面的压缩判断用。
+    memory_map = await _memory_map() if not greeting else {}
+    memory_text = _memory_block(memory_ids, memory_map or {})
     conversation_summary, summary_upto = await context_service.maybe_summarize(
         conv_id, summary, summary_upto, memory_text
     )
     history = await db.load_history(conv_id, after_id=summary_upto, before_id=user_message_id)
-    if memory_text:
-        # 记忆补丁不再是消息行，作为最新的 system 背景接在历史之后：
-        # 位置等同于旧实现里最后一条 system 消息，预算不够时也是最后才被裁掉
-        history.append({"role": "system", "content": memory_text})
     user_context = format_user_context(history)
 
     timings = {"intent_ms": 0, "retrieval_ms": 0, "memory_ms": 0, "llm_ms": 0}
@@ -145,14 +144,13 @@ async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
                 evidence = tools.format_hits(outcome.hits, citations)
 
         memories: list[Memory] = []
-        memory_snapshot = ""
-        memory_update = ""
-        if not (decision.intent == "chat" and GREETING.match(request.message)):
+        memory_block = ""
+        if not (decision.intent == "chat" and greeting):
             if vector is None:
                 vector = await embed_query(question)
             memories = await _recall_memories(trace, vector, timings)
-            # 记忆差量落在 conversations 上，不进 messages，不影响历史顺序
-            memory_snapshot, memory_update = await _sync_memory_context(conv_id, memories)
+            # 会话只记记忆 id，值现读现渲染；不进 messages，也不动历史顺序
+            memory_block = await _sync_memory_context(conv_id, memories, memory_ids, memory_map)
 
         if not request.regenerate and user_message_id is None:
             user_message_id = await db.add_user_message(conv_id, request.message, None)
@@ -179,8 +177,7 @@ async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
             allow_tools=_allow_tools(decision, outcome.hits, result),
             history_tokens=context_service.history_token_budget(conversation_summary),
             conversation_summary=conversation_summary,
-            memory_snapshot=memory_snapshot,
-            memory_update=memory_update,
+            memory_block=memory_block,
         )
         # 进入落库之后不再补写「已停止」：取消刚好落在写入中间时，宁可少一条也不能写重
         settled = False
@@ -305,69 +302,51 @@ async def _recall_memories(
     return items
 
 
-async def _sync_memory_context(conv_id: str, memories: list[Memory]) -> tuple[str, str]:
-    """固定初始记忆快照，后续变化并进会话的记忆补丁，避免改写历史前缀。"""
+async def _memory_map() -> dict[str, Memory] | None:
+    """当前记忆库；读不到返回 None，本轮按“没有记忆”降级，也不动已记录的 id。"""
     if not settings.memory_enabled:
-        return "", ""
+        return {}
     try:
-        snapshot, seen = await conversations_db.load_memory_state(conv_id)
-        current = await memory_service.all_map()
-        if snapshot is None:
-            snapshot = {item.id: _memory_payload(item) for item in memories}
-            seen = dict(snapshot)
-            await conversations_db.save_memory_state(conv_id, snapshot, seen)
-            return _snapshot_text(snapshot), ""
+        return await memory_service.all_map()
+    except Exception as exc:  # noqa: BLE001 - 记忆是增强项，失败不阻断回答
+        log.warning("记忆库读取失败：%s", exc)
+        return None
 
-        seen = seen or {}
-        recalled_ids = {item.id for item in memories}
-        delta: dict = {}
-        for memory_id, old in seen.items():
-            now = current.get(memory_id)
-            if now is None:
-                delta[memory_id] = {
-                    "kind": old.get("kind"),
-                    "content": old.get("content", ""),
-                    "deleted": True,
-                }
-            elif now.content != old.get("content"):
-                delta[memory_id] = {
-                    "kind": now.kind,
-                    "content": now.content,
-                    "from": old.get("content", ""),
-                }
-        for memory_id, item in current.items():
-            if memory_id not in seen and memory_id in recalled_ids:
-                delta[memory_id] = {"kind": item.kind, "content": item.content}
-        if not delta:
-            return _snapshot_text(snapshot), ""
 
-        next_seen: dict = {}
-        for memory_id in seen:
-            now = current.get(memory_id)
-            if now is not None:
-                next_seen[memory_id] = _memory_payload(now)
-        for memory_id in recalled_ids:
-            now = current.get(memory_id)
-            if now is not None:
-                next_seen[memory_id] = _memory_payload(now)
-        # 补丁与 seen 落在同一条 UPDATE：不存在"补丁写了、seen 没推"的半截状态
-        await conversations_db.add_memory_update(conv_id, delta, snapshot, next_seen)
-        return _snapshot_text(snapshot), memory_updates_text(delta)
+async def _sync_memory_context(
+    conv_id: str,
+    memories: list[Memory],
+    memory_ids: list[str],
+    memory_map: dict[str, Memory] | None,
+) -> str:
+    """把本轮召回的记忆并进会话，返回渲染好的记忆块。
+
+    会话只记 id、值每轮现读：模型看到的永远是当前真值，删除的记忆自然消失，
+    不需要"快照旧值 + 补丁纠正"这套让模型自己仲裁的状态。
+    """
+    if not settings.memory_enabled:
+        return ""
+    if memory_map is None:
+        # 这一轮读不到记忆库：不带记忆，也不清理已记录的 id（否则一次抖动就把列表清空）
+        return ""
+    alive = set(memory_map)
+    recalled = [item.id for item in memories]
+    # 有新增，或者记忆库里已经删掉了某个 id，才需要动库
+    if not recalled and all(memory_id in alive for memory_id in memory_ids):
+        return _memory_block(memory_ids, memory_map)
+    try:
+        merged = await conversations_db.add_memory_ids(conv_id, recalled, alive)
     except Exception as exc:  # noqa: BLE001 - 记忆是增强项，失败不阻断主流程
-        log.warning("会话记忆状态同步失败：%s", exc)
-        return "", ""
+        log.warning("会话记忆 id 落库失败：%s", exc)
+        merged = sorted((set(memory_ids) & alive) | set(recalled))
+    return _memory_block(merged, memory_map)
 
 
-def _memory_payload(memory: Memory) -> dict:
-    return {"kind": memory.kind, "content": memory.content}
-
-
-def _snapshot_text(snapshot: dict) -> str:
-    items = [
-        Memory(str(memory_id), str(value.get("kind") or ""), str(value.get("content") or ""))
-        for memory_id, value in snapshot.items()
-    ]
-    return render_for_prompt(items)
+def _memory_block(memory_ids: list[str], memory_map: dict[str, Memory]) -> str:
+    """把会话接触过的记忆按当前值渲染成 system 背景；库里已删除的 id 自动跳过。"""
+    return render_for_prompt(
+        [memory_map[memory_id] for memory_id in memory_ids if memory_id in memory_map]
+    )
 
 
 def _memory_candidate(

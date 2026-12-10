@@ -53,8 +53,7 @@ class Turn:
     allow_tools: bool = True
     history_tokens: int = MAX_HISTORY_TOKENS
     conversation_summary: str = ""
-    memory_snapshot: str = ""
-    memory_update: str = ""
+    memory_block: str = ""
     reply: Reply = field(default_factory=Reply)
     llm_ms: int = 0
     usage: dict = field(default_factory=dict)
@@ -193,8 +192,6 @@ async def _seed_messages(turn: Turn, available: dict[str, BaseTool]) -> list[dic
     """system + 历史 + 本轮问题；链接预读由 `_prefetch_url` 追加。"""
     system = system_prompt(turn.decision.intent)
     messages = [{"role": "system", "content": system}]
-    if turn.memory_snapshot:
-        messages.append({"role": "system", "content": turn.memory_snapshot})
     if turn.conversation_summary:
         messages.append(
             {
@@ -205,8 +202,9 @@ async def _seed_messages(turn: Turn, available: dict[str, BaseTool]) -> list[dic
             }
         )
     messages.extend(history_turns_by_tokens(turn.history, turn.history_tokens))
-    if turn.memory_update:
-        messages.append({"role": "system", "content": turn.memory_update})
+    # 记忆块放在历史之后、当前提问之前：记忆变化只让这一小段失效，不动前面的历史前缀
+    if turn.memory_block:
+        messages.append({"role": "system", "content": turn.memory_block})
     content = turn.question
     if turn.evidence:
         content = f"资料：\n{turn.evidence}\n\n问题：{turn.question}"

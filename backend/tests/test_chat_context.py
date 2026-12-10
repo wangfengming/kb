@@ -156,13 +156,13 @@ def test_greeting_matches_common_variants():
     assert not GREETING.match("hi there，帮我查下制度")
 
 
-def test_intent_history_includes_summary_and_labels_system_as_background():
-    history = [{"role": "system", "content": "## 长期记忆更新\n- [新增] 用户叫王风鸣"}]
+def test_intent_history_includes_summary_and_labels_unknown_roles_as_background():
+    history = [{"role": "tool", "content": "检索结果"}]
 
     text = _history_text(history, "早先确认过差旅标准")
 
     assert "历史摘要：早先确认过差旅标准" in text
-    assert "背景（长期记忆）：" in text
+    assert "背景：检索结果" in text
 
 
 def test_clean_standalone_only_accepts_semantic_questions():

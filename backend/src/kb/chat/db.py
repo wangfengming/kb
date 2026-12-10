@@ -137,8 +137,8 @@ async def load_retained_messages(conv_id: str, upto: int) -> list[Row]:
         return list(reversed(result.fetchall()))
 
 
-async def load_usage_context(conv_id: str) -> tuple[str, dict, list[str]] | None:
-    """取摘要、记忆补丁与保留上下文的正文；会话不存在返回 None。
+async def load_usage_context(conv_id: str) -> tuple[str, list[str], list[str]] | None:
+    """取摘要、本会话接触过的记忆 id 与保留上下文的正文；会话不存在返回 None。
 
     一条 SQL 完成，保证摘要水位和消息列表来自同一快照；
     LEFT JOIN LATERAL 是 PG 专属写法，保留 text()。
@@ -147,7 +147,7 @@ async def load_usage_context(conv_id: str) -> tuple[str, dict, list[str]] | None
         result = await conn.execute(
             text(
                 """SELECT c.summary,
-                          c.memory_updates,
+                          c.memory_ids,
                           COALESCE(array_agg(m.content ORDER BY m.id)
                                    FILTER (WHERE m.content IS NOT NULL), '{}'::text[]) AS contents
                      FROM conversations c
@@ -159,14 +159,14 @@ async def load_usage_context(conv_id: str) -> tuple[str, dict, list[str]] | None
                         LIMIT :limit
                      ) m ON true
                     WHERE c.id = :conv_id
-                    GROUP BY c.id, c.summary, c.memory_updates"""
+                    GROUP BY c.id, c.summary, c.memory_ids"""
             ),
             {"conv_id": conv_id, "limit": HISTORY_LIMIT},
         )
         row = result.one_or_none()
     if row is None:
         return None
-    return row.summary or "", row.memory_updates or {}, list(row.contents or [])
+    return row.summary or "", list(row.memory_ids or []), list(row.contents or [])
 
 
 async def load_usage(conv_id: str) -> dict | None:

@@ -45,6 +45,11 @@ async def all_map() -> dict[str, Memory]:
     return {row.id: _memory(row) for row in await db.list_all(LIST_LIMIT)}
 
 
+async def by_ids(memory_ids: list[str]) -> list[Memory]:
+    """按 id 取记忆当前值；会话只存 id，值每轮现读，避免快照过期。"""
+    return [_memory(row) for row in await db.list_by_ids(memory_ids)]
+
+
 @observability.observed("memory.recall", capture_input=False)
 async def recall_with_vector(vector: list[float] | None) -> list[Memory]:
     """用已算好的 query 向量召回记忆；画像身份始终带上，失败由调用方降级。"""

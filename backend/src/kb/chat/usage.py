@@ -9,8 +9,10 @@ from __future__ import annotations
 import asyncio
 
 from kb.chat import db
-from kb.chat.utils import estimate_tokens, memory_updates_text
+from kb.chat.utils import estimate_tokens
 from kb.common.config import settings
+from kb.memory import service as memory_service
+from kb.memory.utils import render_for_prompt
 
 # 供应商字段；OpenAI 兼容实现不一定全给，缺的按 0 或由 prompt 推导
 _USAGE_KEYS = (
@@ -46,7 +48,7 @@ def merge_usage(*parts: dict | None) -> dict[str, int]:
 def context_payload(summary: str, memory_text: str, contents: list[str]) -> dict:
     """当前保留上下文的估算占用，以及自动压缩 / 硬上限两个阈值。
 
-    记忆补丁渲染出的那段文本与摘要一样常驻上下文，压缩不掉，必须计入占用；
+    记忆块渲染出的那段文本与摘要一样常驻上下文，压缩不掉，必须计入占用；
     `ratio` 不封顶：界面需要知道已经越过压缩水位，环形进度再自己截断。
     """
     used = (
@@ -88,9 +90,10 @@ async def snapshot(conv_id: str) -> dict | None:
     )
     if context_row is None:
         return None
-    summary, memory_patch, contents = context_row
+    summary, memory_ids, contents = context_row
+    memory_text = render_for_prompt(await memory_service.by_ids(memory_ids))
     return {
-        "context": context_payload(summary, memory_updates_text(memory_patch), contents),
+        "context": context_payload(summary, memory_text, contents),
         "cumulative": cumulative_payload(usage_row),
     }
 

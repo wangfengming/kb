@@ -1,4 +1,4 @@
-"""混合检索：BM25（2-gram 词项）∥ 向量 → RRF 与向量并集；rerank 只在大候选集兜底。"""
+"""混合检索：ES BM25 ∥ pgvector 向量 → RRF 与向量并集；rerank 只在大候选集兜底。"""
 
 from __future__ import annotations
 
@@ -10,41 +10,17 @@ import asyncpg
 
 from kb.common.config import settings
 from kb.common.db import Conn, get_pool
-from kb.common.service import providers
-from kb.common.utils.text import query_terms
+from kb.common.service import es_index, providers
 
 log = logging.getLogger(__name__)
 
-BM25_SQL = """
-WITH q AS (
-  SELECT DISTINCT term FROM unnest($1::text[]) AS term
-), stats AS (
-  SELECT chunk_count, avg_terms FROM search_stats WHERE id = 1
-), cand AS (
-  SELECT ct.chunk_id,
-         sum(
-           ln(1 + (stats.chunk_count - s.df + 0.5) / (s.df + 0.5))
-           * (ct.tf * ($3::float8 + 1))
-           / (ct.tf + $3::float8 *
-              (1 - $4::float8 + $4::float8 * c.term_count / greatest(stats.avg_terms, 1)))
-         ) AS score
-  FROM q
-  JOIN term_stats s ON s.term = q.term
-  JOIN chunk_terms ct ON ct.term = q.term
-  JOIN chunks c ON c.id = ct.chunk_id
-  JOIN documents d ON d.id = c.doc_id
-  JOIN stats ON true
-  WHERE d.status = 'ready'
-    AND ($2::uuid[] IS NULL OR c.doc_id = ANY($2::uuid[]))
-  GROUP BY ct.chunk_id
-)
-SELECT c.id, c.doc_id, d.name AS doc_name, c.page, c.heading_path, c.text, c.parent_text,
-       cand.score AS similarity
-FROM cand
-JOIN chunks c ON c.id = cand.chunk_id
-JOIN documents d ON d.id = c.doc_id
-ORDER BY cand.score DESC, c.id
-LIMIT $5
+# ES 只存正文，parent_text 与状态仍在 PG：命中后按 id 回表，一次查询补齐
+HYDRATE_SQL = """
+SELECT c.id, c.doc_id, d.name AS doc_name, c.page, c.heading_path, c.text, c.parent_text
+FROM chunks c JOIN documents d ON d.id = c.doc_id
+WHERE c.id = ANY($1::bigint[])
+  AND d.status = 'ready'
+  AND ($2::uuid[] IS NULL OR c.doc_id = ANY($2::uuid[]))
 """
 
 VECTOR_SQL = """
@@ -87,12 +63,13 @@ class SearchOutcome:
 async def keyword_search(
     conn: Conn, query: str, doc_ids: list[str] | None, limit: int
 ) -> list[Hit]:
-    """BM25 关键词召回；查询切不出词项时返回空。"""
-    terms = query_terms(query)
-    if not terms:
+    """ES BM25 召回后回 PG 取正文，保持 ES 的排序。"""
+    matches = await es_index.search(query, doc_ids, limit)
+    if not matches:
         return []
-    rows = await conn.fetch(BM25_SQL, terms, doc_ids, settings.bm25_k1, settings.bm25_b, limit)
-    return [_hit(row) for row in rows]
+    rows = await conn.fetch(HYDRATE_SQL, [chunk_id for chunk_id, _ in matches], doc_ids)
+    by_id = {row["id"]: row for row in rows}
+    return [_hit(by_id[chunk_id], score) for chunk_id, score in matches if chunk_id in by_id]
 
 
 async def vector_search(
@@ -103,7 +80,7 @@ async def vector_search(
     async with conn.transaction():
         await conn.execute("SET LOCAL hnsw.iterative_scan = relaxed_order")
         rows = await conn.fetch(VECTOR_SQL, literal, doc_ids, limit)
-    return [_hit(row) for row in rows]
+    return [_hit(row, float(row["similarity"])) for row in rows]
 
 
 async def embed_query(query: str) -> list[float] | None:
@@ -248,7 +225,7 @@ def _diversify(hits: list[Hit], limit: int) -> list[Hit]:
     return out
 
 
-def _hit(row: asyncpg.Record) -> Hit:
+def _hit(row: asyncpg.Record, similarity: float = 0.0) -> Hit:
     return Hit(
         id=row["id"],
         doc_id=str(row["doc_id"]),
@@ -258,5 +235,5 @@ def _hit(row: asyncpg.Record) -> Hit:
         text=row["text"],
         parent_text=row["parent_text"],
         score=0.0,
-        similarity=float(row.get("similarity") or 0.0),
+        similarity=similarity,
     )

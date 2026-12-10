@@ -1,9 +1,8 @@
-"""documents / chunks 的读写。"""
+"""documents / chunks 的读写；关键词索引由 service 层在提交后同步。"""
 
 import asyncpg
 
 from kb.common.db import Conn, get_pool
-from kb.common.service import search_index
 from kb.common.utils.chunking import Chunk
 from kb.common.utils.pgvector import vector_literal
 
@@ -82,14 +81,11 @@ async def delete_document(doc_id: str) -> str | None:
     """删除文档并返回 storage_key；不存在返回 None。切片由外键级联删除。"""
     pool = await get_pool()
     async with pool.acquire() as conn, conn.transaction():
-        # 行锁：并发删除时只有一个事务能撤销统计，另一个拿到空行直接返回
         row = await conn.fetchrow(
             "SELECT storage_key FROM documents WHERE id=$1 FOR UPDATE", doc_id
         )
         if row is None:
             return None
-        # 级联删除会先带走 chunk_terms，df 必须在删文档前撤销
-        await search_index.remove_doc_terms(conn, doc_id)
         await conn.execute("DELETE FROM documents WHERE id=$1", doc_id)
     return row["storage_key"]
 
@@ -135,20 +131,20 @@ async def replace_chunks(
     page_count: int | None,
     ocr_pages: int,
     markdown: str,
-) -> bool:
-    """事务内替换切片、写入正文并把状态置 ready；版本过期返回 False 且不改动。"""
+) -> list[tuple[int, str]] | None:
+    """事务内替换切片、写入正文并把状态置 ready。
+
+    返回 (chunk_id, text) 供调用方在提交后同步关键词索引；版本过期返回 None 且不改动。
+    """
     pool = await get_pool()
     async with pool.acquire() as conn, conn.transaction():
-        # 行锁把同一文档的重复入库串行化：后一个事务会先撤销前一个已写入的统计
         current = await conn.fetchval(
             "SELECT version FROM documents WHERE id=$1 FOR UPDATE", doc_id
         )
         if current != version:
-            return False
-        # 旧切片的词项与统计贡献先撤销，再写新切片
-        await search_index.remove_doc_terms(conn, doc_id)
+            return None
         await conn.execute("DELETE FROM chunks WHERE doc_id=$1", doc_id)
-        await _insert_chunks(conn, doc_id, chunks, vectors)
+        indexed = await _insert_chunks(conn, doc_id, chunks, vectors)
         await conn.execute(
             """UPDATE documents
                SET status='ready', progress=100, error=NULL,
@@ -159,7 +155,7 @@ async def replace_chunks(
             ocr_pages,
             markdown,
         )
-    return True
+    return indexed
 
 
 async def load_content(doc_id: str) -> dict | None:
@@ -177,7 +173,8 @@ async def _insert_chunks(
     doc_id: str,
     chunks: list[Chunk],
     vectors: list[list[float]],
-) -> None:
+) -> list[tuple[int, str]]:
+    """写入切片并返回 (chunk_id, text)，供提交后写 ES 索引。"""
     await conn.executemany(
         """INSERT INTO chunks
            (doc_id, ord, page, heading_path, text, parent_text, token_count, ocr, embedding)
@@ -199,9 +196,7 @@ async def _insert_chunks(
     )
     ordered = sorted(chunks, key=lambda chunk: chunk.ord)
     rows = await conn.fetch("SELECT id, ord FROM chunks WHERE doc_id=$1 ORDER BY ord", doc_id)
-    await search_index.index_chunks(
-        conn, [(row["id"], chunk.text) for row, chunk in zip(rows, ordered, strict=True)]
-    )
+    return [(row["id"], chunk.text) for row, chunk in zip(rows, ordered, strict=True)]
 
 
 async def list_chunks(doc_id: str, limit: int, offset: int) -> list[asyncpg.Record]:

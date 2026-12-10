@@ -14,7 +14,7 @@ from kb.common import api as common_api
 from kb.common.config import settings
 from kb.common.db import close_pool, wait_for_db
 from kb.common.errors import NotFound, Rejected
-from kb.common.service import providers, search_index
+from kb.common.service import es_index, providers
 from kb.documents.api import router as documents_router
 from kb.memory.api import router as memory_router
 
@@ -25,12 +25,13 @@ log = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     """启动时建表并连 Redis，退出时释放连接。"""
     await wait_for_db()
-    await search_index.ensure_index()
+    await es_index.ensure_index()
     app.state.redis = await create_pool(RedisSettings.from_dsn(settings.redis_url))
     try:
         yield
     finally:
         await app.state.redis.close()
+        await es_index.close()
         await providers.close_client()
         await close_pool()
 

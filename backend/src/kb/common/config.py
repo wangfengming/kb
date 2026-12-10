@@ -23,9 +23,12 @@ class Settings(BaseSettings):
     rerank_min_candidates: int = 80
     rerank_timeout_s: float = 1.5
     rerank_score_floor: float = 0.35
-    # BM25：k1 控制词频饱和，b 控制长度归一（0 不归一，1 完全归一）
-    bm25_k1: float = 1.2
-    bm25_b: float = 0.75
+    # 关键词检索走 ES（IK 分词）：PG 只存业务数据与向量，两路在应用层做 RRF
+    elasticsearch_url: str = "http://127.0.0.1:9200"
+    es_index: str = "kb_chunks"
+    # 读超时决定一次问答最多等多久；写超时要覆盖 refresh=wait_for，入库在后台重试，可以给宽
+    es_search_timeout_s: float = 5.0
+    es_write_timeout_s: float = 30.0
     # 预取后最多再补查两次；最后一步不带工具
     agent_max_steps: int = 3
     tool_max_chars: int = 2800

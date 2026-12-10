@@ -1,7 +1,6 @@
-# 本地依赖：Postgres 16（pgvector）+ Redis 是默认栈；
-# Elasticsearch 放在 search profile 里，只在做关键词方案对照时手动起（见 docs/架构/问答检索与成本优化.md §6.2）。
+# 本地依赖：Postgres 16（pgvector）+ Redis + Elasticsearch（IK 分词，关键词检索）。
 # 应用（API / worker / web）仍在本机跑，保留热重载。
-# 起停：docker compose up -d --wait postgres redis / docker compose down
+# 起停：docker compose up -d --wait / docker compose down
 name: kb
 
 services:
@@ -37,9 +36,6 @@ services:
       retries: 20
 
   elasticsearch:
-    # 默认不启动：单容器常驻约 1.1GiB 内存，而 PG 自建 BM25 在小语料上召回与延迟都更好。
-    # 需要对照时：docker compose --profile search up -d --build elasticsearch
-    profiles: ["search"]
     build: ./docker/elasticsearch
     image: kb-elasticsearch:8.19.26
     container_name: kb-elasticsearch

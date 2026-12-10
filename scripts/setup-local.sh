@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 本地依赖：Postgres 16（pgvector）+ Redis，全部跑在 Docker
+# 本地依赖：Postgres 16（pgvector）+ Redis + Elasticsearch（IK），全部跑在 Docker
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -23,13 +23,13 @@ check_port() {
 
 check_port 5432 postgres "可能是 brew 的 postgresql@16：brew services stop postgresql@16"
 check_port 6379 redis "可能是 brew 的 redis：brew services stop redis"
+check_port 9200 elasticsearch "可能是别的 ES：lsof -nP -iTCP:9200 -sTCP:LISTEN"
 
-docker compose up -d --wait postgres redis
+docker compose up -d --wait postgres redis elasticsearch
 
 docker compose exec -T postgres psql -U postgres -d kb \
   -c "CREATE EXTENSION IF NOT EXISTS vector;"
 docker compose exec -T postgres psql -U postgres -d kb \
   -c "SELECT extname, extversion FROM pg_extension WHERE extname = 'vector';"
 
-echo "完成：postgres=127.0.0.1:5432/kb redis=127.0.0.1:6379"
-echo "ES 只在关键词方案对照时才需要：docker compose --profile search up -d --build elasticsearch"
+echo "完成：postgres=127.0.0.1:5432/kb redis=127.0.0.1:6379 es=http://127.0.0.1:9200"

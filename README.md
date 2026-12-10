@@ -57,7 +57,7 @@ scripts/                本地环境脚本
 
 ## 一、环境
 
-依赖 Postgres 16（pgvector）和 Redis，用 Docker 起（官方 `pgvector/pgvector:pg16` 镜像）：
+三个依赖都用 Docker：Postgres 16（pgvector）、Redis、Elasticsearch（IK 分词，关键词检索）。
 
 ```bash
 ./scripts/setup-local.sh
@@ -66,22 +66,19 @@ scripts/                本地环境脚本
 没有 Docker Desktop 时用 Colima：`brew install colima docker docker-compose && colima start`。
 应用（API / worker / web）仍在本机跑，保留热重载。
 
-### Elasticsearch（默认不启动，仅对照实验用）
+### Elasticsearch（关键词检索必需）
 
-关键词路当前走 PG 自建 BM25（2-gram 词项），ES + IK 只保留成可复现的对照环境，
-放在 compose 的 search profile 里，默认只起 PG / Redis 时不会拉起它：
+关键词路走 ES + IK：`text` 建索引时用 `ik_max_word`、查询时用 `ik_smart`；向量仍在 pgvector，
+两路在应用层做 RRF 后再 rerank。
 
 ```bash
-docker compose --profile search up -d --build elasticsearch
+docker compose up -d --build elasticsearch
 curl -s 'http://127.0.0.1:9200/_cat/plugins?v'   # 应看到 analysis-ik 8.19.26
-docker compose stop elasticsearch
 ```
 
-- 实测（18 切片、6 条中文查询）：ES(cjk 2-gram) 排序与 PG BM25 完全一致，PG 中位延迟 0.7ms、ES 3ms；
-  ES(ik_max_word) 只在长词切分上略有差异，没有可测的召回收益；代价是常驻约 1.1GiB 内存和一套索引同步。
-  结论与复测条件见 `docs/架构/问答检索与成本优化.md` §6.2。
+- 索引是派生数据：启动时按 `chunks` 与 ES 的 ready 切片数对账，不一致就按 PG 全量重建
 - 镜像定义在 `docker/elasticsearch/`：ES 8.19.26 + IK 8.19.26，版本必须一致
-- 词典在 `docker/elasticsearch/custom.dic`，加词后 `docker compose --profile search build elasticsearch`
+- 词典在 `docker/elasticsearch/custom.dic`，加词后 `docker compose build elasticsearch`
 - 只绑 `127.0.0.1:9200`，堆内存 512m
 
 ## 二、启动

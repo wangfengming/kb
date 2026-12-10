@@ -15,7 +15,7 @@ from arq.connections import ArqRedis
 
 from kb.common.config import settings
 from kb.common.errors import NotFound, Rejected
-from kb.common.service import providers
+from kb.common.service import es_index, providers
 from kb.common.utils.chunking import build_chunks
 from kb.common.utils.parsing import (
     ParsedDoc,
@@ -90,6 +90,12 @@ async def delete_document(doc_id: str) -> None:
     if storage_key is None:
         raise NotFound("文档不存在")
     storage.delete(storage_key)
+    # PG 删除已提交，清理索引失败只记录：残留条目回表时被过滤，启动对账会重建。
+    # 报成 500 会让用户以为删除失败，但数据已经删了
+    try:
+        await es_index.remove_document(doc_id)
+    except Exception as exc:  # noqa: BLE001 - 删库不可回滚，只能记录后由对账清理
+        log.warning("清理关键词索引失败 doc_id=%s：%s", doc_id, exc)
 
 
 async def reprocess_document(redis: ArqRedis, doc_id: str) -> DocumentView:
@@ -231,7 +237,7 @@ async def ingest_document(ctx, doc_id: str) -> None:
         if not chunks:
             raise ParseError("没有解析出可索引的内容")
         vectors = await _embed(doc_id, chunks)
-        await db.replace_chunks(
+        indexed = await db.replace_chunks(
             doc_id,
             row["version"],
             chunks,
@@ -240,6 +246,9 @@ async def ingest_document(ctx, doc_id: str) -> None:
             parsed.ocr_pages,
             blocks_to_markdown(parsed.blocks),
         )
+        if indexed is not None:
+            # PG 已提交；索引写失败抛出去，让 worker 整次重试，不留“已提交但没索引”的静默状态
+            await es_index.index_document(doc_id, row["version"], indexed)
     except ParseError as exc:
         log.warning("文档 %s 解析失败：%s", doc_id, exc)
         await db.set_status(doc_id, "failed", 0, str(exc))

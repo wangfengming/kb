@@ -4,16 +4,17 @@ from arq.connections import RedisSettings
 
 from kb.common.config import settings
 from kb.common.db import close_pool, wait_for_db
-from kb.common.service import search_index
+from kb.common.service import es_index
 from kb.documents.service import ingest_document
 
 
 async def on_startup(ctx) -> None:
     await wait_for_db()
-    await search_index.ensure_index()
+    await es_index.ensure_index()
 
 
 async def on_shutdown(ctx) -> None:
+    await es_index.close()
     await close_pool()
 
 

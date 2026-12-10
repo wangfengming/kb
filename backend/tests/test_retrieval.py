@@ -1,38 +1,177 @@
 import asyncio
+import json
+
+import httpx
 
 from kb.chat.tools import Citations, format_hits
-from kb.common.service import retrieval
+from kb.common.config import settings
+from kb.common.service import es_index, retrieval
 from kb.common.service.retrieval import Hit, _diversify, _union, search_knowledge
-from kb.common.utils.text import query_terms, token_counts
-
-
-def test_cjk_bigrams():
-    terms = query_terms("华北区销售额")
-    assert "华北" in terms
-    assert "售额" in terms
-
-
-def test_latin_word_kept_whole():
-    terms = query_terms("RGB-2024 型号")
-    assert "rgb-2024" in terms
-
-
-def test_terms_capped_and_single_char_kept():
-    assert len(query_terms("一" * 200)) <= 32
-    assert query_terms("税") == ["税"]
-
-
-def test_token_counts_are_reusable_for_index():
-    counts = token_counts("住宿标准 800 元")
-    assert counts["住宿"] == 1
-    assert counts["标准"] == 1
-    assert counts["元"] == 1
-    assert counts["800"] == 1
-    assert sum(counts.values()) == 5
 
 
 def _hit(chunk_id: int, doc_id: str, text: str = "正文", similarity: float = 0.0) -> Hit:
     return Hit(chunk_id, doc_id, f"文档{doc_id}", 1, None, text, None, 0.0, similarity)
+
+
+def _row(chunk_id: int, doc_id: str, text: str = "正文") -> dict:
+    return {
+        "id": chunk_id,
+        "doc_id": doc_id,
+        "doc_name": f"文档{doc_id}",
+        "page": 1,
+        "heading_path": None,
+        "text": text,
+        "parent_text": None,
+    }
+
+
+class _FakeConn:
+    """只实现 keyword_search 用到的那一条回表查询。"""
+
+    def __init__(self, rows: list[dict]) -> None:
+        self.rows = rows
+
+    async def fetch(self, sql: str, chunk_ids: list[int], doc_ids: list[str] | None) -> list[dict]:
+        return self.rows
+
+
+def _run_with_es(monkeypatch, handler, action):
+    """把 es_index 的客户端换成 MockTransport，跑完关掉。"""
+
+    async def run():
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://es")
+        monkeypatch.setattr(es_index, "_client", client)
+        try:
+            return await action()
+        finally:
+            await client.aclose()
+
+    return asyncio.run(run())
+
+
+def test_es_search_filters_doc_ids_and_parses_hits(monkeypatch):
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"hits": {"hits": [{"_id": "7", "_score": 3.5}]}})
+
+    matches = _run_with_es(monkeypatch, handler, lambda: es_index.search("住宿标准", ["doc-a"], 5))
+
+    assert matches == [(7, 3.5)]
+    assert seen["body"]["query"]["bool"]["filter"] == [{"terms": {"doc_id": ["doc-a"]}}]
+
+
+def test_es_search_without_doc_filter_has_empty_filter(monkeypatch):
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"hits": {"hits": []}})
+
+    matches = _run_with_es(monkeypatch, handler, lambda: es_index.search("住宿标准", None, 5))
+
+    assert matches == []
+    assert seen["body"]["query"]["bool"]["filter"] == []
+
+
+def test_es_search_skips_request_when_doc_ids_is_empty(monkeypatch):
+    """显式传空 doc_ids 表示限定到零篇文档，不该再扫一遍全库。"""
+    called: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        called.append(request.url.path)
+        return httpx.Response(200, json={"hits": {"hits": []}})
+
+    matches = _run_with_es(monkeypatch, handler, lambda: es_index.search("住宿标准", [], 5))
+
+    assert matches == []
+    assert called == []
+
+
+def test_es_bulk_raises_when_any_item_fails(monkeypatch):
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = {"errors": True, "items": [{"index": {"error": {"type": "mapper"}}}]}
+        return httpx.Response(200, json=payload)
+
+    def action():
+        return es_index.index_document("doc-a", 1, [(1, "正文")])
+
+    try:
+        _run_with_es(monkeypatch, handler, action)
+    except RuntimeError as exc:
+        assert "失败 1 条" in str(exc)
+    else:  # 有失败条目却静默返回，会让索引与 PG 长期不一致
+        raise AssertionError("批量写入有错误却没有抛异常")
+
+
+def test_es_write_paths_use_write_timeout_search_uses_read_timeout(monkeypatch):
+    """写要能等 refresh，读不能把一次问答拖到写超时。"""
+    timeouts: dict[str, dict] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        timeouts[request.url.path] = request.extensions["timeout"]
+        if request.url.path.endswith("/_bulk"):
+            return httpx.Response(200, json={"errors": False, "items": []})
+        return httpx.Response(200, json={"hits": {"hits": []}})
+
+    async def run():
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://es")
+        monkeypatch.setattr(es_index, "_client", client)
+        try:
+            await es_index.index_document("doc-a", 1, [(1, "正文")])
+            await es_index.search("住宿标准", None, 5)
+        finally:
+            await client.aclose()
+
+    asyncio.run(run())
+
+    assert timeouts[f"/{settings.es_index}/_bulk"]["read"] == settings.es_write_timeout_s
+    assert timeouts[f"/{settings.es_index}/_search"]["read"] == settings.es_search_timeout_s
+
+
+def test_es_index_document_writes_first_then_prunes_older_versions(monkeypatch):
+    """覆盖入库必须先写新版本再删旧版本，顺序反了并发旧任务会把新条目删掉。"""
+    calls: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.url.path, request.content.decode()))
+        return httpx.Response(200, json={"errors": False, "items": [{"index": {"status": 201}}]})
+
+    def action():
+        return es_index.index_document("doc-a", 3, [(7, "正文")])
+
+    _run_with_es(monkeypatch, handler, action)
+
+    assert calls[0][0].endswith("/_bulk")
+    assert calls[1][0].endswith("/_delete_by_query")
+    assert '"version": 3' in calls[0][1]
+    prune = json.loads(calls[1][1])
+    assert {"range": {"version": {"lt": 3}}} in prune["query"]["bool"]["filter"]
+
+
+def test_keyword_search_keeps_es_order(monkeypatch):
+    async def fake_search(query: str, doc_ids: list[str] | None, limit: int):
+        return [(3, 2.0), (1, 1.0)]
+
+    monkeypatch.setattr(es_index, "search", fake_search)
+    conn = _FakeConn([_row(1, "a"), _row(3, "b")])
+    hits = asyncio.run(retrieval.keyword_search(conn, "q", None, 5))
+
+    assert [hit.id for hit in hits] == [3, 1]
+
+
+def test_keyword_search_drops_chunks_missing_in_pg(monkeypatch):
+    """ES 里可能残留已删或未 ready 的切片，回表拿不到就要丢弃。"""
+
+    async def fake_search(query: str, doc_ids: list[str] | None, limit: int):
+        return [(1, 2.0), (9, 1.0)]
+
+    monkeypatch.setattr(es_index, "search", fake_search)
+    conn = _FakeConn([_row(1, "a")])
+    hits = asyncio.run(retrieval.keyword_search(conn, "q", None, 5))
+
+    assert [hit.id for hit in hits] == [1]
 
 
 def test_union_keeps_rrf_and_vector_hits_without_duplicates():

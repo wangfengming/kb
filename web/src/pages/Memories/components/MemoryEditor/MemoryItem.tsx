@@ -5,8 +5,8 @@ import cx from "classnames";
 import type { MemoryRow } from "@/api/types";
 import { showDialog } from "@/utils/showDialog";
 
-import { removeMemory, saveMemory, setPinned } from "../store";
-import { formatMoment, KIND_LABELS } from "../utils";
+import { removeMemory, saveMemory, setPinned } from "../../store";
+import { formatMoment, KIND_LABELS } from "../../utils";
 import styles from "./MemoryItem.module.scss";
 
 interface Props {

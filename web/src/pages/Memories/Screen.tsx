@@ -3,8 +3,8 @@ import type { FormEvent } from "react";
 
 import type { MemoryKind } from "@/api/types";
 
-import { KindPicker } from "./components/KindPicker";
-import { MemoryItem } from "./components/MemoryItem";
+import { KindPicker } from "./components/MemoryEditor/KindPicker";
+import { MemoryItem } from "./components/MemoryEditor/MemoryItem";
 import { addMemory, refreshMemories, useMemories } from "./store";
 import { groupMemories, KIND_LABELS } from "./utils";
 import styles from "./Screen.module.scss";

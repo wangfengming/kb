@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import type { ReactNode, RefObject } from "react";
 
-import type { Message } from "../store";
+import type { Message } from "../../store";
 import { ConversationMessages } from "./ConversationMessages";
 import styles from "./ConversationBody.module.scss";
 

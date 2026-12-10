@@ -1,14 +1,14 @@
 import { memo, useState } from "react";
 
 import cx from "classnames";
-import { Markdown } from "@/components/Markdown";
+import { Markdown } from "@/components/Markdown/Markdown";
 import { CopyIcon } from "@/icons/CopyIcon";
 import { LayersIcon } from "@/icons/LayersIcon";
 import { RefreshIcon } from "@/icons/RefreshIcon";
 
-import type { Message } from "../store";
-import { ROUTE_LABEL } from "../utils";
-import { Trace } from "./Trace";
+import type { Message } from "../../store";
+import { ROUTE_LABEL } from "../../utils";
+import { Trace } from "../Trace/Trace";
 import styles from "./MessageBubble.module.scss";
 
 interface Props {

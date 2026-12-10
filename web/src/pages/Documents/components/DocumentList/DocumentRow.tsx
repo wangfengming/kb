@@ -6,8 +6,8 @@ import type { Doc } from "@/api/types";
 import { formatSize } from "@/utils/format";
 import { showDialog } from "@/utils/showDialog";
 
-import { removeDocument, reprocessDocuments, toggleSelect } from "../store";
-import { documentSubline, statusText, statusTone, type StatusTone } from "../utils";
+import { removeDocument, reprocessDocuments, toggleSelect } from "../../store";
+import { documentSubline, statusText, statusTone, type StatusTone } from "../../utils";
 import styles from "./DocumentRow.module.scss";
 
 const TONE_CLASS: Record<StatusTone, string> = {

@@ -1,6 +1,6 @@
 import { useRef } from "react";
 
-import { uploadFiles } from "../store";
+import { uploadFiles } from "../../store";
 import styles from "./UploadZone.module.scss";
 
 export function UploadZone() {

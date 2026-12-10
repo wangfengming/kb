@@ -3,8 +3,8 @@ import type { ReactNode, RefObject } from "react";
 
 import cx from "classnames";
 
-import type { Message } from "../store";
-import { SourcePanel } from "./SourcePanel";
+import type { Message } from "../../store";
+import { SourcePanel } from "../Sources/SourcePanel";
 import { TurnIndicator } from "./TurnIndicator";
 import styles from "./ConversationMessages.module.scss";
 

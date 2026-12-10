@@ -6,7 +6,7 @@ import { ArrowUpIcon } from "@/icons/ArrowUpIcon";
 import { GlobeIcon } from "@/icons/GlobeIcon";
 import { StopIcon } from "@/icons/StopIcon";
 
-import type { WebMode } from "../store";
+import type { WebMode } from "../../store";
 import styles from "./Composer.module.scss";
 import { ContextMeter } from "./ContextMeter";
 

@@ -3,7 +3,7 @@ import type { KeyboardEvent } from "react";
 import cx from "classnames";
 import type { MemoryKind } from "@/api/types";
 
-import { KIND_LABELS, KIND_ORDER } from "../utils";
+import { KIND_LABELS, KIND_ORDER } from "../../utils";
 import styles from "./KindPicker.module.scss";
 
 interface Props {

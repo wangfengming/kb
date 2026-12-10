@@ -6,11 +6,11 @@ import { PanelIcon } from "@/icons/PanelIcon";
 import { PlusIcon } from "@/icons/PlusIcon";
 import { SearchIcon } from "@/icons/SearchIcon";
 
-import { ChatSidebar } from "./components/ChatSidebar";
-import { ConversationBody } from "./components/ConversationBody";
-import { Composer } from "./components/Composer";
-import { MessageList } from "./components/MessageList";
-import { SearchDialog } from "./components/SearchDialog";
+import { ChatSidebar } from "./components/ConversationNav/ChatSidebar";
+import { SearchDialog } from "./components/ConversationNav/SearchDialog";
+import { ConversationBody } from "./components/Conversation/ConversationBody";
+import { Composer } from "./components/Composer/Composer";
+import { MessageList } from "./components/Conversation/MessageList";
 import {
   loadConversation,
   loadHealth,

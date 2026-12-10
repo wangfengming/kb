@@ -4,10 +4,10 @@ import { MemoryRouter } from "react-router-dom";
 
 import type { ConversationRow } from "@/api/types";
 
-import { searchConversations } from "../conversations";
+import { searchConversations } from "../../conversations";
 import { SearchDialog } from "./SearchDialog";
 
-jest.mock("../conversations", () => ({ searchConversations: jest.fn() }));
+jest.mock("../../conversations", () => ({ searchConversations: jest.fn() }));
 
 const searchMock = jest.mocked(searchConversations);
 

@@ -20,10 +20,10 @@ jest.mock("./store", () => ({
   stopStreaming: jest.fn(),
 }));
 
-jest.mock("./components/ChatSidebar", () => ({
+jest.mock("./components/ConversationNav/ChatSidebar", () => ({
   ChatSidebar: (props: { onNewChat: () => void }) => <button onClick={props.onNewChat}>开启新对话</button>,
 }));
-jest.mock("./components/Composer", () => {
+jest.mock("./components/Composer/Composer", () => {
   const { useState } = jest.requireActual<typeof import("react")>("react");
   return {
     Composer: () => {
@@ -32,15 +32,15 @@ jest.mock("./components/Composer", () => {
     },
   };
 });
-jest.mock("./components/MessageList", () => ({
+jest.mock("./components/Conversation/MessageList", () => ({
   MessageList: (props: { onShowSources: (messageId: string) => void }) => (
     <button onClick={() => props.onShowSources("message-1")}>查看引用</button>
   ),
 }));
-jest.mock("./components/SourcePanel", () => ({
+jest.mock("./components/Sources/SourcePanel", () => ({
   SourcePanel: (props: { sources: Source[] }) => <div>引用面板 {props.sources.length}</div>,
 }));
-jest.mock("./components/TurnIndicator", () => ({ TurnIndicator: () => null }));
+jest.mock("./components/Conversation/TurnIndicator", () => ({ TurnIndicator: () => null }));
 
 const storeMock = jest.mocked(store);
 const source: Source = { index: 1, source_type: "document" };

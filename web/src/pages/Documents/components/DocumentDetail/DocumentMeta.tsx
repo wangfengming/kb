@@ -1,7 +1,7 @@
 import type { Doc } from "@/api/types";
 import { formatSize } from "@/utils/format";
 
-import { STATUS_TEXT } from "../utils";
+import { STATUS_TEXT } from "../../utils";
 import styles from "./DocumentMeta.module.scss";
 
 const ROWS: { label: string; value: (doc: Doc) => string }[] = [

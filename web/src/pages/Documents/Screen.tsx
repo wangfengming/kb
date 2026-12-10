@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 
 import { showDialog } from "@/utils/showDialog";
 
-import { DocumentRow } from "./components/DocumentRow";
-import { UploadZone } from "./components/UploadZone";
+import { DocumentRow } from "./components/DocumentList/DocumentRow";
+import { UploadZone } from "./components/DocumentList/UploadZone";
 import { clearSelection, refreshDocuments, reprocessDocuments, toggleSelectAll, useDocuments } from "./store";
 import styles from "./Screen.module.scss";
 

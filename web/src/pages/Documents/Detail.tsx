@@ -4,12 +4,12 @@ import { useNavigate, useParams } from "react-router-dom";
 import cx from "classnames";
 import { getDocument, getDocumentContent, listChunks } from "@/api/client";
 import type { Chunk, Doc, DocumentContent } from "@/api/types";
-import { Markdown } from "@/components/Markdown";
+import { Markdown } from "@/components/Markdown/Markdown";
 import { showDialog } from "@/utils/showDialog";
 
-import { DocMetaLine } from "./components/DocMetaLine";
-import { DocumentBody } from "./components/DocumentBody";
-import { DocumentMeta } from "./components/DocumentMeta";
+import { DocMetaLine } from "./components/DocumentDetail/DocMetaLine";
+import { DocumentBody } from "./components/DocumentDetail/DocumentBody";
+import { DocumentMeta } from "./components/DocumentDetail/DocumentMeta";
 import { removeDocument, reprocessDocuments } from "./store";
 import { groupChunks, statusText } from "./utils";
 import styles from "./Detail.module.scss";

@@ -1,7 +1,7 @@
 import { Navigate, Route, Routes } from "react-router-dom";
 
-import { AppNav } from "@/components/AppNav";
-import { DialogHost } from "@/components/DialogHost";
+import { AppNav } from "@/components/AppShell/AppNav";
+import { DialogHost } from "@/components/AppShell/DialogHost";
 import { ChatScreen } from "@/pages/Chat/Screen";
 import { DocumentDetailScreen } from "@/pages/Documents/Detail";
 import { DocumentsScreen } from "@/pages/Documents/Screen";

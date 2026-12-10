@@ -3,7 +3,7 @@ import type { RefObject } from "react";
 
 import cx from "classnames";
 
-import type { Message } from "../store";
+import type { Message } from "../../store";
 import styles from "./TurnIndicator.module.scss";
 
 interface Props {

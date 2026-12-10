@@ -1,7 +1,7 @@
 import type { Doc } from "@/api/types";
 import { formatSize } from "@/utils/format";
 
-import { statusText, statusTone } from "../utils";
+import { statusText, statusTone } from "../../utils";
 import styles from "./DocMetaLine.module.scss";
 
 interface Props {

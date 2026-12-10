@@ -1,6 +1,6 @@
-import { Markdown } from "@/components/Markdown";
+import { Markdown } from "@/components/Markdown/Markdown";
 
-import { shortHeading, type DocSection } from "../utils";
+import { shortHeading, type DocSection } from "../../utils";
 import styles from "./DocumentBody.module.scss";
 import { SectionMeta } from "./SectionMeta";
 

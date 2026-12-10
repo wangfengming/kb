@@ -1,11 +1,11 @@
 import { useEffect, useMemo, type RefObject } from "react";
 
-import { Markdown } from "@/components/Markdown";
+import { Markdown } from "@/components/Markdown/Markdown";
 import { splitStream } from "@/utils/streamMarkdown";
 
-import { ROUTE_LABEL, hasTextSelection } from "../utils";
-import { useStream } from "../stream";
-import { Trace } from "./Trace";
+import { ROUTE_LABEL, hasTextSelection } from "../../utils";
+import { useStream } from "../../stream";
+import { Trace } from "../Trace/Trace";
 import styles from "./StreamingBubble.module.scss";
 
 interface Props {

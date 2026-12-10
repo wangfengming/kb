@@ -1,6 +1,6 @@
 import type { RefObject } from "react";
 
-import type { Message } from "../store";
+import type { Message } from "../../store";
 import { MessageBubble } from "./MessageBubble";
 import { StreamingBubble } from "./StreamingBubble";
 import styles from "./MessageList.module.scss";

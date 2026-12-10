@@ -23,6 +23,7 @@ backend/
       api.py            健康检查
       config.py
       db.py             连接池与建表
+      es.py             ES 客户端与通用请求（建索引、批量写、按查询删）
       errors.py
       service/          外部协议适配（providers）、混合检索（retrieval）
       utils/            解析、分块、存储
@@ -36,6 +37,10 @@ backend/
       db.py             messages 与用量记账
       conversations_db.py
                         会话行、记忆与摘要状态
+      conversations.py
+                        会话列表与标题检索（ES）、改名、删除
+      conversation_index.py
+                        会话标题的 ES 索引、写路径与启动对账
       service.py        路由、生成编排
       utils.py          提示词与引用拼装
     memory/
@@ -149,7 +154,7 @@ pnpm --dir web dev
 | POST | /api/documents/{id}/reprocess | 失败重试 |
 | GET | /api/documents/{id}/chunks | 查看切片（调试） |
 | POST | /api/chat | SSE：session → meta → token… → done |
-| GET | /api/conversations | 会话列表（消息数、最后活动时间），q 参数检索标题与内容 |
+| GET | /api/conversations | 会话列表（消息数、最后活动时间），q 参数只检索标题（ES） |
 | PATCH | /api/conversations/{id} | 改会话标题 |
 | DELETE | /api/conversations/{id} | 删除会话及其消息 |
 | GET | /api/conversations/{id}/messages | 历史消息，`limit` / `before` 向上翻页 |

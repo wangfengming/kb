@@ -69,7 +69,6 @@ export interface ConversationRow {
   title: string;
   message_count: number;
   last_active_at: string;
-  snippet: string | null;
 }
 
 export interface Source {

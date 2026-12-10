@@ -9,8 +9,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from kb import models, providers
+from kb.chat import conversation_index
 from kb.chat.api import router as chat_router
 from kb.common import api as common_api
+from kb.common import es
 from kb.common.db import close_engine, wait_for_db
 from kb.common.errors import NotFound, Rejected
 from kb.common.redis import create_redis
@@ -26,6 +28,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """启动时建表并连 Redis，退出时释放连接。"""
     await wait_for_db()
     await es_index.ensure_index()
+    await conversation_index.ensure_index()
     app.state.redis = await create_redis()
     try:
         yield
@@ -33,7 +36,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # 先放连接池：任一外部客户端关闭失败都不该漏掉引擎释放
         await close_engine()
         await app.state.redis.aclose()
-        await es_index.close()
+        await es.close()
         await providers.close_client()
         await models.close_models()
 

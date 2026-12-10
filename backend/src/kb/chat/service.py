@@ -11,7 +11,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 
 from kb import providers
-from kb.chat import agent, conversations_db, db, tools, urltool
+from kb.chat import agent, conversations, conversations_db, db, tools, urltool
 from kb.chat import context as context_service
 from kb.chat import intent as intent_service
 from kb.chat import usage as usage_service
@@ -46,7 +46,7 @@ async def stream_reply(
 ) -> AsyncIterator[ChatEvent]:
     """产出 session → trace → meta → token… → done；断开时不再写助手回答。"""
     started = time.perf_counter()
-    conv_id = await conversations_db.ensure_conversation(request.conversation_id, request.message)
+    conv_id = await conversations.ensure_conversation(request.conversation_id, request.message)
     yield ChatEvent("session", {"conversation_id": conv_id})
 
     trace = Trace()

@@ -51,7 +51,7 @@ export async function renameConversation(id: string, title: string): Promise<voi
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ title }),
   });
-  if (!res.ok) throw new Error("改名失败");
+  if (!res.ok) throw new Error("重命名失败");
 }
 
 /** 只接受最新一次响应，避免轮询与手动刷新互相覆盖 */

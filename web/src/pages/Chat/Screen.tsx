@@ -11,6 +11,7 @@ import { SearchDialog } from "./components/ConversationNav/SearchDialog";
 import { ConversationBody } from "./components/Conversation/ConversationBody";
 import { Composer } from "./components/Composer/Composer";
 import { MessageList } from "./components/Conversation/MessageList";
+import { useConversations } from "./conversations";
 import {
   loadConversation,
   loadHealth,
@@ -53,6 +54,7 @@ export function ChatScreen() {
     isLoadingConversation,
     usage,
   } = useChat();
+  const { items: conversations } = useConversations();
   const [isSidebarOpen, setIsSidebarOpen] = useState(readSidebarOpen);
   const [isSearching, setIsSearching] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -71,6 +73,8 @@ export function ChatScreen() {
     void sendMessage(text);
   }, []);
   const isEmpty = messages.length === 0 && !pending && !isLoadingConversation;
+  // 页头与侧栏共用会话标题：改名后三处（侧栏、页头、搜索）一起变
+  const conversationTitle = conversations.find((item) => item.id === convId)?.title;
 
   useEffect(() => {
     void loadHealth();
@@ -153,7 +157,7 @@ export function ChatScreen() {
               <PlusIcon />
             </button>
           </div>
-          <h1 className={styles.title}>{titleOf(messages)}</h1>
+          <h1 className={styles.title}>{conversationTitle ?? titleOf(messages)}</h1>
         </header>
 
         <ConversationBody
@@ -203,7 +207,7 @@ export function ChatScreen() {
   );
 }
 
-/** 标题取第一条用户消息，和侧栏、搜索保持一致 */
+/** 会话标题还没进内存时的兜底：取第一条用户消息 */
 function titleOf(messages: { role: string; content: string }[]): string {
   const first = messages.find((item) => item.role === "user");
   if (!first) return "问答";

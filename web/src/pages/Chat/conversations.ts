@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-import { deleteConversation, listConversations } from "@/api/client";
+import { deleteConversation, listConversations, renameConversation } from "@/api/client";
 import type { ConversationRow } from "@/api/types";
 import { createEmitter } from "@/utils/emitter";
 
@@ -41,7 +41,6 @@ export function upsertConversation(id: string, title: string): void {
     title: title.slice(0, 40),
     message_count: 1,
     last_active_at: new Date().toISOString(),
-    snippet: null,
   };
   commit({ items: [row, ...state.items] });
 }
@@ -62,5 +61,23 @@ export async function deleteConversationById(id: string): Promise<void> {
     await deleteConversation(id);
   } catch {
     commit({ items: previous, error: "删除会话失败" });
+  }
+}
+
+/** 改标题：先乐观更新侧栏与页头，失败回滚并提示 */
+export async function renameConversationById(id: string, title: string): Promise<boolean> {
+  const trimmed = title.trim().slice(0, 80);
+  if (!trimmed) return false;
+  const previous = state.items;
+  commit({
+    items: state.items.map((item) => (item.id === id ? { ...item, title: trimmed } : item)),
+  });
+  try {
+    await renameConversation(id, trimmed);
+    return true;
+  } catch {
+    // 失败由弹窗自己提示：侧栏的错误行会一直留着，直到下一次刷新才清掉
+    commit({ items: previous });
+    return false;
   }
 }

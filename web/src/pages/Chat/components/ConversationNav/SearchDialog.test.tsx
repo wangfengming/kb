@@ -17,7 +17,6 @@ function row(id: string, title: string): ConversationRow {
     title,
     message_count: 1,
     last_active_at: "2026-12-10T10:00:00Z",
-    snippet: null,
   };
 }
 
@@ -55,7 +54,7 @@ describe("SearchDialog", () => {
     fireEvent.change(screen.getByPlaceholderText("搜索会话"), { target: { value: " " } });
 
     expect(screen.queryByText("知识库会话")).toBeNull();
-    expect(screen.getByText("输入关键词，搜索会话标题与消息内容。")).toBeTruthy();
+    expect(screen.getByText("输入关键词，搜索会话标题。")).toBeTruthy();
     expect(searchMock).toHaveBeenCalledTimes(1);
   });
 

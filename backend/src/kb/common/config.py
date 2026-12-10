@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     # 关键词检索走 ES（IK 分词）：PG 只存业务数据与向量，两路在应用层做 RRF
     elasticsearch_url: str = "http://127.0.0.1:9200"
     es_index: str = "kb_chunks"
+    # 会话标题单独一个索引：与切片正文的字段和重建节奏都不同
+    es_conversation_index: str = "kb_conversations"
     # 读超时决定一次问答最多等多久；写超时要覆盖 refresh=wait_for，入库在后台重试，可以给宽
     es_search_timeout_s: float = 5.0
     es_write_timeout_s: float = 30.0

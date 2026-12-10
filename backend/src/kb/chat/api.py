@@ -6,7 +6,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from kb.chat import conversations, service
 from kb.chat import usage as usage_service
@@ -30,6 +30,8 @@ class ChatIn(BaseModel):
 
 class RenameIn(BaseModel):
     """会话改名。"""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
 
     title: str = Field(min_length=1, max_length=80)
 
@@ -73,14 +75,14 @@ async def list_conversations(
     limit: int = Query(50, ge=1, le=200),
     q: str = Query("", max_length=100),
 ) -> list[dict]:
-    """最近的会话；q 按标题与消息内容检索。"""
+    """最近的会话；q 只匹配标题。"""
     return await conversations.list_conversations(limit, q)
 
 
 @router.patch("/conversations/{conv_id}")
 async def rename_conversation(conv_id: str, body: RenameIn) -> dict:
     """改会话标题。"""
-    if not await conversations.rename_conversation(conv_id, body.title.strip()):
+    if not await conversations.rename_conversation(conv_id, body.title):
         raise NotFound("会话不存在")
     return {"ok": True}
 

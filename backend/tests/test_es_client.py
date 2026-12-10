@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable
 import httpx
 import pytest
 
-from kb.retrieval import es_index
+from kb.common import es
 
 
 def _run(
@@ -37,7 +37,7 @@ def test_request_retries_once_after_connection_error():
 
     resp = _run(
         handler,
-        lambda client: es_index._request(client, "POST", "/kb_chunks/_search", json={}),
+        lambda client: es.request(client, "POST", "/kb_chunks/_search", json={}),
     )
 
     assert resp.status_code == 200
@@ -52,7 +52,7 @@ def test_request_raises_when_retry_also_fails():
         raise httpx.ConnectError("connection refused")
 
     with pytest.raises(httpx.ConnectError):
-        _run(handler, lambda client: es_index._request(client, "POST", "/kb_chunks/_search"))
+        _run(handler, lambda client: es.request(client, "POST", "/kb_chunks/_search"))
 
     assert len(calls) == 2
 
@@ -65,10 +65,28 @@ def test_request_sends_once_when_first_try_succeeds():
         calls.append(1)
         return httpx.Response(200, json={"ok": True})
 
-    resp = _run(handler, lambda client: es_index._request(client, "POST", "/kb_chunks/_bulk"))
+    resp = _run(handler, lambda client: es.request(client, "POST", "/kb_chunks/_bulk"))
 
     assert resp.status_code == 200
     assert len(calls) == 1
+
+
+def test_ensure_index_tolerates_concurrent_creation():
+    """API 与 worker 同时启动时，后到者收到的 400 不能变成启动失败。"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "HEAD":
+            return httpx.Response(404)
+        return httpx.Response(400, json={"error": {"type": "resource_already_exists_exception"}})
+
+    async def run() -> None:
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://es")
+        try:
+            await es.ensure_index(client, "kb_test", {})
+        finally:
+            await client.aclose()
+
+    asyncio.run(run())
 
 
 def test_request_does_not_retry_timeout():
@@ -80,7 +98,7 @@ def test_request_does_not_retry_timeout():
         raise httpx.ReadTimeout("read timed out")
 
     with pytest.raises(httpx.ReadTimeout):
-        _run(handler, lambda client: es_index._request(client, "POST", "/kb_chunks/_search"))
+        _run(handler, lambda client: es.request(client, "POST", "/kb_chunks/_search"))
 
     assert len(calls) == 1
 
@@ -95,7 +113,7 @@ def test_request_does_not_retry_client_error():
 
     resp = _run(
         handler,
-        lambda client: es_index._request(client, "POST", "/kb_chunks/_delete_by_query"),
+        lambda client: es.request(client, "POST", "/kb_chunks/_delete_by_query"),
     )
 
     assert resp.status_code == 404

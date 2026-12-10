@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import httpx
 
 from kb.chat.tools import Citations, format_hits
+from kb.common import es
 from kb.common.config import settings
 from kb.retrieval import es_index, retrieval
 from kb.retrieval.retrieval import Hit, _diversify, _union, search_knowledge
@@ -89,11 +90,11 @@ class _FakeConnect:
 
 
 def _run_with_es(monkeypatch, handler, action):
-    """把 es_index 的客户端换成 MockTransport，跑完关掉。"""
+    """把 ES 的客户端换成 MockTransport，跑完关掉。"""
 
     async def run():
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://es")
-        monkeypatch.setattr(es_index, "_client", client)
+        monkeypatch.setattr(es, "_client", client)
         try:
             return await action()
         finally:
@@ -170,7 +171,7 @@ def test_es_write_paths_use_write_timeout_search_uses_read_timeout(monkeypatch):
 
     async def run():
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://es")
-        monkeypatch.setattr(es_index, "_client", client)
+        monkeypatch.setattr(es, "_client", client)
         try:
             await es_index.index_document("doc-a", 1, [(1, "正文")])
             await es_index.search("住宿标准", None, 5)

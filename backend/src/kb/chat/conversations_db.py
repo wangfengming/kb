@@ -6,39 +6,36 @@
 from __future__ import annotations
 
 import uuid
-from typing import Any, cast
+from datetime import datetime
+from typing import cast
 
-from sqlalchemy import (
-    ColumnElement,
-    ColumnOperators,
-    delete,
-    func,
-    insert,
-    null,
-    or_,
-    select,
-    update,
-)
+from sqlalchemy import ColumnElement, Select, delete, func, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import Row
 
 from kb.chat.models import Conversation, Message
 from kb.common.db import begin_conn, get_conn
 
-# 列表与回显都只看非 system 消息；同一个表达式对象复用，SQL 里只绑定一次
+# 列表只统计非 system 消息；同一个表达式对象复用，SQL 里只绑定一次
 _VISIBLE = Message.role != "system"
 
 
-async def ensure_conversation(conv_id: str | None, title: str) -> str:
-    """返回可用的会话 id；不存在或未传入时新建，并发下由唯一约束兜底。"""
+async def ensure_conversation(conv_id: str | None, title: str) -> tuple[str, str | None]:
+    """返回会话 id 与新建时落库的标题；已存在时标题为 None。
+
+    并发下同一个 id 由唯一约束兜底，只有真正插入的那次返回标题。
+    """
     new_id = conv_id or _new_conversation_id()
+    stored_title = title[:40]
     async with begin_conn() as conn:
-        await conn.execute(
+        inserted = await conn.execute(
             pg_insert(Conversation)
-            .values(id=new_id, title=title[:40])
+            .values(id=new_id, title=stored_title)
             .on_conflict_do_nothing(index_elements=[Conversation.id])
+            .returning(Conversation.id)
         )
-    return new_id
+        created = inserted.scalar_one_or_none() is not None
+    return new_id, (stored_title if created else None)
 
 
 def _new_conversation_id() -> str:
@@ -108,56 +105,17 @@ async def save_summary_state(conv_id: str, summary: str, upto: int) -> None:
         )
 
 
-def _snippet_subquery(keyword: str) -> ColumnElement[Any]:
-    """搜索回显：取命中关键词的一条消息正文；无关键词给常量 NULL，省掉逐行扫描。"""
-    if not keyword:
-        return null()
-    return (
-        select(func.left(Message.content, 160))
-        .where(
-            Message.conversation_id == Conversation.id,
-            _VISIBLE,
-            _contains(Message.content, keyword),
-        )
-        .order_by(Message.id.desc())
-        .limit(1)
-        .correlate(Conversation)
-        .scalar_subquery()
-    )
-
-
-def _keyword_filter(keyword: str) -> ColumnElement[bool]:
-    """标题命中，或本会话里有消息正文命中；EXISTS 不给列表行做笛卡尔放大。"""
-    in_messages = (
-        select(Message.id)
-        .where(
-            Message.conversation_id == Conversation.id,
-            _VISIBLE,
-            _contains(Message.content, keyword),
-        )
-        .correlate(Conversation)
-        .exists()
-    )
-    return or_(_contains(Conversation.title, keyword), in_messages)
-
-
-async def list_conversations(limit: int = 50, keyword: str = "") -> list[Row]:
-    """会话列表：带消息数与最后活动时间，按最近活动倒序。
-
-    传 keyword 时按标题或消息内容模糊匹配，并带回命中的那一段做摘要；
-    contains(autoescape=True) 负责转义 % 与 _，不再手写通配符转义。
-    """
-    keyword = keyword.strip()
+def _list_stmt(limit: int) -> Select[str, str | None, datetime, int, datetime]:
+    """列表行的公共形状：消息数与最后活动时间，按最近活动倒序。"""
     message_count = func.count(Message.id).filter(_VISIBLE)
     last_active = func.coalesce(func.max(Message.created_at), Conversation.created_at)
-    stmt = (
+    return (
         select(
             Conversation.id,
             Conversation.title,
             Conversation.created_at,
             message_count.label("message_count"),
             last_active.label("last_active_at"),
-            _snippet_subquery(keyword).label("snippet"),
         )
         .outerjoin(Message, Message.conversation_id == Conversation.id)
         .group_by(Conversation.id)
@@ -165,17 +123,33 @@ async def list_conversations(limit: int = 50, keyword: str = "") -> list[Row]:
         .order_by(last_active.desc())
         .limit(limit)
     )
-    if keyword:
-        stmt = stmt.where(_keyword_filter(keyword))
+
+
+async def list_recent(limit: int = 50) -> list[Row]:
+    """最近会话列表。"""
     async with get_conn() as conn:
+        return list((await conn.execute(_list_stmt(limit))).fetchall())
+
+
+async def list_by_title_like(keyword: str, limit: int = 50) -> list[Row]:
+    """标题包含匹配，ES 不可用时的降级路径。
+
+    icontains(autoescape=True) 让 % 与 _ 只按字面量生效；标题里出现这两个字符
+    是合法输入，不能当通配符。
+    """
+    # icontains 的标注把返回类型写成 ColumnOperators，实际是布尔表达式，收窄后 where() 才接受
+    contains = cast(ColumnElement[bool], Conversation.title.icontains(keyword, autoescape=True))
+    async with get_conn() as conn:
+        return list((await conn.execute(_list_stmt(limit).where(contains))).fetchall())
+
+
+async def list_by_ids(ids: list[str]) -> list[Row]:
+    """按 id 取会话；顺序由调用方按检索相关性重排，这里不排序。"""
+    if not ids:
+        return []
+    async with get_conn() as conn:
+        stmt = _list_stmt(len(ids)).where(Conversation.id.in_(ids))
         return list((await conn.execute(stmt)).fetchall())
-
-
-def _contains(column: ColumnOperators, keyword: str) -> ColumnElement[bool]:
-    """不区分大小写的包含匹配；autoescape 让 % 与 _ 只按字面量生效。"""
-    # icontains 的标注把返回类型写成 ColumnOperators，实际是布尔表达式，
-    # 这里收窄回 ColumnElement[bool]，否则 where() 不接受
-    return cast(ColumnElement[bool], column.icontains(keyword, autoescape=True))
 
 
 async def delete_conversation(conv_id: str) -> bool:

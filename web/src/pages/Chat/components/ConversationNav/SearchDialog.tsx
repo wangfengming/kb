@@ -128,7 +128,7 @@ export function SearchDialog({ onClose }: Props) {
         </div>
 
         <div className={styles.results}>
-          {!keyword.trim() && <p className={styles.hint}>输入关键词，搜索会话标题与消息内容。</p>}
+          {!keyword.trim() && <p className={styles.hint}>输入关键词，搜索会话标题。</p>}
           {keyword.trim() && search.isLoading && <p className={styles.hint}>正在搜索…</p>}
           {keyword.trim() && !search.isLoading && search.hasError && (
             <p className={styles.hint}>搜索失败，请稍后重试。</p>
@@ -153,7 +153,6 @@ export function SearchDialog({ onClose }: Props) {
                   <span className={styles.title}>{item.title}</span>
                   <time className={styles.date}>{formatDate(item.last_active_at)}</time>
                 </span>
-                {item.snippet && <span className={styles.snippet}>{item.snippet}</span>}
               </span>
             </button>
           ))}

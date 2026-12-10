@@ -18,7 +18,10 @@ def _vec(seed: float) -> list[float]:
 
 async def main() -> None:
     # --- chat ---
-    conv_id = await conv_db.ensure_conversation(None, "smoke 会话")
+    conv_id, created_title = await conv_db.ensure_conversation(None, "smoke 会话")
+    assert created_title == "smoke 会话"
+    # 已存在的会话不再返回标题：调用方不能用首条消息覆盖改名后的标题
+    assert await conv_db.ensure_conversation(conv_id, "另一个标题") == (conv_id, None)
     msg_id = await chat_db.add_user_message(conv_id, "你好", None)
     assert msg_id > 0
     await chat_db.add_assistant_message(
@@ -46,17 +49,13 @@ async def main() -> None:
     assert usage["input_tokens"] == 10 and usage["cache_hit_tokens"] == 3
 
     # 通配符字面量语义：敲 100%_ 不应命中所有会话
-    assert await conv_db.list_conversations(20, "100%_") == []
-    rows = await conv_db.list_conversations(20, "smoke")
+    assert await conv_db.list_by_title_like("100%_", 20) == []
+    rows = await conv_db.list_by_title_like("smoke", 20)
     assert any(row.id == conv_id for row in rows), rows
     assert rows[0].message_count >= 2
-    # 无关键词的列表页不带消息摘要；搜索命中时才回填 snippet
-    assert await conv_db.list_conversations(20, "") and all(
-        row.snippet is None for row in await conv_db.list_conversations(20, "")
-    )
-    by_content = await conv_db.list_conversations(20, "回答")
-    content_matched = [row for row in by_content if row.id == conv_id]
-    assert content_matched and content_matched[0].snippet, by_content
+    assert await conv_db.list_recent(20)
+    assert await conv_db.list_by_ids([]) == []
+    assert any(row.id == conv_id for row in await conv_db.list_by_ids([conv_id]))
 
     await conv_db.save_summary_state(conv_id, "摘要", msg_id)
     summary, upto = await conv_db.load_summary_state(conv_id)

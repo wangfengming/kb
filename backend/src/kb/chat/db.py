@@ -323,8 +323,20 @@ async def list_conversations(limit: int = 50, keyword: str = "") -> list[asyncpg
                ORDER BY last_active_at DESC
                LIMIT $1""",
             limit,
-            f"%{keyword.strip()}%" if keyword.strip() else "",
+            _like_pattern(keyword),
         )
+
+
+def _like_pattern(keyword: str) -> str:
+    """把用户输入转成 ILIKE 字面量；空关键词返回空串，保持"不过滤"语义。
+
+    先转义再包通配符，否则输入 % / _ 会被当成通配符，搜索框里敲 100%_ 会匹配所有会话。
+    """
+    keyword = keyword.strip()
+    if not keyword:
+        return ""
+    escaped = keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
 
 
 async def delete_conversation(conv_id: str) -> bool:

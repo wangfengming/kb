@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from kb.common.service import providers
+from kb import providers
 
 MAX_BYTES = 2 * 1024 * 1024
 MAX_CHARS = 12000

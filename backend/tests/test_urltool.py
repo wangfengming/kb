@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from kb.common.service import urltool
+from kb.chat import urltool
 
 
 def test_extract_url_strips_trailing_punctuation():

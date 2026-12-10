@@ -9,14 +9,15 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from kb import providers
 from kb.chat.api import router as chat_router
 from kb.common import api as common_api
 from kb.common.config import settings
 from kb.common.db import close_pool, wait_for_db
 from kb.common.errors import NotFound, Rejected
-from kb.common.service import es_index, providers
 from kb.documents.api import router as documents_router
 from kb.memory.api import router as memory_router
+from kb.retrieval import es_index
 
 log = logging.getLogger(__name__)
 

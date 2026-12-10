@@ -4,8 +4,8 @@ from arq.connections import RedisSettings
 
 from kb.common.config import settings
 from kb.common.db import close_pool, wait_for_db
-from kb.common.service import es_index
 from kb.documents.service import ingest_document
+from kb.retrieval import es_index
 
 
 async def on_startup(ctx) -> None:

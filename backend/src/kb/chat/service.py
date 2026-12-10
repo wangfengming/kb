@@ -10,7 +10,8 @@ import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 
-from kb.chat import agent, db, tools
+from kb import providers
+from kb.chat import agent, db, tools, urltool
 from kb.chat import context as context_service
 from kb.chat import intent as intent_service
 from kb.chat import usage as usage_service
@@ -26,12 +27,11 @@ from kb.chat.utils import (
     web_allowed,
 )
 from kb.common.config import settings
-from kb.common.service import providers, urltool
-from kb.common.service.retrieval import SearchOutcome, embed_query, search_knowledge
 from kb.memory import service as memory_service
 from kb.memory.service import Memory
 from kb.memory.utils import render_for_prompt, should_extract
 from kb.memory.utils import summary as memory_summary
+from kb.retrieval.retrieval import SearchOutcome, embed_query, search_knowledge
 
 log = logging.getLogger(__name__)
 MAX_STANDALONE_CHARS = 200

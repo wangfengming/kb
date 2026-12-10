@@ -5,8 +5,8 @@ import httpx
 
 from kb.chat.tools import Citations, format_hits
 from kb.common.config import settings
-from kb.common.service import es_index, retrieval
-from kb.common.service.retrieval import Hit, _diversify, _union, search_knowledge
+from kb.retrieval import es_index, retrieval
+from kb.retrieval.retrieval import Hit, _diversify, _union, search_knowledge
 
 
 def _hit(chunk_id: int, doc_id: str, text: str = "正文", similarity: float = 0.0) -> Hit:

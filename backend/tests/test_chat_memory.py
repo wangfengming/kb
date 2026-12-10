@@ -4,8 +4,8 @@ from kb.chat import context, service
 from kb.chat.intent import IntentResult
 from kb.chat.utils import Decision, Trace, format_user_context
 from kb.common.config import settings
-from kb.common.service.retrieval import SearchOutcome
 from kb.memory.service import Memory
+from kb.retrieval.retrieval import SearchOutcome
 
 
 def test_rule_decision_short_circuits_greeting_and_url():

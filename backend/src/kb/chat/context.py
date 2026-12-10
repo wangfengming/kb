@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import logging
 
+from kb import providers
 from kb.chat import db
 from kb.chat.utils import SUMMARY_PROMPT, estimate_tokens
 from kb.common.config import settings
-from kb.common.service import providers
 
 log = logging.getLogger(__name__)
 

@@ -7,9 +7,9 @@ from dataclasses import dataclass
 
 import asyncpg
 
+from kb import providers
 from kb.common.config import settings
 from kb.common.errors import Rejected
-from kb.common.service import providers
 from kb.memory import db, extract
 from kb.memory.utils import (
     KIND_LABELS,

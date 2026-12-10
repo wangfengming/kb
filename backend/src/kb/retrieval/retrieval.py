@@ -8,9 +8,10 @@ from dataclasses import dataclass
 
 import asyncpg
 
+from kb import providers
 from kb.common.config import settings
 from kb.common.db import Conn, get_pool
-from kb.common.service import es_index, providers
+from kb.retrieval import es_index
 
 log = logging.getLogger(__name__)
 

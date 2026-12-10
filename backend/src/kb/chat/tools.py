@@ -8,9 +8,10 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
+from kb import providers
+from kb.chat import urltool
 from kb.common.config import settings
-from kb.common.service import providers, urltool
-from kb.common.service.retrieval import Hit, search_knowledge
+from kb.retrieval.retrieval import Hit, search_knowledge
 
 SPECS: dict[str, dict] = {
     "search_knowledge": {

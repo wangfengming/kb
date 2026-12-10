@@ -13,9 +13,9 @@ from pathlib import Path
 
 from arq.connections import ArqRedis
 
+from kb import providers
 from kb.common.config import settings
 from kb.common.errors import NotFound, Rejected
-from kb.common.service import es_index, providers
 from kb.common.utils.chunking import build_chunks
 from kb.common.utils.parsing import (
     ParsedDoc,
@@ -26,6 +26,7 @@ from kb.common.utils.parsing import (
 )
 from kb.common.utils.storage import storage
 from kb.documents import db
+from kb.retrieval import es_index
 
 log = logging.getLogger(__name__)
 EMBED_CONCURRENCY = 8

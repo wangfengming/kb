@@ -10,7 +10,8 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 
-from kb.chat import tools
+from kb import providers
+from kb.chat import tools, urltool
 from kb.chat.tools import Citations
 from kb.chat.utils import (
     MAX_HISTORY_TOKENS,
@@ -25,7 +26,6 @@ from kb.chat.utils import (
     tool_names,
 )
 from kb.common.config import settings
-from kb.common.service import providers, urltool
 
 TRACE_FLUSH_MS = 200
 

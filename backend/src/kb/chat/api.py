@@ -4,12 +4,13 @@ import json
 from collections.abc import AsyncIterator
 from typing import Literal
 
-from fastapi import APIRouter, Query, Request, Response, status
+from fastapi import APIRouter, Query, Response, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from kb.chat import conversations, service
 from kb.chat import usage as usage_service
+from kb.chat.edit import check_edit
 from kb.chat.service import ChatRequest
 from kb.chat.utils import ChatEvent
 from kb.common.errors import NotFound
@@ -26,6 +27,8 @@ class ChatIn(BaseModel):
     web_mode: Literal["off", "auto", "force"] = "off"
     # 重新生成：沿用已有的用户消息，不再落库一条重复提问
     regenerate: bool = False
+    # 编辑重发：改写最后一条提问，删掉它之后的消息；与 regenerate 互斥
+    edit_message_id: int | None = None
 
 
 class RenameIn(BaseModel):
@@ -41,26 +44,26 @@ def _sse(event: ChatEvent) -> str:
     return f"event: {event.kind}\ndata: {data}\n\n"
 
 
-async def _events(request: Request, body: ChatIn) -> AsyncIterator[str]:
-    reply = service.stream_reply(
-        ChatRequest(
-            message=body.message,
-            conversation_id=body.conversation_id,
-            doc_ids=body.doc_ids,
-            web_mode=body.web_mode,
-            regenerate=body.regenerate,
-        ),
-        request.is_disconnected,
-    )
-    async for event in reply:
+async def _events(request: ChatRequest) -> AsyncIterator[str]:
+    async for event in service.stream_reply(request):
         yield _sse(event)
 
 
 @router.post("/chat")
-async def chat(request: Request, body: ChatIn) -> StreamingResponse:
+async def chat(body: ChatIn) -> StreamingResponse:
     """SSE 流式回答。"""
+    request = ChatRequest(
+        message=body.message,
+        conversation_id=body.conversation_id,
+        doc_ids=body.doc_ids,
+        web_mode=body.web_mode,
+        regenerate=body.regenerate,
+        edit_message_id=body.edit_message_id,
+    )
+    # 编辑的拒绝必须发生在响应头之前，否则只能以 SSE error 的形式出现
+    await check_edit(request)
     return StreamingResponse(
-        _events(request, body),
+        _events(request),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

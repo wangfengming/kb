@@ -3,6 +3,14 @@ export function formatSize(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
+/** 消息时间只保留时分；缺失或非法值返回空串，由调用方决定不渲染 */
+export function formatClock(iso: string | undefined): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false }).format(date);
+}
+
 /** token 数按 k/M 缩写；万位以内保留一位小数，十万位起取整，避免读数过长。 */
 export function formatTokens(count: number): string {
   const value = Math.max(0, Math.round(count));

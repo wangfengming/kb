@@ -46,6 +46,8 @@ class Message(Base):
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     rewritten_query: Mapped[str | None]
     usage: Mapped[dict | None] = mapped_column(JSONB)
+    # 用户主动停止时保留的半截回答；重新生成会整条替换
+    stopped: Mapped[bool] = mapped_column(default=False)
 
 
 class ConversationUsage(Base):

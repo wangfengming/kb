@@ -80,6 +80,7 @@ describe("ChatScreen", () => {
       isLoadingOlder: false,
       isLoadingConversation: false,
       usage: null,
+      editingId: null,
     });
     renderScreen("/chat/conversation-1");
 
@@ -106,6 +107,7 @@ describe("ChatScreen", () => {
       isLoadingOlder: false,
       isLoadingConversation: false,
       usage: null,
+      editingId: null,
     });
     renderScreen("/chat");
 

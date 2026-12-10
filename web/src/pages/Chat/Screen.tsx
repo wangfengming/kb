@@ -13,14 +13,17 @@ import { Composer } from "./components/Composer/Composer";
 import { MessageList } from "./components/Conversation/MessageList";
 import { useConversations } from "./conversations";
 import {
+  cancelEdit,
   loadConversation,
   loadHealth,
   loadOlder,
   newConversation,
   onConversationCreated,
   regenerate,
+  sendEdited,
   sendMessage,
   setWebMode,
+  startEdit,
   stopStreaming,
   useChat,
 } from "./store";
@@ -53,6 +56,7 @@ export function ChatScreen() {
     isLoadingOlder,
     isLoadingConversation,
     usage,
+    editingId,
   } = useChat();
   const { items: conversations } = useConversations();
   const [isSidebarOpen, setIsSidebarOpen] = useState(readSidebarOpen);
@@ -71,6 +75,13 @@ export function ChatScreen() {
     // 自己发消息一定是要看最新回答，重新进入跟随状态
     followRef.current = true;
     void sendMessage(text);
+  }, []);
+  const handleEdit = useCallback((messageId: string) => {
+    startEdit(messageId);
+  }, []);
+  const handleSubmitEdit = useCallback((text: string) => {
+    followRef.current = true;
+    void sendEdited(text);
   }, []);
   const isEmpty = messages.length === 0 && !pending && !isLoadingConversation;
   // 页头与侧栏共用会话记录里的标题：改名后三处（侧栏、页头、搜索）一起变。
@@ -177,6 +188,10 @@ export function ChatScreen() {
               isLoadingOlder={isLoadingOlder}
               onLoadOlder={() => void loadOlder()}
               onRegenerate={handleRegenerate}
+              onEdit={handleEdit}
+              editingId={editingId}
+              onSubmitEdit={handleSubmitEdit}
+              onCancelEdit={cancelEdit}
               isPending={pending}
               isLoading={isLoadingConversation}
             />

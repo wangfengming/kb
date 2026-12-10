@@ -1,3 +1,7 @@
+import type { ChatMeta, MessageRow, TracePayload } from "@/api/types";
+
+import type { Message } from "./store";
+
 export const ROUTE_LABEL: Record<"kb" | "web" | "chat", string> = {
   kb: "检索知识库",
   web: "联网搜索",
@@ -21,6 +25,53 @@ const DAY = 24 * 60 * 60 * 1000;
 export function hasTextSelection(): boolean {
   const selection = window.getSelection();
   return selection !== null && !selection.isCollapsed;
+}
+
+/** 历史消息行 → 视图消息；stopped 只有在用户中断过的那一轮才为 true */
+export function toMessage(row: MessageRow): Message {
+  return {
+    id: String(row.id),
+    role: row.role,
+    content: row.content,
+    route: row.route ?? undefined,
+    sources: Array.isArray(row.sources) ? row.sources : [],
+    steps: row.trace?.steps ?? [],
+    stopped: row.stopped || undefined,
+    createdAt: row.created_at,
+  };
+}
+
+/** 流式元信息拼一条助手消息；stopped 表示这一轮被用户停止 */
+export function toAssistantMessage(
+  content: string,
+  meta: ChatMeta | null,
+  trace: TracePayload | null,
+  stopped = false,
+): Message {
+  return {
+    id: crypto.randomUUID(),
+    role: "assistant",
+    content,
+    sources: meta?.sources ?? [],
+    route: meta?.route,
+    degraded: meta?.degraded ?? null,
+    steps: trace?.steps ?? [],
+    stopped: stopped || undefined,
+    createdAt: new Date().toISOString(),
+  };
+}
+
+/** 最后一条提问的下标；没有提问时返回 -1 */
+export function lastUserIndex(messages: Message[]): number {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index].role === "user") return index;
+  }
+  return -1;
+}
+
+/** 只有拿到库 id 的提问才能编辑重发；乐观插入的本地记录在服务端还不存在 */
+export function isPersistedId(messageId: string): boolean {
+  return /^\d+$/.test(messageId);
 }
 
 export interface ConversationGroup<T> {

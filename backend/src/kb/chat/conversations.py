@@ -172,6 +172,7 @@ def _message_payload(row: Row) -> dict:
         "trace": row.trace,
         "latency_ms": row.latency_ms,
         "created_at": row.created_at.isoformat(),
+        "stopped": bool(row.stopped),
     }
 
 

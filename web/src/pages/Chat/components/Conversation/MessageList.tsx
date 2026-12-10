@@ -1,8 +1,10 @@
 import type { RefObject } from "react";
 
 import type { Message } from "../../store";
-import { MessageBubble } from "./MessageBubble";
+import { isPersistedId, lastUserIndex } from "../../utils";
+import { AssistantMessage } from "./AssistantMessage";
 import { StreamingBubble } from "./StreamingBubble";
+import { UserMessage } from "./UserMessage";
 import styles from "./MessageList.module.scss";
 
 interface Props {
@@ -15,6 +17,11 @@ interface Props {
   isLoadingOlder: boolean;
   onLoadOlder: () => void;
   onRegenerate: () => void;
+  onEdit: (messageId: string) => void;
+  /** 正在就地编辑的提问 id；输入框顶掉那条气泡 */
+  editingId: string | null;
+  onSubmitEdit: (text: string) => void;
+  onCancelEdit: () => void;
   isPending: boolean;
   isLoading: boolean;
 }
@@ -28,10 +35,15 @@ export function MessageList({
   isLoadingOlder,
   onLoadOlder,
   onRegenerate,
+  onEdit,
+  editingId,
+  onSubmitEdit,
+  onCancelEdit,
   isPending,
   isLoading,
 }: Props) {
   const lastIndex = messages.length - 1;
+  const lastUser = lastUserIndex(messages);
 
   return (
     <div className={styles.root} ref={scrollRef}>
@@ -53,14 +65,26 @@ export function MessageList({
           <p className={styles.emptyHint}>先在文档里上传资料，解析完成后提问。回答会标出引用，点开可核对原文。</p>
         </div>
       )}
-      {messages.map((message, index) => (
-        <MessageBubble
-          key={message.id}
-          message={message}
-          onShowSources={onShowSources}
-          onRegenerate={message.role === "assistant" && index === lastIndex && !isPending ? onRegenerate : undefined}
-        />
-      ))}
+      {/* 只有最后一条提问的工具栏给编辑入口；更早的轮次不开放改写 */}
+      {messages.map((message, index) =>
+        message.role === "user" ? (
+          <UserMessage
+            key={message.id}
+            message={message}
+            isEditing={editingId === message.id}
+            onEdit={index === lastUser && !isPending && isPersistedId(message.id) ? onEdit : undefined}
+            onSubmitEdit={onSubmitEdit}
+            onCancelEdit={onCancelEdit}
+          />
+        ) : (
+          <AssistantMessage
+            key={message.id}
+            message={message}
+            onShowSources={onShowSources}
+            onRegenerate={index === lastIndex && !isPending ? onRegenerate : undefined}
+          />
+        ),
+      )}
       <StreamingBubble scrollRef={scrollRef} followRef={followRef} />
     </div>
   );

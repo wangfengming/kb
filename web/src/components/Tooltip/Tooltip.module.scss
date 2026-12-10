@@ -1,0 +1,35 @@
+.root {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.tip {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 6px);
+  z-index: 5;
+  transform: translateX(-50%);
+  padding: 4px 8px;
+  border-radius: var(--radius-panel);
+  background: var(--ink);
+  color: var(--surface);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+  white-space: nowrap;
+  /* 提示不能挡住触发元素的 hover，否则会自己闪掉 */
+  pointer-events: none;
+  animation: tip-in 0.12s ease;
+}
+
+@keyframes tip-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* 触发元素本身就贴在内容底部时用：提示压到下方，别盖住气泡 */
+.tipBottom {
+  top: calc(100% + 6px);
+  bottom: auto;
+}

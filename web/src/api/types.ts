@@ -45,6 +45,8 @@ export interface MessageRow {
   sources: Source[] | null;
   trace: TracePayload | null;
   created_at: string;
+  /** 用户点「停止」后保留的半截回答 */
+  stopped: boolean;
 }
 
 export interface ChatStep {
@@ -133,6 +135,8 @@ export interface ConversationUsage {
 export type StreamEvent =
   /** title 只在新建会话时给出：服务端派生好的标题，侧栏乐观插入用 */
   | { type: "session"; conversation_id: string; title: string | null }
+  /** 用户消息落库后回传的真实 id；前端用它替换乐观插入的本地 id */
+  | { type: "user"; message_id: number }
   | { type: "trace"; trace: TracePayload }
   | { type: "retract" }
   | { type: "meta"; meta: ChatMeta }

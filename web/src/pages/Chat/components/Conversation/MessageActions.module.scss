@@ -1,0 +1,29 @@
+/* 提问与回答共用的图标按钮：复制、编辑、重新生成 */
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+
+  &:hover {
+    background: var(--surface);
+    color: var(--ink);
+  }
+}
+
+.done {
+  width: auto;
+  padding: 0 8px;
+  color: var(--accent);
+}
+
+.copied {
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}

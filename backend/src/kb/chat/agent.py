@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 
 from langchain_core.tools import BaseTool
@@ -37,7 +37,6 @@ class Reply:
     """本轮回答的累积内容。"""
 
     parts: list[str] = field(default_factory=list)
-    stopped: bool = False
 
 
 @dataclass
@@ -61,10 +60,7 @@ class Turn:
     usage: dict = field(default_factory=dict)
 
 
-async def stream(
-    turn: Turn,
-    is_disconnected: Callable[[], Awaitable[bool]],
-) -> AsyncIterator[ChatEvent]:
+async def stream(turn: Turn) -> AsyncIterator[ChatEvent]:
     """循环到模型给出回答或达到步数上限；最后一步强制不带工具，保证收敛。"""
     available = tools.build(turn.citations, turn.request.doc_ids)
     messages = await _seed_messages(turn, available)

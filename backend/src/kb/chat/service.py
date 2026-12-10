@@ -8,13 +8,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator
 
 from kb import observability, providers
 from kb.chat import agent, conversations, conversations_db, db, tools, urltool
 from kb.chat import context as context_service
 from kb.chat import intent as intent_service
 from kb.chat import usage as usage_service
+from kb.chat.persist import persist_stopped, persist_turn
 from kb.chat.tools import Citations
 from kb.chat.utils import (
     GREETING,
@@ -41,17 +42,31 @@ MAX_STANDALONE_CHARS = 200
 _background: set[asyncio.Task] = set()
 
 
-async def stream_reply(
-    request: ChatRequest,
-    is_disconnected: Callable[[], Awaitable[bool]],
-) -> AsyncIterator[ChatEvent]:
-    """产出 session → trace → meta → token… → done；断开时不再写助手回答。"""
+async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
+    """产出 session → trace → meta → user → token… → done。
+
+    客户端断开由 StreamingResponse 取消协程：已流出去的半截回答补写为 stopped 消息，
+    提问保留，可以重新回答或编辑重发。
+    """
     started = time.perf_counter()
-    conv_id, title = await conversations.ensure_conversation(
-        request.conversation_id, request.message
-    )
+    editing = request.edit_message_id
+    title: str | None = None
+    if editing is not None:
+        conv_id = request.conversation_id
+        assert conv_id is not None
+    else:
+        conv_id, title = await conversations.ensure_conversation(
+            request.conversation_id, request.message
+        )
     # title 只在新建会话时非空：侧栏乐观插入用，已存在的会话以列表里的标题为准
     yield ChatEvent("session", {"conversation_id": conv_id, "title": title})
+
+    # 编辑在同一事务里删旧轮次、写新提问：取消不会留下被删掉的旧轮次；
+    # 普通提问等意图与记忆就绪后再落库，中途取消就不写这条提问。
+    user_message_id: int | None = None
+    if editing is not None:
+        user_message_id = await db.replace_turn(conv_id, editing, request.message)
+        yield ChatEvent("user", {"message_id": user_message_id})
 
     trace = Trace()
     citations = Citations()
@@ -60,7 +75,7 @@ async def stream_reply(
     conversation_summary, summary_upto = await context_service.maybe_summarize(
         conv_id, summary, summary_upto, memory_text
     )
-    history = await db.load_history(conv_id, after_id=summary_upto)
+    history = await db.load_history(conv_id, after_id=summary_upto, before_id=user_message_id)
     if memory_text:
         # 记忆补丁不再是消息行，作为最新的 system 背景接在历史之后：
         # 位置等同于旧实现里最后一条 system 消息，预算不够时也是最后才被裁掉
@@ -136,19 +151,20 @@ async def stream_reply(
             if vector is None:
                 vector = await embed_query(question)
             memories = await _recall_memories(trace, vector, timings)
-            # 记忆差量属于当前 user 之前；先落库再写 user，保证历史和 prompt 同序
+            # 记忆差量落在 conversations 上，不进 messages，不影响历史顺序
             memory_snapshot, memory_update = await _sync_memory_context(conv_id, memories)
 
-        user_message_id: int | None = None
-        if not request.regenerate:
+        if not request.regenerate and user_message_id is None:
             user_message_id = await db.add_user_message(conv_id, request.message, None)
+            # 前端把这条提问的本地 id 换成库里的 id，编辑重发才有稳定标识
+            yield ChatEvent("user", {"message_id": user_message_id})
         if question != request.message:
             await _set_rewritten(user_message_id, question)
         memory_task = None
         if not request.regenerate and _memory_candidate(decision, result, request.message):
             memory_task = _start_memory(conv_id, request.message, user_context)
-        # 重新生成会覆盖上一条回答；只有本次生成成功时才丢弃旧的
-        superseded = await db.last_assistant_id(conv_id) if request.regenerate else None
+        # 重新生成只替换最后一条提问之后的回答；本次生成成功才丢弃旧的
+        superseded = await db.last_answer_id(conv_id) if request.regenerate else None
         yield ChatEvent("trace", trace.payload())
         yield ChatEvent("meta", _meta_payload(decision, citations))
 
@@ -166,31 +182,42 @@ async def stream_reply(
             memory_snapshot=memory_snapshot,
             memory_update=memory_update,
         )
-        async for event in agent.stream(turn, is_disconnected):
-            yield event
-        if turn.reply.stopped:
-            return
-
-        timings["llm_ms"] = turn.llm_ms
-        trace.add("thinking", "生成回答", None, turn.llm_ms)
-
-        # 工具结果在生成过程中才确定，收尾时再补一次 meta，前端引用面板才是全的
-        yield ChatEvent("meta", _meta_payload(decision, citations))
-        content = "".join(turn.reply.parts)
-        _settle_memory(memory_task, trace)
-        turn_usage = usage_service.merge_usage(intent_usage, turn.usage)
-        await _persist(conv_id, decision, citations, content, trace, started, timings, turn_usage)
-        if superseded is not None:
-            await db.delete_message(superseded)
-        yield ChatEvent("trace", trace.payload())
-        # 用量是增强信息：读失败不能把已经生成的回答变成一次错误
+        # 进入落库之后不再补写「已停止」：取消刚好落在写入中间时，宁可少一条也不能写重
+        settled = False
         try:
-            snapshot = await usage_service.snapshot(conv_id)
-            if snapshot is not None:
-                yield ChatEvent("usage", snapshot)
-        except Exception as exc:  # noqa: BLE001 - 记账失败不影响本轮回答
-            log.warning("会话用量读取失败：%s", exc)
-        yield ChatEvent("done", {"conversation_id": conv_id, "content": content})
+            async for event in agent.stream(turn):
+                yield event
+            timings["llm_ms"] = turn.llm_ms
+            trace.add("thinking", "生成回答", None, turn.llm_ms)
+
+            # 工具结果在生成过程中才确定，收尾时再补一次 meta，前端引用面板才是全的
+            yield ChatEvent("meta", _meta_payload(decision, citations))
+            content = "".join(turn.reply.parts)
+            _settle_memory(memory_task, trace)
+            turn_usage = usage_service.merge_usage(intent_usage, turn.usage)
+            settled = True
+            await persist_turn(
+                conv_id, decision, citations, content, trace, started, timings, turn_usage
+            )
+            if superseded is not None:
+                await db.delete_message(superseded)
+            yield ChatEvent("trace", trace.payload())
+            # 用量是增强信息：读失败不能把已经生成的回答变成一次错误
+            try:
+                snapshot = await usage_service.snapshot(conv_id)
+                if snapshot is not None:
+                    yield ChatEvent("usage", snapshot)
+            except Exception as exc:  # noqa: BLE001 - 记账失败不影响本轮回答
+                log.warning("会话用量读取失败：%s", exc)
+            yield ChatEvent("done", {"conversation_id": conv_id, "content": content})
+        except asyncio.CancelledError:
+            # 客户端断开：已流出去的内容不能白丢。这里不能 await——所在取消域会立刻再抛，
+            # 写库交给独立任务；一个字都没流出去就不写，留提问让用户重试。
+            if not settled:
+                persist_stopped(
+                    conv_id, decision, citations, turn, trace, started, timings, intent_usage
+                )
+            raise
     except providers.ProviderError as exc:
         span.update(level="ERROR", status_message=str(exc))
         yield ChatEvent("error", {"message": str(exc)})
@@ -397,45 +424,6 @@ def _remember_done(task: asyncio.Task) -> None:
         log.warning("长期记忆抽取失败：%s", error)
 
 
-async def _persist(
-    conv_id: str,
-    decision: Decision,
-    citations: Citations,
-    content: str,
-    trace: Trace,
-    started: float,
-    timings: dict[str, int],
-    usage: dict,
-) -> None:
-    """写助手消息；把真实墙钟、阶段耗时和本轮模型用量一并落库。"""
-    await db.add_assistant_message(
-        conv_id,
-        content,
-        decision.intent,
-        {
-            "confidence": decision.confidence,
-            "reason": decision.reason,
-            "sources": _sources_payload(citations),
-            "trace": trace.payload(),
-            "latency_ms": {
-                "total_ms": elapsed_ms(started),
-                "intent_ms": timings.get("intent_ms", 0),
-                "intent_tokens": timings.get("intent_tokens", 0),
-                "intent_cache_hit": timings.get("intent_cache_hit", 0),
-                "retrieval_ms": timings.get("retrieval_ms", 0),
-                "memory_ms": timings.get("memory_ms", 0),
-                "llm_ms": timings.get("llm_ms", 0),
-            },
-        },
-        usage,
-    )
-
-
-def _sources_payload(citations: Citations) -> list[dict]:
-    """补上 1 起的编号：模型用 [n]，前端按同一套编号展示。"""
-    return [{"index": index, **item} for index, item in enumerate(citations.items, start=1)]
-
-
 def _meta_payload(decision: Decision, citations: Citations) -> dict:
     return {
         "route": decision.intent,
@@ -443,5 +431,5 @@ def _meta_payload(decision: Decision, citations: Citations) -> dict:
         "confidence": round(decision.confidence, 3),
         "probe_top1": None,
         "degraded": decision.degraded,
-        "sources": _sources_payload(citations),
+        "sources": citations.payload(),
     }

@@ -1,0 +1,65 @@
+.root {
+  width: 100%;
+  padding: var(--space-3);
+  /* 与气泡同一套形状，避免编辑时整块跳位 */
+  border: 1px solid var(--accent);
+  border-radius: 18px 18px 4px 18px;
+  background: var(--surface);
+}
+
+.input {
+  width: 100%;
+  resize: none;
+  border: none;
+  background: transparent;
+  padding: 0 4px;
+  font-size: var(--text-prose);
+  line-height: 1.65;
+  outline: none;
+  max-height: 240px;
+  field-sizing: content;
+
+  &:focus,
+  &:focus-visible {
+    outline: none;
+  }
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.cancel {
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink-soft);
+  font-size: var(--text-xs);
+  cursor: pointer;
+
+  &:hover {
+    border-color: var(--line-strong);
+    color: var(--ink);
+  }
+}
+
+.send {
+  height: 28px;
+  padding: 0 14px;
+  border: none;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: var(--text-xs);
+  cursor: pointer;
+
+  &:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+}

@@ -124,6 +124,8 @@ class ChatRequest:
     doc_ids: list[str] | None = None
     web_mode: str = "off"
     regenerate: bool = False
+    # 编辑重发：要改写的最后一条提问；与 regenerate 互斥
+    edit_message_id: int | None = None
 
 
 @dataclass

@@ -36,6 +36,11 @@ export function getStreamTrace(): TracePayload | null {
   return state.trace;
 }
 
+/** 已收到但可能还没 flush 的全文；停止时按它定稿，不能只取 state.text */
+export function getStreamText(): string {
+  return buffer;
+}
+
 export function startStream(): void {
   buffer = "";
   commit({ active: true, text: "", meta: null, trace: null });

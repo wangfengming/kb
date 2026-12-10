@@ -127,7 +127,8 @@ function schedule(): void {
 - 组件内 `ref` 累积已收文本，16ms 一次的 `setInterval` 或 `rAF` 批量 flush 到本地 state；
   视觉上是匀速打字机，也不会因 token 到达抖动。
 - 收到 `done` 时把完整内容提交给 store（并落库），清空 ref 与 flush 定时器。
-- abort（用户点“停止”或组件卸载）时：abort 请求、停 flush、把已收内容定稿并标记为“已中断”。
+- abort（用户点“停止”或组件卸载）时：abort 请求、停 flush、把已收内容定稿并标记为“已停止”，
+  与服务端补写的 `stopped` 消息一致（架构文档 §3.8）。
 - 流式期间不渲染 Markdown 表格与未闭合代码块（会抖动）；`done` 后用完整 markdown 整体重渲染一次。
 
 ## 六、memo

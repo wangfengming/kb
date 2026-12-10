@@ -1,0 +1,43 @@
+.root {
+  align-self: stretch;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-top: var(--space-2);
+  min-height: 26px;
+}
+
+.stopped {
+  margin-right: var(--space-2);
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.cite {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  margin-right: var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink-soft);
+  font-size: var(--text-xs);
+  cursor: pointer;
+
+  &:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+}
+
+.route {
+  margin-left: var(--space-2);
+  color: var(--muted);
+  font-size: var(--text-xs);
+}

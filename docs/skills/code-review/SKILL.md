@@ -174,7 +174,10 @@ references 末尾各有一节实例库（真实缺陷 + 已设的防线）。它
 
 ### 时序与异步
 
-- SSE：客户端断开要停止 LLM 调用，否则白烧 token；清理写在 `finally`，配合 `request.is_disconnected`。
+- SSE：客户端断开由 `StreamingResponse` 取消协程，LLM 调用随之结束；已流出的半截回答落成
+  `stopped` 消息，前端定稿并标「已停止」。中止与编辑重发的完整边界见架构文档 §3.8，
+  不要为此再接一个没人调用的 `request.is_disconnected` 参数。
+- 取消是级别触发的：`except CancelledError` / `finally` 里不要直接 await 写库，交给独立任务。
 - 入库任务重试幂等：先删旧 chunks 再写；`doc_version` 不匹配时丢弃结果。
 - 同一 `content_hash` 并发入库由唯一约束兜底，不产生两份文档。
 - 协程里无同步阻塞；解析、大文件哈希走 `to_thread` 或进程池。

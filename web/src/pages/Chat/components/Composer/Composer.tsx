@@ -53,6 +53,8 @@ export function Composer({
           aria-label="提问内容"
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
+            // 输入法选词时的回车不算发送
+            if (event.nativeEvent.isComposing) return;
             if (event.key === "Enter" && !event.shiftKey) {
               event.preventDefault();
               submit();

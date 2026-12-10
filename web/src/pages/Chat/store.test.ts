@@ -12,7 +12,9 @@ import {
   newConversation,
   onConversationCreated,
   regenerate,
+  sendEdited,
   sendMessage,
+  startEdit,
   stopStreaming,
   useChat,
 } from "./store";
@@ -45,7 +47,16 @@ const usage: ConversationUsage = {
 };
 
 function row(id: number, role: "user" | "assistant", content: string): MessageRow {
-  return { id, role, content, route: "kb", sources: null, trace: null, created_at: "2026-12-10T10:00:00Z" };
+  return {
+    id,
+    role,
+    content,
+    route: "kb",
+    sources: null,
+    trace: null,
+    created_at: "2026-12-10T10:00:00Z",
+    stopped: false,
+  };
 }
 
 function page(has_more: boolean, ...messages: MessageRow[]): MessagePage {
@@ -96,6 +107,7 @@ describe("Chat store", () => {
     expect(result.current.conversationId).toBe("conv-1");
     expect(result.current.messages[1].sources).toEqual(meta.sources);
     expect(result.current.messages[1].route).toBe("kb");
+    expect(result.current.messages[1].createdAt).toEqual(expect.any(String));
     expect(result.current.usage).toEqual(usage);
     expect(upsertMock).toHaveBeenCalledWith("conv-1", "知识库是什么");
     expect(created).toEqual(["conv-1"]);
@@ -107,7 +119,7 @@ describe("Chat store", () => {
     offCreated();
   });
 
-  it("停止生成：中断请求，半截回答不落库也不报错", async () => {
+  it("停止生成：中断请求，已收到的内容定稿成「已停止」回答", async () => {
     let emitEvent!: (event: StreamEvent) => void;
     streamMock.mockImplementationOnce((_body, onEvent, signal) => {
       emitEvent = onEvent;
@@ -133,9 +145,100 @@ describe("Chat store", () => {
 
     expect(result.current.pending).toBe(false);
     expect(result.current.error).toBeNull();
-    expect(result.current.messages).toHaveLength(1);
+    expect(result.current.messages.map((message) => [message.role, message.content, message.stopped])).toEqual([
+      ["user", "长问题", undefined],
+      ["assistant", "写到一半", true],
+    ]);
+    expect(stream.result.current).toEqual({ active: false, text: "写到一半", meta: null, trace: null });
+  });
+
+  it("停止后重新回答：沿用那条提问，不追加重复的用户消息", async () => {
+    streamMock.mockImplementationOnce((_body, _onEvent, signal) => {
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(new Error("请求已中断")));
+      });
+    });
+    const { result } = renderHook(() => useChat());
+    let streaming!: Promise<void>;
+    await act(async () => {
+      streaming = sendMessage("被打断的问题");
+    });
+    act(() => {
+      stopStreaming();
+    });
+    await act(async () => {
+      await streaming;
+    });
+    expect(result.current.messages.map((message) => [message.role, message.content])).toEqual([
+      ["user", "被打断的问题"],
+    ]);
+
+    streamMock.mockImplementationOnce(async (_body, onEvent) => {
+      onEvent({ type: "done", content: "这次回答完整" });
+    });
+    await act(async () => {
+      await regenerate();
+    });
+
+    expect(result.current.messages.map((message) => [message.role, message.content])).toEqual([
+      ["user", "被打断的问题"],
+      ["assistant", "这次回答完整"],
+    ]);
+    expect(streamMock.mock.calls[1][0]).toMatchObject({
+      message: "被打断的问题",
+      regenerate: true,
+    });
+  });
+
+  it("提问落库后把本地 id 换成服务端 id", async () => {
+    streamMock.mockImplementation(async (_body, onEvent) => {
+      onEvent({ type: "session", conversation_id: "conv-1", title: "问题" });
+      onEvent({ type: "user", message_id: 42 });
+      onEvent({ type: "done", content: "回答" });
+    });
+    const { result } = renderHook(() => useChat());
+
+    await act(async () => {
+      await sendMessage("问题");
+    });
+
+    expect(result.current.messages[0].id).toBe("42");
     expect(result.current.messages[0].role).toBe("user");
-    expect(stream.result.current).toEqual({ active: false, text: "", meta: null, trace: null });
+  });
+
+  it("编辑最后一条提问：截断旧回答并用 edit_message_id 重发", async () => {
+    listMock.mockResolvedValue(page(false, row(1, "user", "旧问题"), row(2, "assistant", "旧回答")));
+    usageMock.mockResolvedValue(usage);
+    const { result } = renderHook(() => useChat());
+    await act(async () => {
+      await loadConversation("conv-1");
+    });
+
+    act(() => startEdit("1"));
+    expect(result.current.editingId).toBe("1");
+    expect(result.current.messages[0].createdAt).toBe("2026-12-10T10:00:00Z");
+
+    streamMock.mockImplementation(async (_body, onEvent) => {
+      onEvent({ type: "session", conversation_id: "conv-1", title: null });
+      onEvent({ type: "user", message_id: 3 });
+      onEvent({ type: "done", content: "新回答" });
+    });
+    await act(async () => {
+      await sendEdited("新问题");
+    });
+
+    expect(result.current.messages.map((message) => [message.role, message.content])).toEqual([
+      ["user", "新问题"],
+      ["assistant", "新回答"],
+    ]);
+    expect(result.current.messages[0].id).toBe("3");
+    expect(result.current.editingId).toBeNull();
+    expect(streamMock.mock.calls[0][0]).toMatchObject({
+      message: "新问题",
+      conversation_id: "conv-1",
+      regenerate: false,
+      edit_message_id: 1,
+    });
   });
 
   it("生成中切换会话：旧流的事件与失败都被丢弃", async () => {

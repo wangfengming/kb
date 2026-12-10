@@ -187,6 +187,8 @@ export async function streamChat(
     doc_ids: string[] | null;
     web_mode: "off" | "auto" | "force";
     regenerate?: boolean;
+    /** 编辑重发：要改写的最后一条提问 */
+    edit_message_id?: number;
   },
   onEvent: (event: StreamEvent) => void,
   signal: AbortSignal,
@@ -233,6 +235,8 @@ function _dispatch(frame: string, onEvent: (event: StreamEvent) => void): void {
       conversation_id: data.conversation_id,
       title: typeof data.title === "string" ? data.title : null,
     });
+  } else if (event === "user") {
+    onEvent({ type: "user", message_id: data.message_id });
   } else if (event === "meta") {
     onEvent({ type: "meta", meta: data });
   } else if (event === "trace") {

@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 
 import { getConversationUsage, getHealth, listMessages, streamChat } from "@/api/client";
-import type { ChatStep, ConversationUsage, MessageRow, Source, StreamEvent } from "@/api/types";
+import type { ChatStep, ConversationUsage, Source, StreamEvent } from "@/api/types";
 import { createEmitter } from "@/utils/emitter";
 
 import { upsertConversation } from "./conversations";
@@ -10,12 +10,14 @@ import {
   clearStreamText,
   endStream,
   getStreamMeta,
+  getStreamText,
   getStreamTrace,
   resetStream,
   setStreamMeta,
   setStreamTrace,
   startStream,
 } from "./stream";
+import { isPersistedId, lastUserIndex, toAssistantMessage, toMessage } from "./utils";
 
 export interface Message {
   id: string;
@@ -25,6 +27,10 @@ export interface Message {
   route?: "kb" | "web" | "chat";
   degraded?: string | null;
   steps?: ChatStep[];
+  /** 用户点「停止」后保留的半截回答 */
+  stopped?: boolean;
+  /** 消息时间（ISO）；本地乐观插入的消息取发送时刻 */
+  createdAt?: string;
 }
 
 export type WebMode = "off" | "auto" | "force";
@@ -43,6 +49,8 @@ interface ChatState {
   isLoadingConversation: boolean;
   /** 上下文水位与会话累计用量；新会话在首轮结束前为 null */
   usage: ConversationUsage | null;
+  /** 正在就地编辑的提问 id；发送时改写这一条并丢掉其后的回答 */
+  editingId: string | null;
 }
 
 let state: ChatState = {
@@ -56,6 +64,7 @@ let state: ChatState = {
   isLoadingOlder: false,
   isLoadingConversation: false,
   usage: null,
+  editingId: null,
 };
 
 /** 读取上次的联网偏好；隐私模式下 localStorage 会抛错，一律退回关闭 */
@@ -106,14 +115,23 @@ export async function sendMessage(text: string): Promise<void> {
   if (!message || state.pending || state.isLoadingConversation) return;
 
   commit({
-    messages: [...state.messages, { id: crypto.randomUUID(), role: "user", content: message }],
+    messages: [
+      ...state.messages,
+      {
+        id: crypto.randomUUID(),
+        role: "user",
+        content: message,
+        createdAt: new Date().toISOString(),
+      },
+    ],
     pending: true,
     error: null,
+    editingId: null,
   });
   await runStream(message);
 }
 
-/** 重新生成：丢掉最后一条回答，用同一个问题再要一次 */
+/** 重新生成：丢掉最后一条回答，用同一个问题再要一次；停止生成留下的提问也从这里重试 */
 export async function regenerate(): Promise<void> {
   if (state.pending || state.isLoadingConversation) return;
   const lastUser = [...state.messages].reverse().find((item) => item.role === "user");
@@ -122,11 +140,50 @@ export async function regenerate(): Promise<void> {
   while (messages.length && messages[messages.length - 1].role === "assistant") {
     messages.pop();
   }
-  commit({ messages, pending: true, error: null });
-  await runStream(lastUser.content, true);
+  commit({ messages, pending: true, error: null, editingId: null });
+  await runStream(lastUser.content, { regenerate: true });
 }
 
-async function runStream(message: string, isRegenerate = false): Promise<void> {
+/** 进入编辑态：只允许改最后一条提问，气泡位置换成输入框 */
+export function startEdit(messageId: string): void {
+  if (state.pending || state.isLoadingConversation) return;
+  const index = lastUserIndex(state.messages);
+  const target = index >= 0 ? state.messages[index] : null;
+  if (!target || target.id !== messageId) return;
+  commit({ editingId: target.id, error: null });
+}
+
+export function cancelEdit(): void {
+  if (state.editingId === null) return;
+  commit({ editingId: null });
+}
+
+/** 编辑重发：截断这条提问之后的本地消息，服务端会删掉对应记录后重新生成 */
+export async function sendEdited(text: string): Promise<void> {
+  const editingId = state.editingId;
+  if (!editingId || state.pending || state.isLoadingConversation) return;
+  const message = text.trim();
+  if (!message) return;
+  const index = state.messages.findIndex((item) => item.id === editingId);
+  if (index < 0) {
+    commit({ editingId: null });
+    return;
+  }
+  const messages = [...state.messages.slice(0, index + 1)];
+  messages[index] = { ...messages[index], content: message, createdAt: new Date().toISOString() };
+  commit({ messages, editingId: null, pending: true, error: null });
+  // 乐观插入、还没拿到库 id 的提问没有服务端记录，按普通提问重发即可
+  const editMessageId = isPersistedId(editingId) ? editingId : undefined;
+  await runStream(message, { editMessageId });
+}
+
+interface StreamOptions {
+  regenerate?: boolean;
+  /** 编辑重发：被改写的提问 id（库里的数字 id） */
+  editMessageId?: string;
+}
+
+async function runStream(message: string, options: StreamOptions = {}): Promise<void> {
   const runId = ++runSeq;
   const local = new AbortController();
   controller = local;
@@ -139,7 +196,8 @@ async function runStream(message: string, isRegenerate = false): Promise<void> {
         conversation_id: state.conversationId,
         doc_ids: null,
         web_mode: state.webMode,
-        regenerate: isRegenerate,
+        regenerate: options.regenerate ?? false,
+        edit_message_id: options.editMessageId ? Number(options.editMessageId) : undefined,
       },
       (event) => {
         if (runId === runSeq) handleEvent(event);
@@ -150,7 +208,8 @@ async function runStream(message: string, isRegenerate = false): Promise<void> {
     // 已被新轮取代：这一轮的失败不属于当前会话，碰状态会把新回答打断
     if (runId !== runSeq) return;
     if (local.signal.aborted) {
-      resetStream();
+      // 用户主动停止：已经收到的内容定稿成一条「已停止」回答，服务端同时也会落库
+      finishStopped();
     } else {
       commit({ error: error instanceof Error ? error.message : "请求失败" });
       endStream();
@@ -172,6 +231,8 @@ function handleEvent(event: StreamEvent): void {
     if (isNew) {
       created.emit(event.conversation_id);
     }
+  } else if (event.type === "user") {
+    adoptUserMessageId(String(event.message_id));
   } else if (event.type === "meta") {
     setStreamMeta(event.meta);
   } else if (event.type === "trace") {
@@ -189,23 +250,29 @@ function handleEvent(event: StreamEvent): void {
   }
 }
 
+/** 乐观插入的提问没有库 id；换成服务端 id 后，编辑重发才能定位这一条 */
+function adoptUserMessageId(messageId: string): void {
+  const index = lastUserIndex(state.messages);
+  if (index < 0 || state.messages[index].id === messageId) return;
+  const messages = [...state.messages];
+  messages[index] = { ...messages[index], id: messageId };
+  commit({ messages });
+}
+
 function finishReply(content: string): void {
-  const meta = getStreamMeta();
-  const trace = getStreamTrace();
   endStream(content);
   commit({
-    messages: [
-      ...state.messages,
-      {
-        id: crypto.randomUUID(),
-        role: "assistant",
-        content,
-        sources: meta?.sources ?? [],
-        route: meta?.route,
-        degraded: meta?.degraded ?? null,
-        steps: trace?.steps ?? [],
-      },
-    ],
+    messages: [...state.messages, toAssistantMessage(content, getStreamMeta(), getStreamTrace())],
+  });
+}
+
+/** 停止生成：一个字都没收到就不留空回答，提问会被保留，可以重试或编辑 */
+function finishStopped(): void {
+  const text = getStreamText();
+  endStream(text);
+  if (!text.trim()) return;
+  commit({
+    messages: [...state.messages, toAssistantMessage(text, getStreamMeta(), getStreamTrace(), true)],
   });
 }
 
@@ -229,6 +296,7 @@ export function newConversation(): void {
     isLoadingOlder: false,
     isLoadingConversation: false,
     usage: null,
+    editingId: null,
   });
 }
 
@@ -260,7 +328,7 @@ export async function loadConversation(convId: string): Promise<void> {
     controller?.abort();
     controller = null;
     resetStream();
-    commit({ pending: false });
+    commit({ pending: false, editingId: null });
   }
   if (state.conversationId === convId && state.messages.length) return;
 
@@ -281,6 +349,7 @@ export async function loadConversation(convId: string): Promise<void> {
       isLoadingOlder: false,
       isLoadingConversation: false,
       usage,
+      editingId: null,
     });
   } catch {
     if (loadId !== loadSeq) return;
@@ -293,19 +362,9 @@ export async function loadConversation(convId: string): Promise<void> {
       isLoadingOlder: false,
       isLoadingConversation: false,
       usage: null,
+      editingId: null,
     });
   }
-}
-
-function toMessage(row: MessageRow): Message {
-  return {
-    id: String(row.id),
-    role: row.role,
-    content: row.content,
-    route: row.route ?? undefined,
-    sources: Array.isArray(row.sources) ? row.sources : [],
-    steps: row.trace?.steps ?? [],
-  };
 }
 
 /** 向上翻页：用当前最早一条的 id 作游标 */

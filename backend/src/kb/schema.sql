@@ -73,7 +73,9 @@ CREATE TABLE IF NOT EXISTS messages (
   -- 思考/工具轨迹：前端折叠展示，也用于回看为什么走了某条路由
   trace jsonb,
   -- 单轮真实用量（意图识别 + agent 循环内各次调用合并），排查与后续按消息统计用
-  usage jsonb
+  usage jsonb,
+  -- 用户点「停止」时保留的半截回答：前端标「已停止」，重新生成会整条替换
+  stopped boolean NOT NULL DEFAULT false
 );
 CREATE INDEX IF NOT EXISTS messages_conv ON messages (conversation_id, id);
 

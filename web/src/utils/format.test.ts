@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@jest/globals";
 
-import { formatDuration, formatSize, formatTokens } from "./format";
+import { formatClock, formatDuration, formatSize, formatTokens } from "./format";
 
 describe("格式化工具", () => {
   it("formatSize 统一输出 KB 或 MB", () => {
@@ -20,5 +20,12 @@ describe("格式化工具", () => {
     expect(formatDuration(3_200)).toBe("3.2秒");
     expect(formatDuration(303_200)).toBe("5分钟3.2秒");
     expect(formatDuration(4_210_500)).toBe("1小时10分钟10.5秒");
+  });
+
+  it("formatClock 只保留时分，缺失或非法值返回空串", () => {
+    expect(formatClock(new Date(2026, 11, 10, 9, 5).toISOString())).toBe("09:05");
+    expect(formatClock(new Date(2026, 11, 10, 16, 48).toISOString())).toBe("16:48");
+    expect(formatClock(undefined)).toBe("");
+    expect(formatClock("不是时间")).toBe("");
   });
 });

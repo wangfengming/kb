@@ -1,0 +1,43 @@
+.turn {
+  align-self: flex-end;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  max-width: 72%;
+}
+
+/* 编辑态要一条稳定的宽输入框，不能被内容撑成一行窄条 */
+.turnEditing {
+  width: 72%;
+}
+
+.bubble {
+  max-width: 100%;
+  padding: var(--space-3) var(--space-4);
+  /* 右下角切平，指向发送者；其余三角给足圆角 */
+  border-radius: 18px 18px 4px 18px;
+  background: var(--accent-weak);
+  color: var(--ink);
+}
+
+/* 消息工具栏：默认不可见但占位；悬停气泡或工具栏本身、键盘焦点进入时淡入 */
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 26px;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.turn:hover .toolbar,
+.turn:focus-within .toolbar {
+  opacity: 1;
+}
+
+.time {
+  margin-right: var(--space-1);
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}

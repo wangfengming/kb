@@ -40,9 +40,17 @@ async def set_rewritten_query(message_id: int, rewritten: str) -> None:
 
 
 async def add_assistant_message(
-    conv_id: str, content: str, route: str, meta: dict, usage: dict
+    conv_id: str,
+    content: str,
+    route: str,
+    meta: dict,
+    usage: dict,
+    stopped: bool = False,
 ) -> None:
-    """助手消息与本轮用量同事务；消息写失败时不能把用量计入会话。"""
+    """助手消息与本轮用量同事务；消息写失败时不能把用量计入会话。
+
+    stopped=True 表示用户主动停止，content 是已经流出去的那一段。
+    """
     async with begin_conn() as conn:
         await conn.execute(
             insert(Message).values(
@@ -57,6 +65,7 @@ async def add_assistant_message(
                 trace=meta.get("trace"),
                 latency_ms=meta.get("latency_ms"),
                 usage=usage,
+                stopped=stopped,
             )
         )
         await conn.execute(_upsert_usage(conv_id, usage))
@@ -90,15 +99,19 @@ def _upsert_usage(conv_id: str, usage: dict) -> Insert:
     )
 
 
-async def load_history(conv_id: str, after_id: int = 0) -> list[dict]:
+async def load_history(conv_id: str, after_id: int = 0, before_id: int | None = None) -> list[dict]:
     """取摘要之后的消息，按时间正序返回。
 
     记忆差量已不在 messages 里，这里只剩一段 id 区间，反向索引扫描扫够条数就停。
+    before_id 给编辑用：新提问已经落库，历史要停在它之前，prompt 里只由本轮追加一次。
     """
+    conditions = [Message.conversation_id == conv_id, Message.id > after_id]
+    if before_id is not None:
+        conditions.append(Message.id < before_id)
     async with get_conn() as conn:
         result = await conn.execute(
             select(Message.id, Message.role, Message.content, Message.route)
-            .where(Message.conversation_id == conv_id, Message.id > after_id)
+            .where(*conditions)
             .order_by(Message.id.desc())
             .limit(HISTORY_LIMIT)
         )
@@ -171,15 +184,59 @@ async def load_usage(conv_id: str) -> dict | None:
     return dict(row._mapping) if row else None
 
 
-async def last_assistant_id(conv_id: str) -> int | None:
-    """最近一条助手消息的 id；重新生成时要把它替换掉。"""
+async def last_answer_id(conv_id: str) -> int | None:
+    """最后一条提问之后的回答 id；重新生成只替换这一条，不碰更早的轮次。
+
+    停止生成会留下没有回答的提问，此时返回 None，避免把上一轮的回答删掉。
+    """
     async with get_conn() as conn:
+        last_user = await conn.scalar(
+            select(func.max(Message.id)).where(
+                Message.conversation_id == conv_id, Message.role == "user"
+            )
+        )
         return await conn.scalar(
             select(Message.id)
-            .where(Message.conversation_id == conv_id, Message.role == "assistant")
+            .where(
+                Message.conversation_id == conv_id,
+                Message.role == "assistant",
+                Message.id > (last_user or 0),
+            )
             .order_by(Message.id.desc())
             .limit(1)
         )
+
+
+async def last_user_message_id(conv_id: str) -> int | None:
+    """最后一条提问的 id；编辑重发只允许改这一条。"""
+    async with get_conn() as conn:
+        return await conn.scalar(
+            select(Message.id)
+            .where(Message.conversation_id == conv_id, Message.role == "user")
+            .order_by(Message.id.desc())
+            .limit(1)
+        )
+
+
+async def replace_turn(conv_id: str, message_id: int, content: str) -> int:
+    """删掉这条提问及其后的回答，再写入新提问；同一事务，取消不会留下空洞。"""
+    async with begin_conn() as conn:
+        await conn.execute(
+            delete(Message).where(Message.conversation_id == conv_id, Message.id >= message_id)
+        )
+        new_id = await conn.scalar(
+            insert(Message)
+            .values(
+                conversation_id=conv_id,
+                role="user",
+                content=content,
+                rewritten_query=None,
+            )
+            .returning(Message.id)
+        )
+        # INSERT ... RETURNING 必然回一行；None 只可能是驱动异常
+        assert new_id is not None
+        return int(new_id)
 
 
 async def delete_message(message_id: int) -> None:
@@ -201,6 +258,7 @@ async def list_messages(conv_id: str, limit: int = 200) -> list[Row]:
                 Message.trace,
                 Message.latency_ms,
                 Message.created_at,
+                Message.stopped,
             )
             .where(Message.conversation_id == conv_id)
             .order_by(Message.id.desc())
@@ -225,6 +283,7 @@ async def list_messages_before(conv_id: str, before_id: int | None, limit: int) 
                 Message.trace,
                 Message.latency_ms,
                 Message.created_at,
+                Message.stopped,
             )
             .where(*conditions)
             .order_by(Message.id.desc())

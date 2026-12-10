@@ -8,7 +8,8 @@
 - 现象：界面显示「查看 1703 条引用」，实际只有 6 条。
 - 根因：asyncpg 默认把 `jsonb` 读成 `str`；前端 `sources.length` 取到的是字符串长度。
 - 检查点：任何跨进程传递的 `jsonb` / 数组字段；用 `length`、`map`、`[0]` 之前先确认类型。
-- 修法：连接池 `init` 里注册 `jsonb` 编解码器（同时给 encoder 和 decoder），写入侧直接传对象；前端用 `Array.isArray` 兜底。
+- 修法：写入走 SQLAlchemy 的 JSONB 列，编解码由驱动层完成，写入侧直接传对象；
+  仍用 asyncpg 原生连接的地方要在池 `init` 里注册 codec（encoder 与 decoder 都要）。前端用 `Array.isArray` 兜底。
 
 ### 2. 带工具调用的轮次，正文不流式
 - 来源：实际发生

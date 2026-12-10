@@ -5,7 +5,7 @@ import cx from "classnames";
 import { PanelIcon } from "@/icons/PanelIcon";
 import { PlusIcon } from "@/icons/PlusIcon";
 import { SearchIcon } from "@/icons/SearchIcon";
-import { showDialog } from "@/utils/showDialog";
+import { showDialog } from "@/components/Dialog";
 import { groupByTime } from "../../utils";
 import {
   deleteConversationById,

@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef } from "react";
 
 import cx from "classnames";
-import { settleDialog, useDialogRequest } from "@/utils/showDialog";
+
+import { settleDialog, useDialogRequest } from "./showDialog";
 
 import styles from "./DialogHost.module.scss";
 
@@ -10,11 +11,15 @@ const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabi
 export function DialogHost() {
   const request = useDialogRequest();
   const cardRef = useRef<HTMLDivElement>(null);
+  const confirmRef = useRef<HTMLButtonElement>(null);
   const titleId = useId();
+  const descriptionId = useId();
 
   useEffect(() => {
     if (!request) return;
     const previous = document.activeElement as HTMLElement | null;
+    // 连续弹窗时 DOM 复用，焦点可能停在弹窗外的触发元素上，每次换请求都拉回弹窗
+    confirmRef.current?.focus();
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
@@ -50,18 +55,23 @@ export function DialogHost() {
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
+        aria-describedby={request.description ? descriptionId : undefined}
         onMouseDown={(event) => event.stopPropagation()}
       >
         <h2 id={titleId} className={styles.title}>
           {request.title}
         </h2>
-        {request.description && <p className={styles.description}>{request.description}</p>}
+        {request.description && (
+          <p id={descriptionId} className={styles.description}>
+            {request.description}
+          </p>
+        )}
         <div className={styles.actions}>
           <button className={styles.cancel} onClick={() => settleDialog(false)}>
             {request.cancelText ?? "取消"}
           </button>
           <button
-            autoFocus
+            ref={confirmRef}
             className={cx(styles.confirm, request.danger && styles.danger)}
             onClick={() => settleDialog(true)}
           >

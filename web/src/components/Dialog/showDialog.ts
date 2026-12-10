@@ -10,13 +10,8 @@ export interface DialogOptions {
   danger?: boolean;
 }
 
-export interface DialogRequest extends DialogOptions {
-  id: number;
-}
-
-let current: DialogRequest | null = null;
+let current: DialogOptions | null = null;
 let resolveCurrent: ((confirmed: boolean) => void) | null = null;
-let seq = 0;
 const changes = createEmitter();
 
 const read = () => current;
@@ -26,13 +21,13 @@ export function showDialog(options: DialogOptions): Promise<boolean> {
   // 上一个还挂着就按取消处理，避免 Promise 永久未决
   resolveCurrent?.(false);
   return new Promise<boolean>((resolve) => {
-    current = { ...options, id: ++seq };
+    current = { ...options };
     resolveCurrent = resolve;
     changes.emit();
   });
 }
 
-export function useDialogRequest(): DialogRequest | null {
+export function useDialogRequest(): DialogOptions | null {
   return useSyncExternalStore(changes.subscribe, read);
 }
 

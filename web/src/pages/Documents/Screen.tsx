@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import { showDialog } from "@/utils/showDialog";
+import { showDialog } from "@/components/Dialog";
 
 import { DocumentRow } from "./components/DocumentList/DocumentRow";
 import { UploadZone } from "./components/DocumentList/UploadZone";

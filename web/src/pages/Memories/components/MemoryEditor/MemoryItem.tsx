@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 
 import cx from "classnames";
 import type { MemoryRow } from "@/api/types";
-import { showDialog } from "@/utils/showDialog";
+import { showDialog } from "@/components/Dialog";
 
 import { removeMemory, saveMemory, setPinned } from "../../store";
 import { formatMoment, KIND_LABELS } from "../../utils";

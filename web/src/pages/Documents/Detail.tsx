@@ -5,7 +5,7 @@ import cx from "classnames";
 import { getDocument, getDocumentContent, listChunks } from "@/api/client";
 import type { Chunk, Doc, DocumentContent } from "@/api/types";
 import { Markdown } from "@/components/Markdown/Markdown";
-import { showDialog } from "@/utils/showDialog";
+import { showDialog } from "@/components/Dialog";
 
 import { DocMetaLine } from "./components/DocumentDetail/DocMetaLine";
 import { DocumentBody } from "./components/DocumentDetail/DocumentBody";

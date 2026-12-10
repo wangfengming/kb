@@ -21,6 +21,7 @@ tmp/
 node_modules/
 web/dist/
 web/.vite/
+web/coverage/
 .pnpm-debug.log*
 npm-debug.log*
 

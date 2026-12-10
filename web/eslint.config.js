@@ -32,12 +32,14 @@ export default tseslint.config(
       "react-hooks/exhaustive-deps": "error",
     },
   },
-  // React Hooks 7 对“effect 里同步重置 / 发起请求前清理旧状态”的既有写法存在误报；
-  // 只在这两个文件关闭，避免全局削弱规则。
   {
-    files: ["src/pages/Chat/Screen.tsx", "src/pages/Chat/components/SearchDialog.tsx"],
+    files: ["**/*.cjs"],
+    languageOptions: {
+      sourceType: "commonjs",
+      globals: { module: "readonly", require: "readonly", exports: "readonly" },
+    },
     rules: {
-      "react-hooks/set-state-in-effect": "off",
+      "@typescript-eslint/no-require-imports": "off",
     },
   },
   prettier,

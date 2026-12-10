@@ -1,23 +1,73 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
-import { searchConversations } from "../conversations";
-import type { ConversationRow } from "@/api/types";
 import cx from "classnames";
+import type { ConversationRow } from "@/api/types";
+import { searchConversations } from "../conversations";
 import styles from "./SearchDialog.module.scss";
 
 interface Props {
   onClose: () => void;
 }
 
+/** 一次搜索的展示状态；把结果、加载、错误、选中项合成一个状态，输入事件可以原子更新 */
+interface SearchState {
+  items: ConversationRow[];
+  isLoading: boolean;
+  hasError: boolean;
+  activeIndex: number;
+}
+
+const EMPTY_SEARCH: SearchState = { items: [], isLoading: false, hasError: false, activeIndex: -1 };
+
 /** 搜索会话：输入即查后端，命中消息内容时带回摘要 */
 export function SearchDialog({ onClose }: Props) {
   const navigate = useNavigate();
   const [keyword, setKeyword] = useState("");
-  const [items, setItems] = useState<ConversationRow[]>([]);
-  const [isLoading, setIsLoading] = useState(false);
-  const [hasError, setHasError] = useState(false);
-  const [activeIndex, setActiveIndex] = useState(-1);
+  const [search, setSearch] = useState<SearchState>(EMPTY_SEARCH);
+  const timerRef = useRef<number | null>(null);
+  const requestSeqRef = useRef(0);
+
+  function clearScheduledSearch(): void {
+    if (timerRef.current === null) return;
+    clearTimeout(timerRef.current);
+    timerRef.current = null;
+  }
+
+  function scheduleSearch(query: string): void {
+    const requestSeq = ++requestSeqRef.current;
+    // 保留上一份结果，避免每个字符都把列表闪成空白；请求期间不允许 Enter 打开旧结果。
+    setSearch((current) => ({ ...current, isLoading: true, hasError: false, activeIndex: -1 }));
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      void searchConversations(query)
+        .then((rows) => {
+          if (requestSeq !== requestSeqRef.current) return;
+          setSearch({
+            items: rows,
+            isLoading: false,
+            hasError: false,
+            activeIndex: rows.length ? 0 : -1,
+          });
+        })
+        .catch(() => {
+          if (requestSeq !== requestSeqRef.current) return;
+          setSearch({ ...EMPTY_SEARCH, hasError: true });
+        });
+    }, 200);
+  }
+
+  function changeKeyword(value: string): void {
+    setKeyword(value);
+    clearScheduledSearch();
+    const query = value.trim();
+    if (!query) {
+      requestSeqRef.current += 1;
+      setSearch(EMPTY_SEARCH);
+      return;
+    }
+    scheduleSearch(query);
+  }
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -27,39 +77,13 @@ export function SearchDialog({ onClose }: Props) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose]);
 
-  useEffect(() => {
-    const trimmed = keyword.trim();
-    if (!trimmed) {
-      setItems([]);
-      setActiveIndex(-1);
-      setHasError(false);
-      return;
-    }
-    let cancelled = false;
-    const timer = window.setTimeout(() => {
-      setIsLoading(true);
-      setHasError(false);
-      void searchConversations(trimmed)
-        .then((rows) => {
-          if (cancelled) return;
-          setItems(rows);
-          setActiveIndex(rows.length ? 0 : -1);
-        })
-        .catch(() => {
-          if (cancelled) return;
-          setItems([]);
-          setActiveIndex(-1);
-          setHasError(true);
-        })
-        .finally(() => {
-          if (!cancelled) setIsLoading(false);
-        });
-    }, 200);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [keyword]);
+  useEffect(
+    () => () => {
+      requestSeqRef.current += 1;
+      clearScheduledSearch();
+    },
+    [],
+  );
 
   function open(row: ConversationRow): void {
     navigate(`/chat/${row.id}`);
@@ -67,13 +91,14 @@ export function SearchDialog({ onClose }: Props) {
   }
 
   function onKeyDown(event: React.KeyboardEvent<HTMLInputElement>): void {
+    const { activeIndex, items } = search;
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      setActiveIndex((index) => Math.min(index + 1, items.length - 1));
+      setSearch({ ...search, activeIndex: Math.min(activeIndex + 1, items.length - 1) });
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      setActiveIndex((index) => Math.max(index - 1, 0));
-    } else if (event.key === "Enter" && activeIndex >= 0) {
+      setSearch({ ...search, activeIndex: Math.max(activeIndex - 1, 0) });
+    } else if (event.key === "Enter" && activeIndex >= 0 && !search.isLoading) {
       event.preventDefault();
       open(items[activeIndex]);
     }
@@ -94,7 +119,7 @@ export function SearchDialog({ onClose }: Props) {
             className={styles.input}
             placeholder="搜索会话"
             value={keyword}
-            onChange={(event) => setKeyword(event.target.value)}
+            onChange={(event) => changeKeyword(event.target.value)}
             onKeyDown={onKeyDown}
           />
           <button className={styles.close} aria-label="关闭搜索" onClick={onClose}>
@@ -104,15 +129,18 @@ export function SearchDialog({ onClose }: Props) {
 
         <div className={styles.results}>
           {!keyword.trim() && <p className={styles.hint}>输入关键词，搜索会话标题与消息内容。</p>}
-          {keyword.trim() && !isLoading && hasError && <p className={styles.hint}>搜索失败，请稍后重试。</p>}
-          {keyword.trim() && !isLoading && !hasError && items.length === 0 && (
+          {keyword.trim() && search.isLoading && <p className={styles.hint}>正在搜索…</p>}
+          {keyword.trim() && !search.isLoading && search.hasError && (
+            <p className={styles.hint}>搜索失败，请稍后重试。</p>
+          )}
+          {keyword.trim() && !search.isLoading && !search.hasError && search.items.length === 0 && (
             <p className={styles.hint}>没有匹配的会话。</p>
           )}
-          {items.map((item, index) => (
+          {search.items.map((item, index) => (
             <button
               key={item.id}
-              className={cx(styles.result, index === activeIndex && styles.resultActive)}
-              onMouseEnter={() => setActiveIndex(index)}
+              className={cx(styles.result, index === search.activeIndex && styles.resultActive)}
+              onMouseEnter={() => setSearch({ ...search, activeIndex: index })}
               onClick={() => open(item)}
             >
               <span className={styles.avatar} aria-hidden="true">

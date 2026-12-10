@@ -1,18 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
-import type { Source } from "@/api/types";
+import cx from "classnames";
 import { PanelIcon } from "@/icons/PanelIcon";
 import { PlusIcon } from "@/icons/PlusIcon";
 import { SearchIcon } from "@/icons/SearchIcon";
-import cx from "classnames";
 
 import { ChatSidebar } from "./components/ChatSidebar";
+import { ConversationBody } from "./components/ConversationBody";
 import { Composer } from "./components/Composer";
 import { MessageList } from "./components/MessageList";
 import { SearchDialog } from "./components/SearchDialog";
-import { SourcePanel } from "./components/SourcePanel";
-import { TurnIndicator } from "./components/TurnIndicator";
 import {
   loadConversation,
   loadHealth,
@@ -29,8 +27,6 @@ import { hasTextSelection } from "./utils";
 import styles from "./Screen.module.scss";
 
 const SIDEBAR_KEY = "kb.chat.sidebarOpen";
-/** 离底部多少像素内算「跟随新内容」，超过就是用户在往上翻 */
-const FOLLOW_SLACK = 80;
 /** 「还没和任何地址同步过」的哨兵；用 undefined 会和「地址没有 id」撞车 */
 const UNSYNCED = Symbol("unsynced");
 
@@ -52,13 +48,11 @@ export function ChatScreen() {
     error,
     webMode,
     isWebSearchAvailable,
-    conversationId,
     hasOlder,
     isLoadingOlder,
     isLoadingConversation,
     usage,
   } = useChat();
-  const [sources, setSources] = useState<Source[] | null>(null);
   const [isSidebarOpen, setIsSidebarOpen] = useState(readSidebarOpen);
   const [isSearching, setIsSearching] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -67,8 +61,7 @@ export function ChatScreen() {
   /** 已经加载到内存里的会话 id；用来区分「地址变了要拉」和「刚创建、已在内存」 */
   const loadedConvRef = useRef<string | null | typeof UNSYNCED>(UNSYNCED);
 
-  const showSources = useCallback((next: Source[]) => setSources(next), []);
-  const closeSources = useCallback(() => setSources(null), []);
+  const conversationKey = convId ?? null;
   const handleRegenerate = useCallback(() => {
     void regenerate();
   }, []);
@@ -78,16 +71,6 @@ export function ChatScreen() {
     void sendMessage(text);
   }, []);
   const isEmpty = messages.length === 0 && !pending && !isLoadingConversation;
-
-  useEffect(() => {
-    const node = scrollRef.current;
-    if (!node) return;
-    const onScroll = (): void => {
-      followRef.current = node.scrollHeight - node.scrollTop - node.clientHeight < FOLLOW_SLACK;
-    };
-    node.addEventListener("scroll", onScroll, { passive: true });
-    return () => node.removeEventListener("scroll", onScroll);
-  }, []);
 
   useEffect(() => {
     void loadHealth();
@@ -114,15 +97,14 @@ export function ChatScreen() {
     [navigate],
   );
 
-  // 切换会话后落到最新一条，和大多数聊天应用一致
+  // 地址是路由事件；等会话加载结束后再落到底部，避免两个会话消息数相同导致漏滚。
   useEffect(() => {
-    // 引用面板属于上一轮回答，换会话就收起，别让旧引用挂在新会话上
-    setSources(null);
+    if (isLoadingConversation) return;
     const node = scrollRef.current;
     if (!node) return;
     followRef.current = true;
     node.scrollTop = node.scrollHeight;
-  }, [conversationId]);
+  }, [convId, isLoadingConversation]);
 
   // 新消息落库后跟随到底；用户往上翻或正在选中文本时不打断
   useEffect(() => {
@@ -174,8 +156,13 @@ export function ChatScreen() {
           <h1 className={styles.title}>{titleOf(messages)}</h1>
         </header>
 
-        <div className={cx(styles.body, isEmpty && styles.emptyState)}>
-          <div className={styles.column}>
+        <ConversationBody
+          conversationId={conversationKey}
+          messages={messages}
+          scrollRef={scrollRef}
+          followRef={followRef}
+          isEmpty={isEmpty}
+          messageList={(showSources) => (
             <MessageList
               messages={messages}
               onShowSources={showSources}
@@ -188,26 +175,27 @@ export function ChatScreen() {
               isPending={pending}
               isLoading={isLoadingConversation}
             />
-            {error && (
-              <p className={styles.error} role="alert">
-                {error}
-              </p>
-            )}
-            <Composer
-              isPending={pending}
-              isLoading={isLoadingConversation}
-              isWebSearchAvailable={isWebSearchAvailable}
-              webMode={webMode}
-              usage={usage}
-              onSend={handleSend}
-              onStop={stopStreaming}
-              onWebModeChange={setWebMode}
-            />
-          </div>
-          {/* 换会话重置当前轮；同一会话加载更早消息时保持当前阅读位置 */}
-          {!sources && <TurnIndicator key={conversationId ?? "new"} messages={messages} scrollRef={scrollRef} />}
-          {sources && <SourcePanel sources={sources} onClose={closeSources} />}
-        </div>
+          )}
+          footer={
+            <>
+              {error && (
+                <p className={styles.error} role="alert">
+                  {error}
+                </p>
+              )}
+              <Composer
+                isPending={pending}
+                isLoading={isLoadingConversation}
+                isWebSearchAvailable={isWebSearchAvailable}
+                webMode={webMode}
+                usage={usage}
+                onSend={handleSend}
+                onStop={stopStreaming}
+                onWebModeChange={setWebMode}
+              />
+            </>
+          }
+        />
       </div>
 
       {isSearching && <SearchDialog onClose={() => setIsSearching(false)} />}

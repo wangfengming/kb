@@ -1,5 +1,6 @@
 export default {
   testEnvironment: "jsdom",
+  setupFiles: ["<rootDir>/jest.setup.cjs"],
   testMatch: ["<rootDir>/src/**/*.test.{ts,tsx}"],
   transform: {
     "^.+\\.tsx?$": ["ts-jest", { tsconfig: "tsconfig.test.json" }],

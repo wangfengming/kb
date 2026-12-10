@@ -1,11 +1,10 @@
 import { memo, useState } from "react";
 
-import type { Source } from "@/api/types";
+import cx from "classnames";
 import { Markdown } from "@/components/Markdown";
 import { CopyIcon } from "@/icons/CopyIcon";
 import { LayersIcon } from "@/icons/LayersIcon";
 import { RefreshIcon } from "@/icons/RefreshIcon";
-import cx from "classnames";
 
 import type { Message } from "../store";
 import { ROUTE_LABEL } from "../utils";
@@ -14,7 +13,7 @@ import styles from "./MessageBubble.module.scss";
 
 interface Props {
   message: Message;
-  onShowSources: (sources: Source[]) => void;
+  onShowSources: (messageId: string) => void;
   onRegenerate?: () => void;
 }
 
@@ -48,7 +47,7 @@ export const MessageBubble = memo(function MessageBubble({ message, onShowSource
       <Markdown text={message.content} />
       <div className={styles.actions}>
         {sources.length > 0 && (
-          <button className={styles.cite} onClick={() => onShowSources(sources)}>
+          <button className={styles.cite} onClick={() => onShowSources(message.id)}>
             <LayersIcon />
             {sources.length} 条引用
           </button>

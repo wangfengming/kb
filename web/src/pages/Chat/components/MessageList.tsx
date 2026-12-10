@@ -1,7 +1,5 @@
 import type { RefObject } from "react";
 
-import type { Source } from "@/api/types";
-
 import type { Message } from "../store";
 import { MessageBubble } from "./MessageBubble";
 import { StreamingBubble } from "./StreamingBubble";
@@ -9,7 +7,7 @@ import styles from "./MessageList.module.scss";
 
 interface Props {
   messages: Message[];
-  onShowSources: (sources: Source[]) => void;
+  onShowSources: (messageId: string) => void;
   scrollRef: RefObject<HTMLDivElement | null>;
   /** 用户是否停在底部；滚上去看历史时流式内容不再把视图拽回来 */
   followRef: RefObject<boolean>;

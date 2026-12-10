@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator
+from typing import Any
 
 import httpx
 from sqlalchemy import text
@@ -43,7 +44,11 @@ async def _get_client() -> httpx.AsyncClient:
     global _client
     if _client is None:
         _client = httpx.AsyncClient(
-            base_url=settings.elasticsearch_url.rstrip("/"), timeout=settings.es_search_timeout_s
+            base_url=settings.elasticsearch_url.rstrip("/"),
+            timeout=settings.es_search_timeout_s,
+            # trust_env 默认会读 HTTP_PROXY/ALL_PROXY：本机设了代理时，ES 请求会被
+            # 转发到代理，启动对账直接失败。ES 是本地/内网地址，不该走系统代理。
+            trust_env=False,
         )
     return _client
 
@@ -56,11 +61,37 @@ async def close() -> None:
         _client = None
 
 
+# ES 重启后池里可能留着已断的连接：换一条重发一次就成功。
+# 只重试连接层错误；超时不重试，否则一轮问答的等待会翻倍。
+_SEND_ATTEMPTS = 2
+
+
+async def _request(
+    client: httpx.AsyncClient, method: str, url: str, **kwargs: Any
+) -> httpx.Response:
+    """发一次 ES 请求；断连、协议错这类连接层失败换一条连接重试一次。
+
+    只给幂等调用用：建索引（PUT /{index}）对已存在索引返回 400，重放会把
+    成功变成失败，所以那条路径仍走裸 client 调用。
+    """
+    attempts = 0
+    while True:
+        attempts += 1
+        try:
+            return await client.request(method, url, **kwargs)
+        except httpx.TimeoutException:
+            raise
+        except httpx.TransportError as exc:
+            if attempts >= _SEND_ATTEMPTS:
+                raise
+            log.warning("ES %s %s 连接异常，换一条连接重试：%s", method, url, exc)
+
+
 async def ensure_index() -> None:
     """等 ES 就绪、建索引，再按 PG 对账；两切片数不一致时全量重建。"""
     client = await _get_client()
     await _wait_ready(client)
-    if (await client.head(f"/{settings.es_index}")).status_code == 404:
+    if (await _request(client, "HEAD", f"/{settings.es_index}")).status_code == 404:
         resp = await client.put(
             f"/{settings.es_index}", json=INDEX_BODY, timeout=settings.es_write_timeout_s
         )
@@ -111,7 +142,9 @@ async def remove_document(doc_id: str) -> None:
 async def _delete_by_query(query: dict) -> None:
     """按查询删文档并立即刷新；索引不存在时视为已清空。"""
     client = await _get_client()
-    resp = await client.post(
+    resp = await _request(
+        client,
+        "POST",
         f"/{settings.es_index}/_delete_by_query",
         params={"refresh": "true", "conflicts": "proceed"},
         json={"query": query},
@@ -138,7 +171,7 @@ async def search(query: str, doc_ids: list[str] | None, limit: int) -> list[tupl
             }
         },
     }
-    resp = await client.post(f"/{settings.es_index}/_search", json=body)
+    resp = await _request(client, "POST", f"/{settings.es_index}/_search", json=body)
     resp.raise_for_status()
     return [(int(hit["_id"]), float(hit["_score"])) for hit in resp.json()["hits"]["hits"]]
 
@@ -179,7 +212,7 @@ async def _wait_ready(client: httpx.AsyncClient, timeout: float = 30.0) -> None:
 async def _rebuild_if_stale(conn: AsyncConnection) -> None:
     """ES 与 PG 的 ready 切片数不一致就重建；两边都按同一条件统计。"""
     client = await _get_client()
-    es_count = (await client.post(f"/{settings.es_index}/_count")).json()["count"]
+    es_count = (await _request(client, "POST", f"/{settings.es_index}/_count")).json()["count"]
     pg_count = await conn.scalar(
         text(
             """SELECT count(*) FROM chunks c JOIN documents d ON d.id = c.doc_id
@@ -222,7 +255,9 @@ async def _bulk(rows: list[tuple[int, str, str, int]]) -> None:
     for chunk_id, doc_id, chunk_text, version in rows:
         lines.append(json.dumps({"index": {"_id": chunk_id}}))
         lines.append(json.dumps({"doc_id": doc_id, "text": chunk_text, "version": version}))
-    resp = await client.post(
+    resp = await _request(
+        client,
+        "POST",
         f"/{settings.es_index}/_bulk",
         params={"refresh": "wait_for"},
         content=("\n".join(lines) + "\n").encode(),

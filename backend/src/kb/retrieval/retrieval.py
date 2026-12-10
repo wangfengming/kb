@@ -17,13 +17,22 @@ from kb.retrieval import es_index
 
 log = logging.getLogger(__name__)
 
-# ES 只存正文，parent_text 与状态仍在 PG：命中后按 id 回表，一次查询补齐
+# ES 只存正文，parent_text 与状态仍在 PG：命中后按 id 回表，一次查询补齐。
+# 文档范围拆成两条 SQL：`(参数 IS NULL OR ...)` 在通用计划下让 doc_id 不可索引化，
+# 也拿不到选择性估算；两条各自成计划，值仍全部走绑定参数。
 HYDRATE_SQL = """
 SELECT c.id, c.doc_id, d.name AS doc_name, c.page, c.heading_path, c.text, c.parent_text
 FROM chunks c JOIN documents d ON d.id = c.doc_id
 WHERE c.id = ANY(CAST(:ids AS bigint[]))
   AND d.status = 'ready'
-  AND (CAST(:doc_ids AS uuid[]) IS NULL OR c.doc_id = ANY(CAST(:doc_ids AS uuid[])))
+"""
+
+HYDRATE_SQL_BY_DOCS = """
+SELECT c.id, c.doc_id, d.name AS doc_name, c.page, c.heading_path, c.text, c.parent_text
+FROM chunks c JOIN documents d ON d.id = c.doc_id
+WHERE c.id = ANY(CAST(:ids AS bigint[]))
+  AND d.status = 'ready'
+  AND c.doc_id = ANY(CAST(:doc_ids AS uuid[]))
 """
 
 VECTOR_SQL = """
@@ -32,10 +41,29 @@ SELECT c.id, c.doc_id, d.name AS doc_name, c.page, c.heading_path, c.text, c.par
 FROM chunks c JOIN documents d ON d.id = c.doc_id
 WHERE c.embedding IS NOT NULL
   AND d.status = 'ready'
-  AND (CAST(:doc_ids AS uuid[]) IS NULL OR c.doc_id = ANY(CAST(:doc_ids AS uuid[])))
 ORDER BY c.embedding <=> CAST(:vec AS halfvec)
 LIMIT :limit
 """
+
+VECTOR_SQL_BY_DOCS = """
+SELECT c.id, c.doc_id, d.name AS doc_name, c.page, c.heading_path, c.text, c.parent_text,
+       1 - (c.embedding <=> CAST(:vec AS halfvec)) AS similarity
+FROM chunks c JOIN documents d ON d.id = c.doc_id
+WHERE c.embedding IS NOT NULL
+  AND d.status = 'ready'
+  AND c.doc_id = ANY(CAST(:doc_ids AS uuid[]))
+ORDER BY c.embedding <=> CAST(:vec AS halfvec)
+LIMIT :limit
+"""
+
+
+def _doc_scoped_sql(
+    doc_ids: list[str] | None, plain: str, scoped: str
+) -> tuple[str, dict[str, object]]:
+    """没限定文档时用不带过滤的 SQL；显式空列表由调用方提前返回。"""
+    if doc_ids is None:
+        return plain, {}
+    return scoped, {"doc_ids": doc_ids}
 
 
 @dataclass
@@ -74,11 +102,12 @@ async def hydrate_hits(
     conn: AsyncConnection, matches: list[tuple[int, float]], doc_ids: list[str] | None
 ) -> list[Hit]:
     """按 ES 的命中顺序回表补正文；ES 里残留的失效切片直接丢弃。"""
-    if not matches:
+    if not matches or (doc_ids is not None and not doc_ids):
         return []
+    sql, extra = _doc_scoped_sql(doc_ids, HYDRATE_SQL, HYDRATE_SQL_BY_DOCS)
     result = await conn.execute(
-        text(HYDRATE_SQL),
-        {"ids": [chunk_id for chunk_id, _ in matches], "doc_ids": doc_ids},
+        text(sql),
+        {"ids": [chunk_id for chunk_id, _ in matches], **extra},
     )
     by_id = {row.id: row for row in result.fetchall()}
     return [_hit(by_id[chunk_id], score) for chunk_id, score in matches if chunk_id in by_id]
@@ -88,14 +117,13 @@ async def vector_search(
     conn: AsyncConnection, vec: list[float], doc_ids: list[str] | None, limit: int
 ) -> list[Hit]:
     """向量召回；过滤条件会削弱 HNSW，需放开迭代扫描。"""
+    if doc_ids is not None and not doc_ids:
+        return []
+    sql, extra = _doc_scoped_sql(doc_ids, VECTOR_SQL, VECTOR_SQL_BY_DOCS)
     literal = "[" + ",".join(f"{value:.6f}" for value in vec) + "]"
     async with conn.begin():
         await conn.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
-        rows = (
-            await conn.execute(
-                text(VECTOR_SQL), {"vec": literal, "doc_ids": doc_ids, "limit": limit}
-            )
-        ).fetchall()
+        rows = (await conn.execute(text(sql), {"vec": literal, "limit": limit, **extra})).fetchall()
     return [_hit(row, float(row.similarity)) for row in rows]
 
 

@@ -99,6 +99,22 @@ async def main() -> None:
         hits = await retrieval.vector_search(conn, _vec(0.9), None, 3)
     assert any(hit.doc_id == doc_id for hit in hits), hits
 
+    # 限定文档范围：向量与回表都只返回该文档；空 doc_ids 直接返回空，不发查询
+    async with engine.connect() as conn:
+        scoped = await retrieval.vector_search(conn, _vec(0.9), [doc_id], 3)
+    assert scoped and all(hit.doc_id == doc_id for hit in scoped), scoped
+    async with engine.connect() as conn:
+        assert await retrieval.vector_search(conn, _vec(0.9), [], 3) == []
+
+    chunk_ids = [chunk_id for chunk_id, _ in indexed]
+    async with engine.connect() as conn:
+        hydrated = await retrieval.hydrate_hits(
+            conn, [(chunk_id, 1.0) for chunk_id in chunk_ids], [doc_id]
+        )
+        assert len(hydrated) == len(chunk_ids), hydrated
+        other = str(uuid.uuid4())
+        assert await retrieval.hydrate_hits(conn, [(chunk_ids[0], 1.0)], [other]) == []
+
     bumped = await doc_db.bump_version(doc_id)
     assert bumped.status == "pending"
     assert await doc_db.load_version(doc_id) == version + 1

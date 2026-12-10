@@ -32,8 +32,10 @@ class _FakeConn:
 
     def __init__(self, rows: list[dict]) -> None:
         self.rows = rows
+        self.calls: list[tuple[str, dict[str, object]]] = []
 
     async def execute(self, stmt: object, params: dict | None = None) -> "_FakeResult":
+        self.calls.append((str(stmt), params or {}))
         return _FakeResult(self.rows)
 
     def begin(self) -> "_FakeTx":
@@ -223,6 +225,49 @@ def test_keyword_search_drops_chunks_missing_in_pg(monkeypatch):
     hits = asyncio.run(retrieval.keyword_search(conn, "q", None, 5))
 
     assert [hit.id for hit in hits] == [1]
+
+
+def test_hydrate_sql_drops_doc_filter_without_scope():
+    """没限定文档时不带 doc_id 条件，参数里也不该出现 doc_ids。"""
+    conn = _FakeConn([_row(1, "a")])
+    asyncio.run(retrieval.hydrate_hits(conn, [(1, 1.0)], None))
+
+    sql, params = conn.calls[0]
+    assert "doc_id = ANY" not in sql
+    assert "doc_ids" not in params
+
+
+def test_hydrate_sql_binds_doc_ids_only_when_scoped():
+    conn = _FakeConn([_row(1, "a")])
+    asyncio.run(retrieval.hydrate_hits(conn, [(1, 1.0)], ["doc-a"]))
+
+    sql, params = conn.calls[0]
+    assert "c.doc_id = ANY(CAST(:doc_ids AS uuid[]))" in sql
+    assert params["doc_ids"] == ["doc-a"]
+
+
+def test_empty_doc_ids_short_circuits_without_query():
+    """显式空 doc_ids 表示限定到零篇：不查库，也不空转一次 HNSW 扫描。"""
+    conn = _FakeConn([])
+
+    assert asyncio.run(retrieval.hydrate_hits(conn, [(1, 1.0)], [])) == []
+    assert asyncio.run(retrieval.vector_search(conn, [0.1, 0.2], [], 5)) == []
+    assert conn.calls == []
+
+
+def test_vector_sql_switches_on_doc_scope():
+    """限定了文档才带 doc_id 条件，好让 planner 用上 chunks_doc。"""
+    conn = _FakeConn([_vec_row(1, "a", 0.9)])
+    asyncio.run(retrieval.vector_search(conn, [0.1], None, 5))
+    sql, params = conn.calls[-1]
+    assert "doc_id = ANY" not in sql
+    assert "doc_ids" not in params
+
+    conn = _FakeConn([_vec_row(1, "a", 0.9)])
+    asyncio.run(retrieval.vector_search(conn, [0.1], ["doc-a"], 5))
+    sql, params = conn.calls[-1]
+    assert "c.doc_id = ANY(CAST(:doc_ids AS uuid[]))" in sql
+    assert params["doc_ids"] == ["doc-a"]
 
 
 def test_union_keeps_rrf_and_vector_hits_without_duplicates():

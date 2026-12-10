@@ -12,6 +12,11 @@ class Settings(BaseSettings):
     redis_url: str = "redis://127.0.0.1:6379/0"
     data_dir: Path = Path("var")
 
+    # Redis 连接池：单条命令读超时、每进程连接上限、空闲连接复用前的探活间隔
+    redis_socket_timeout_s: float = 5.0
+    redis_max_connections: int = 10
+    redis_health_check_interval_s: int = 30
+
     # 检索参数：默认预取证据后只生成一次；rerank 只在候选足够多时兜底
     embed_top_k: int = 50
     keyword_top_k: int = 50

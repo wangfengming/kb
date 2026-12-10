@@ -3,8 +3,6 @@
 import logging
 from contextlib import asynccontextmanager
 
-from arq import create_pool
-from arq.connections import RedisSettings
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -12,9 +10,9 @@ from fastapi.responses import JSONResponse
 from kb import providers
 from kb.chat.api import router as chat_router
 from kb.common import api as common_api
-from kb.common.config import settings
 from kb.common.db import close_engine, wait_for_db
 from kb.common.errors import NotFound, Rejected
+from kb.common.redis import create_redis
 from kb.documents.api import router as documents_router
 from kb.memory.api import router as memory_router
 from kb.retrieval import es_index
@@ -27,18 +25,19 @@ async def lifespan(app: FastAPI):
     """启动时建表并连 Redis，退出时释放连接。"""
     await wait_for_db()
     await es_index.ensure_index()
-    app.state.redis = await create_pool(RedisSettings.from_dsn(settings.redis_url))
+    app.state.redis = await create_redis()
     try:
         yield
     finally:
         # 先放连接池：任一外部客户端关闭失败都不该漏掉引擎释放
         await close_engine()
-        await app.state.redis.close()
+        await app.state.redis.aclose()
         await es_index.close()
         await providers.close_client()
 
 
 app = FastAPI(title="知识库问答", lifespan=lifespan)
+# noinspection bad-argument-type
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],

@@ -30,6 +30,47 @@
     margin-bottom: 0;
   }
 
+  /* 提问气泡：字号与行高跟随气泡本身，块级间距收紧，不照搬回答的 15px/1.8 */
+  &.user {
+    font-size: inherit;
+    line-height: inherit;
+
+    p,
+    ul,
+    ol,
+    blockquote,
+    pre {
+      margin-bottom: var(--space-2);
+    }
+
+    /* 上面这组选择器比 .root 的 > :first-child / > :last-child 更具体，
+       首尾留白必须在这层再收一次，否则气泡上下内边距不对称 */
+    > :first-child {
+      margin-top: 0;
+    }
+
+    > :last-child {
+      margin-bottom: 0;
+    }
+
+    /* 松散列表的列表项里也包着 p，别让项之间多出一段间距 */
+    li > p {
+      margin: 0;
+    }
+
+    h1,
+    h2,
+    h3,
+    h4 {
+      margin: var(--space-3) 0 var(--space-1);
+      font-size: var(--text-prose);
+    }
+
+    hr {
+      margin: var(--space-3) 0;
+    }
+  }
+
   p {
     margin: 0 0 var(--space-3);
   }

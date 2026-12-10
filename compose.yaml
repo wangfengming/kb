@@ -8,6 +8,9 @@ services:
   postgres:
     image: pgvector/pgvector:pg16
     container_name: kb-postgres
+    # 事务开着但闲着超过 30s 的连接由服务端终止（command_timeout 只管单条语句），
+    # 和 backend/src/kb/common/db.py 的 command_timeout=30 对齐
+    command: ["postgres", "-c", "idle_in_transaction_session_timeout=30s"]
     environment:
       POSTGRES_USER: postgres
       POSTGRES_DB: kb

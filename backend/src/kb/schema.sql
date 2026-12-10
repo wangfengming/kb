@@ -1,3 +1,6 @@
+-- 数据库最终状态：只建当前结构，不保留历史迁移语句。
+-- 上线后结构变更走版本化迁移，不要往这里补 ALTER / DROP。
+
 CREATE EXTENSION IF NOT EXISTS vector;
 
 CREATE TABLE IF NOT EXISTS documents (
@@ -6,7 +9,7 @@ CREATE TABLE IF NOT EXISTS documents (
   mime text,
   size_bytes bigint NOT NULL DEFAULT 0,
   storage_key text NOT NULL,
-  content_hash char(64) NOT NULL UNIQUE,
+  content_hash varchar(64) NOT NULL UNIQUE,
   status text NOT NULL,
   progress int NOT NULL DEFAULT 0,
   error text,
@@ -16,7 +19,9 @@ CREATE TABLE IF NOT EXISTS documents (
   embedding_dim int NOT NULL,
   version int NOT NULL DEFAULT 1,
   created_at timestamptz NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NULL DEFAULT now()
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  -- 解析产出的原始 markdown：详情页展示用，chunks 只服务检索
+  markdown text
 );
 
 CREATE TABLE IF NOT EXISTS chunks (
@@ -32,30 +37,20 @@ CREATE TABLE IF NOT EXISTS chunks (
   embedding halfvec(1024)
 );
 
--- 关键词检索已迁到 ES，PG 侧的 pg_bigm 索引与扩展都不再需要，顺手清掉
-DROP INDEX IF EXISTS chunks_bigm;
--- 老库升级时自动卸掉扩展，否则换到不带 pg_bigm 的镜像后 dump/恢复会失败
-DROP EXTENSION IF EXISTS pg_bigm;
 CREATE INDEX IF NOT EXISTS chunks_vec ON chunks USING hnsw (embedding halfvec_cosine_ops);
 CREATE INDEX IF NOT EXISTS chunks_doc ON chunks (doc_id, ord);
-
--- 关键词检索已迁到 ES（IK 分词，见 common/service/es_index.py）；
--- PG 里的 2-gram 倒排与统计是历史实现，启动时顺手清掉，避免旧表继续被误用
-DROP TABLE IF EXISTS chunk_terms, term_stats, search_stats;
-ALTER TABLE chunks DROP COLUMN IF EXISTS term_count;
 
 CREATE TABLE IF NOT EXISTS conversations (
   id uuid PRIMARY KEY,
   title text,
-  created_at timestamptz NOT NULL DEFAULT now()
+  created_at timestamptz NOT NULL DEFAULT now(),
+  -- 会话级长期记忆快照与增量：快照固定在前缀里，后续变化追加为 system 消息
+  memory_snapshot jsonb,
+  memory_seen jsonb,
+  -- 长对话滚动摘要：摘要作为稳定的 system 检查点放在历史之前，只在更新时打断一次前缀
+  summary text,
+  summary_upto bigint
 );
-
--- 会话级长期记忆快照与增量：快照固定在前缀里，后续变化追加为 system 消息
-ALTER TABLE conversations ADD COLUMN IF NOT EXISTS memory_snapshot jsonb;
-ALTER TABLE conversations ADD COLUMN IF NOT EXISTS memory_seen jsonb;
--- 长对话滚动摘要：摘要作为稳定的 system 检查点放在历史之前，只在更新时打断一次前缀
-ALTER TABLE conversations ADD COLUMN IF NOT EXISTS summary text;
-ALTER TABLE conversations ADD COLUMN IF NOT EXISTS summary_upto bigint;
 
 CREATE TABLE IF NOT EXISTS messages (
   id bigserial PRIMARY KEY,
@@ -68,17 +63,15 @@ CREATE TABLE IF NOT EXISTS messages (
   probe_top1 real,
   latency_ms jsonb,
   sources jsonb,
-  created_at timestamptz NOT NULL DEFAULT now()
+  created_at timestamptz NOT NULL DEFAULT now(),
+  -- 追问改写后的独立问题；只用于排查检索为什么没命中
+  rewritten_query text,
+  -- 思考/工具轨迹：前端折叠展示，也用于回看为什么走了某条路由
+  trace jsonb,
+  -- 单轮真实用量（意图识别 + agent 循环内各次调用合并），排查与后续按消息统计用
+  usage jsonb
 );
 CREATE INDEX IF NOT EXISTS messages_conv ON messages (conversation_id, id);
-
--- 追问改写后的独立问题；只用于排查检索为什么没命中
-ALTER TABLE messages ADD COLUMN IF NOT EXISTS rewritten_query text;
--- 思考/工具轨迹：前端折叠展示，也用于回看为什么走了某条路由
-ALTER TABLE messages ADD COLUMN IF NOT EXISTS trace jsonb;
-
--- 解析产出的原始 markdown：详情页展示用，chunks 只服务检索
-ALTER TABLE documents ADD COLUMN IF NOT EXISTS markdown text;
 
 -- 长期记忆：跨会话保留的用户画像 / 偏好 / 关注点
 CREATE TABLE IF NOT EXISTS memories (
@@ -109,7 +102,4 @@ CREATE TABLE IF NOT EXISTS conversation_usage (
   cache_miss_tokens bigint NOT NULL DEFAULT 0,
   updated_at timestamptz NOT NULL DEFAULT now()
 );
-
--- 单轮真实用量（意图识别 + agent 循环内各次调用合并），排查与后续按消息统计用
-ALTER TABLE messages ADD COLUMN IF NOT EXISTS usage jsonb;
 

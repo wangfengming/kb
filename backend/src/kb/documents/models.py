@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from pgvector.sqlalchemy import HALFVEC
-from sqlalchemy import BigInteger, Text, func
+from sqlalchemy import BigInteger, String, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -22,7 +22,7 @@ class Document(Base):
     mime: Mapped[str | None]
     size_bytes: Mapped[int]
     storage_key: Mapped[str]
-    content_hash: Mapped[str] = mapped_column(Text)
+    content_hash: Mapped[str] = mapped_column(String(64))
     status: Mapped[str]
     progress: Mapped[int]
     error: Mapped[str | None]

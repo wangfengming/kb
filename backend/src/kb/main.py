@@ -8,7 +8,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from kb import providers
+from kb import models, providers
 from kb.chat.api import router as chat_router
 from kb.common import api as common_api
 from kb.common.db import close_engine, wait_for_db
@@ -35,6 +35,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await app.state.redis.aclose()
         await es_index.close()
         await providers.close_client()
+        await models.close_models()
 
 
 app = FastAPI(title="知识库问答", lifespan=lifespan)

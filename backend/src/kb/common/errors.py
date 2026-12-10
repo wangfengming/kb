@@ -12,3 +12,7 @@ class Rejected(Exception):
         super().__init__(message)
         self.message = message
         self.status_code = status_code
+
+
+class ProviderError(Exception):
+    """外部服务不可用；message 直接给用户看。"""

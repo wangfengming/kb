@@ -10,6 +10,8 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 
+from langchain_core.tools import BaseTool
+
 from kb import providers
 from kb.chat import tools, urltool
 from kb.chat.tools import Citations
@@ -63,15 +65,13 @@ async def stream(
     turn: Turn,
     is_disconnected: Callable[[], Awaitable[bool]],
 ) -> AsyncIterator[ChatEvent]:
-    """模型自己决定调什么工具，循环到它给出回答或达到步数上限。
-
-    最后一步强制不带工具，保证一定能收敛出答案并恢复流式输出。
-    """
-    messages = await _seed_messages(turn)
+    """循环到模型给出回答或达到步数上限；最后一步强制不带工具，保证收敛。"""
+    available = tools.build(turn.citations, turn.request.doc_ids)
+    messages = await _seed_messages(turn, available)
     if turn.trace.steps:
         yield ChatEvent("trace", turn.trace.payload())
     names = tool_names(turn.decision.intent, turn.request.web_mode) if turn.allow_tools else []
-    specs = tools.specs_for(names)
+    specs = tools.specs(available, names)
     max_steps = max(1, settings.agent_max_steps)
 
     for step in range(max_steps):
@@ -88,16 +88,26 @@ async def stream(
 
         if not calls:
             break
-
-        # 这一轮转为工具调用：把已经流出去的文字撤回，改记到轨迹里，避免它混进最终回答
-        spoken = "".join(turn.reply.parts[round_start:])
-        if spoken:
-            del turn.reply.parts[round_start:]
-            turn.trace.add("thinking", "模型说明", spoken[:600])
-            yield ChatEvent("retract", {})
-        messages.append(_assistant_turn(spoken, calls))
-        async for event in _run_tools(turn, calls, messages):
+        async for event in _handoff_to_tools(turn, messages, available, calls, round_start):
             yield event
+
+
+async def _handoff_to_tools(
+    turn: Turn,
+    messages: list[dict],
+    available: dict[str, BaseTool],
+    calls: list[dict],
+    round_start: int,
+) -> AsyncIterator[ChatEvent]:
+    """把这一轮转成工具调用：已流出的说明撤回并记进轨迹，避免混进最终回答。"""
+    spoken = "".join(turn.reply.parts[round_start:])
+    if spoken:
+        del turn.reply.parts[round_start:]
+        turn.trace.add("thinking", "模型说明", spoken[:600])
+        yield ChatEvent("retract", {})
+    messages.append(_assistant_turn(spoken, calls))
+    async for event in _run_tools(turn, calls, messages, available):
+        yield event
 
 
 async def _one_round(
@@ -135,6 +145,7 @@ async def _run_tools(
     turn: Turn,
     calls: list[dict],
     messages: list[dict],
+    available: dict[str, BaseTool],
 ) -> AsyncIterator[ChatEvent]:
     for call in calls:
         name = call["function"]["name"]
@@ -145,15 +156,14 @@ async def _run_tools(
         yield ChatEvent("trace", turn.trace.payload())
 
         started = time.perf_counter()
-        outcome = await tools.run(
-            name, call["function"]["arguments"], turn.citations, turn.request.doc_ids
-        )
+        call_id = str(call.get("id") or "tool")
+        outcome = await tools.run(available.get(name), call["function"]["arguments"], call_id)
         step.detail = f"{args}\n{outcome.summary}"
         step.duration_ms = elapsed_ms(started)
         messages.append(
             {
                 "role": "tool",
-                "tool_call_id": call["id"],
+                "tool_call_id": call_id,
                 "content": _fit_tool_text(messages, outcome.text),
             }
         )
@@ -183,8 +193,8 @@ def _assistant_turn(content: str, calls: list[dict]) -> dict:
     return {"role": "assistant", "content": content or None, "tool_calls": calls}
 
 
-async def _seed_messages(turn: Turn) -> list[dict]:
-    """system + 历史 + 本轮问题；用户给了链接就先替他读掉，省一轮工具调用。"""
+async def _seed_messages(turn: Turn, available: dict[str, BaseTool]) -> list[dict]:
+    """system + 历史 + 本轮问题；链接预读由 `_prefetch_url` 追加。"""
     system = system_prompt(turn.decision.intent)
     messages = [{"role": "system", "content": system}]
     if turn.memory_snapshot:
@@ -205,20 +215,24 @@ async def _seed_messages(turn: Turn) -> list[dict]:
     if turn.evidence:
         content = f"资料：\n{turn.evidence}\n\n问题：{turn.question}"
     messages.append({"role": "user", "content": content})
+    await _prefetch_url(turn, messages, available)
+    return messages
 
+
+async def _prefetch_url(turn: Turn, messages: list[dict], available: dict[str, BaseTool]) -> None:
+    """用户给了链接就先替他读掉，省一轮工具调用。"""
     url = urltool.extract_url(turn.question)
     if not url or "read_url" not in tool_names(turn.decision.intent, turn.request.web_mode):
-        return messages
+        return
 
     call_id = "seed-read-url"
     args = json.dumps({"url": url}, ensure_ascii=False)
     started = time.perf_counter()
-    outcome = await tools.run("read_url", args, turn.citations, turn.request.doc_ids)
+    outcome = await tools.run(available.get("read_url"), args, call_id)
     turn.trace.add("tool", "读取链接", f"{url}\n{outcome.summary}", elapsed_ms(started))
     call = {"id": call_id, "type": "function", "function": {"name": "read_url", "arguments": args}}
     messages.append(_assistant_turn("", [call]))
     messages.append({"role": "tool", "tool_call_id": call_id, "content": outcome.text})
-    return messages
 
 
 def _set_reasoning(trace: Trace, parts: list[str]) -> None:

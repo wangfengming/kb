@@ -7,9 +7,9 @@ from typing import Literal
 
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import Runnable
-from langchain_openai import ChatOpenAI
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field
 
+from kb import models
 from kb.common.config import settings
 
 # 静态规则单独成 system：抽取调用每次内容不同，但这段前缀能命中上下文缓存
@@ -63,13 +63,10 @@ PROMPT = ChatPromptTemplate.from_messages([("system", SYSTEM_PROMPT), ("human", 
 @cache
 def _chain_instance() -> Runnable:
     """首次调用构造并缓存抽取链；构造失败不写缓存，下次调用重试。"""
-    llm = ChatOpenAI(
-        model=settings.llm_classifier_model,
-        api_key=SecretStr(settings.deepseek_api_key),
-        base_url=settings.llm_base_url,
+    llm = models.chat_model(
+        settings.llm_classifier_model,
         temperature=0,
-        # 同 intent：DeepSeek 只认 max_tokens，langchain 默认发的 max_completion_tokens 会被忽略
-        extra_body={"max_tokens": settings.memory_extract_max_tokens},
+        max_tokens=settings.memory_extract_max_tokens,
         max_retries=2,
         timeout=settings.memory_extract_timeout_s,
     )

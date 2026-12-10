@@ -1,7 +1,9 @@
-"""外部模型接入：embedding / rerank / chat / 联网搜索。
+"""外部模型接入：embedding / rerank / 联网搜索，以及对话模型的流式事件适配。
 
 设计约定：
-- 所有 provider 都有 stub 实现，未配置 KEY 时也能跑通全链路（仅本地调试）。
+- 对话模型统一走 `kb.models` 的工厂（LangChain `ChatDeepSeek`），这里只做事件映射。
+- embedding / rerank / 联网搜索仍是各自的原生 HTTP 接口，LangChain 没有等价能力。
+- 所有 provider 都可 stub，未配置 KEY 时也能跑通全链路（仅本地调试）。
 - 调用失败抛 ProviderError，消息可直接给用户看。
 """
 
@@ -9,22 +11,20 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import math
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from urllib.parse import urlparse
 
 import httpx
+from langchain_core.messages import AIMessageChunk, BaseMessage
 
+from kb import models
 from kb.common.config import settings
+from kb.common.errors import ProviderError
+from kb.common.utils.messages import text_of
 
 # 百炼 embedding 单请求上限，批大小不能超过它
 EMBED_BATCH = 10
-
-
-class ProviderError(Exception):
-    """外部服务不可用，消息面向用户。"""
-
 
 _client: httpx.AsyncClient | None = None
 
@@ -41,10 +41,6 @@ async def close_client() -> None:
     if _client is not None:
         await _client.aclose()
         _client = None
-
-
-def stub_ready() -> bool:
-    return settings.embedding_provider == "stub" or settings.llm_provider == "stub"
 
 
 # ---------------------------------------------------------------- embedding
@@ -143,173 +139,66 @@ def _grams(text: str) -> list[str]:
 # ---------------------------------------------------------------- chat
 
 
-async def stream_chat(
-    messages: list[dict], model: str | None = None
-) -> AsyncIterator[tuple[str, str]]:
-    """产出 (channel, text)：channel 为 content 或 reasoning。
-
-    推理内容来自推理模型（如 deepseek-reasoner）的 reasoning_content，
-    普通模型不返回，channel 就只有 content。
-    """
-    if settings.llm_provider == "stub":
-        async for piece in _stub_stream(messages):
-            yield ("content", piece)
-        return
-    async for item in _deepseek_stream(messages, model or settings.llm_model):
-        yield item
-
-
 async def stream_chat_with_tools(
     messages: list[dict],
     tools: list[dict] | None = None,
     model: str | None = None,
 ) -> AsyncIterator[tuple[str, object]]:
-    """流式调用模型并按事件产出：
+    """流式调用模型并产出事件：reasoning / content / tool_calls / usage。
 
-    - ("reasoning", str)：推理内容（仅推理模型）
-    - ("content", str)：正文增量
-    - ("tool_calls", list)：本轮要调用的工具（流结束后一次性给出）
-    - ("usage", dict)：本轮 token 用量（供应商支持时）
-
-    传 tools=None 时模型只能回答，不能再调工具，用于强制收敛。
+    tools=None 时模型只能回答，不能再调工具，用于强制收敛。
     """
-    if settings.llm_provider == "stub":
-        async for piece in _stub_stream(messages):
-            yield ("content", piece)
-        return
-    if not settings.deepseek_api_key:
-        raise ProviderError("未配置 DEEPSEEK_API_KEY")
-
-    url = f"{settings.llm_base_url}/v1/chat/completions"
-    headers = {"Authorization": f"Bearer {settings.deepseek_api_key}"}
-    body: dict = {
-        "model": model or settings.llm_model,
-        "messages": messages,
-        "stream": True,
-        "stream_options": {"include_usage": True},
-        "temperature": 0.2,
-    }
-    if tools:
-        body["tools"] = tools
-
-    partial: dict[int, dict] = {}
-    async with client().stream("POST", url, json=body, headers=headers) as resp:
-        if resp.status_code >= 400:
-            detail = (await resp.aread()).decode(errors="ignore")[:300]
-            raise ProviderError(f"模型服务错误 {resp.status_code}: {detail}")
-        async for line in resp.aiter_lines():
-            if not line.startswith("data:"):
-                continue
-            payload = line[5:].strip()
-            if payload == "[DONE]":
-                break
-            data = _json_or_none(payload)
-            if data is None:
-                continue
-            if data.get("usage"):
-                yield ("usage", data["usage"])
-            delta = _delta_of(data)
-            if delta is None:
-                continue
-            if delta.get("reasoning_content"):
-                yield ("reasoning", delta["reasoning_content"])
-            if delta.get("content"):
-                yield ("content", delta["content"])
-            for chunk in delta.get("tool_calls") or []:
-                _merge_tool_call(partial, chunk)
-
-    if partial:
-        yield ("tool_calls", [partial[index] for index in sorted(partial)])
-
-
-def _json_or_none(payload: str) -> dict | None:
-    try:
-        data = json.loads(payload)
-    except json.JSONDecodeError:
-        return None
-    return data if isinstance(data, dict) else None
-
-
-def _delta_of(data: dict) -> dict | None:
-    try:
-        return data["choices"][0]["delta"]
-    except (KeyError, IndexError, TypeError):
-        return None
-
-
-def _merge_tool_call(partial: dict[int, dict], chunk: dict) -> None:
-    """流式下 name 只来一次，arguments 分片到达，按 index 累积。"""
-    index = int(chunk.get("index", 0))
-    slot = partial.setdefault(
-        index, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}}
+    chat = models.chat_model(
+        model or settings.llm_model,
+        temperature=settings.llm_temperature,
+        timeout=settings.llm_request_timeout_s,
     )
-    if chunk.get("id"):
-        slot["id"] = chunk["id"]
-    function = chunk.get("function") or {}
-    if function.get("name"):
-        slot["function"]["name"] = function["name"]
-    if function.get("arguments"):
-        slot["function"]["arguments"] += function["arguments"]
+    bound = chat.bind_tools(tools) if tools else chat
+    accumulated: AIMessageChunk | None = None
+
+    try:
+        async for chunk in bound.astream(models.to_messages(messages)):
+            if isinstance(chunk, AIMessageChunk):
+                accumulated = chunk if accumulated is None else accumulated + chunk
+            for event in _chunk_events(chunk):
+                yield event
+    except Exception as exc:  # noqa: BLE001 - 统一转成可展示的 ProviderError
+        raise ProviderError(models.error_message(exc)) from exc
+
+    calls = models.tool_calls_of(accumulated) if accumulated is not None else []
+    if calls:
+        yield ("tool_calls", calls)
 
 
-async def _deepseek_stream(messages: list[dict], model: str) -> AsyncIterator[tuple[str, str]]:
-    if not settings.deepseek_api_key:
-        raise ProviderError("未配置 DEEPSEEK_API_KEY")
-    url = f"{settings.llm_base_url}/v1/chat/completions"
-    headers = {"Authorization": f"Bearer {settings.deepseek_api_key}"}
-    body = {"model": model, "messages": messages, "stream": True, "temperature": 0.2}
-
-    async with client().stream("POST", url, json=body, headers=headers) as resp:
-        if resp.status_code >= 400:
-            detail = (await resp.aread()).decode(errors="ignore")[:300]
-            raise ProviderError(f"模型服务错误 {resp.status_code}: {detail}")
-        async for line in resp.aiter_lines():
-            if not line.startswith("data:"):
-                continue
-            payload = line[5:].strip()
-            if payload == "[DONE]":
-                break
-            try:
-                delta = json.loads(payload)["choices"][0]["delta"]
-            except (KeyError, IndexError, json.JSONDecodeError):
-                continue
-            reasoning = delta.get("reasoning_content")
-            if reasoning:
-                yield ("reasoning", reasoning)
-            content = delta.get("content")
-            if content:
-                yield ("content", content)
-
-
-async def _stub_stream(messages: list[dict]) -> AsyncIterator[str]:
-    raw = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
-    question = raw.rsplit("问题：", 1)[-1] if "问题：" in raw else raw
-    text = (
-        "【stub 模型】本地链路已通，检索结果见右侧引用。\n\n"
-        f"收到问题：{question}\n\n"
-        "配置 DEEPSEEK_API_KEY 并将 LLM_PROVIDER 设为 deepseek 后，由真实模型作答。"
-    )
-    for i in range(0, len(text), 12):
-        await asyncio.sleep(0.01)
-        yield text[i : i + 12]
+def _chunk_events(chunk: BaseMessage) -> Iterator[tuple[str, object]]:
+    """一条流式分片 → 零到多条事件；正文与推理分开，用量单独透出。"""
+    reasoning = chunk.additional_kwargs.get("reasoning_content")
+    if reasoning:
+        yield ("reasoning", str(reasoning))
+    text = text_of(chunk)
+    if text:
+        yield ("content", text)
+    usage = models.token_usage(chunk)
+    if usage:
+        yield ("usage", usage)
 
 
 async def complete_text(prompt: str, model: str | None = None, max_tokens: int = 128) -> str:
-    """单轮纯文本补全，用于改写这类不需要 JSON 的短任务。"""
+    """单轮纯文本补全，用于会话摘要这类不需要 JSON 的短任务。"""
     if settings.llm_provider == "stub":
         return ""
-    if not settings.deepseek_api_key:
-        raise ProviderError("未配置 DEEPSEEK_API_KEY")
-    url = f"{settings.llm_base_url}/v1/chat/completions"
-    headers = {"Authorization": f"Bearer {settings.deepseek_api_key}"}
-    body = {
-        "model": model or settings.llm_classifier_model,
-        "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0,
-        "max_tokens": max_tokens,
-    }
-    data = await _post_json(url, body, headers, what="改写模型")
-    return str(data["choices"][0]["message"]["content"] or "").strip()
+    chat = models.chat_model(
+        model or settings.llm_classifier_model,
+        temperature=0,
+        max_tokens=max_tokens,
+        timeout=settings.llm_request_timeout_s,
+        max_retries=1,
+    )
+    try:
+        message = await chat.ainvoke(prompt)
+    except Exception as exc:  # noqa: BLE001 - 统一转成可展示的 ProviderError
+        raise ProviderError(models.error_message(exc)) from exc
+    return text_of(message).strip()
 
 
 # ---------------------------------------------------------------- web search

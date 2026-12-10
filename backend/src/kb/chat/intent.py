@@ -7,11 +7,12 @@ import logging
 from functools import cache
 from typing import Literal
 
+from langchain_core.language_models import BaseChatModel
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import Runnable
-from langchain_openai import ChatOpenAI
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field
 
+from kb import models
 from kb.chat.utils import format_history
 from kb.common.config import settings
 
@@ -206,21 +207,14 @@ PROMPT = ChatPromptTemplate.from_messages(
 )
 
 
-def _build_llm() -> ChatOpenAI:
-    """每次调用都新建客户端，复用交给 `_chain_instance` 的缓存，这里不做单例。
-
-    DeepSeek 走 OpenAI 兼容协议；连接参数与现有 provider 保持一致。
-    """
-    return ChatOpenAI(
-        model=settings.llm_classifier_model,
-        api_key=SecretStr(settings.deepseek_api_key),
-        base_url=settings.llm_base_url,
+def _build_llm() -> BaseChatModel:
+    """DeepSeek 走官方集成：max_tokens 原生生效，不需要 extra_body 绕改名。"""
+    return models.chat_model(
+        settings.llm_classifier_model,
         temperature=0,
-        # langchain-openai 1.x 把 max_tokens 改名成 max_completion_tokens，DeepSeek 忽略后者，
-        # 只有 extra_body 里的 max_tokens 才真正限制输出长度
-        extra_body={"max_tokens": settings.llm_intent_max_tokens},
-        max_retries=1,
+        max_tokens=settings.llm_intent_max_tokens,
         timeout=settings.llm_intent_timeout_s,
+        max_retries=1,
     )
 
 
@@ -269,8 +263,8 @@ async def classify_intent(
             parsed = None
     if not isinstance(parsed, IntentResult):
         log.warning("意图结构化输出解析失败：%s", result.get("parsing_error"))
-        return None, _usage(raw)
-    return parsed, _usage(raw)
+        return None, models.token_usage(raw)
+    return parsed, models.token_usage(raw)
 
 
 def fallback_intent(message: str) -> IntentResult:
@@ -284,24 +278,3 @@ def fallback_intent(message: str) -> IntentResult:
         memory_candidate=False,
         standalone_question=message[:300],
     )
-
-
-def _usage(raw: object) -> dict:
-    """把 LangChain / OpenAI usage 归一成项目现有 latency_ms 字段。"""
-    if raw is None:
-        return {}
-    meta = getattr(raw, "usage_metadata", None) or {}
-    response = getattr(raw, "response_metadata", None) or {}
-    token_usage = response.get("token_usage") or {}
-    prompt = meta.get("input_tokens") or token_usage.get("prompt_tokens") or 0
-    completion = meta.get("output_tokens") or token_usage.get("completion_tokens") or 0
-    total = meta.get("total_tokens") or token_usage.get("total_tokens") or 0
-    cache = (
-        response.get("prompt_cache_hit_tokens") or token_usage.get("prompt_cache_hit_tokens") or 0
-    )
-    return {
-        "prompt_tokens": int(prompt),
-        "completion_tokens": int(completion),
-        "total_tokens": int(total),
-        "prompt_cache_hit_tokens": int(cache),
-    }

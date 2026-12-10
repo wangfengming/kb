@@ -77,10 +77,14 @@ class Settings(BaseSettings):
     llm_provider: str = "stub"
     llm_model: str = "deepseek-chat"
     llm_classifier_model: str = "deepseek-chat"
+    # 生成用温度；分类/抽取固定 0，不跟随这个值
+    llm_temperature: float = 0.2
     # 结构化输出要容纳 standalone_question，给太小会在长问题上截断 JSON
     llm_intent_max_tokens: int = 300
     # 意图分类是首字前的同步等待，超时要短；供应商挂起时宁可降级也不卡住 SSE
     llm_intent_timeout_s: float = 15.0
+    # 生成与摘要的整次请求超时；流式下也用来兜住长时间无分片
+    llm_request_timeout_s: float = 60.0
     llm_base_url: str = "https://api.deepseek.com"
     deepseek_api_key: str = ""
 

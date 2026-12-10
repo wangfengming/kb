@@ -1,67 +1,29 @@
 """Agent 可调用的工具：知识库检索、联网搜索、读网页。
 
+工具用 LangChain 的 `StructuredTool` 定义：参数 schema 由 pydantic 模型生成，
+调用时自动校验；返回值用 `content_and_artifact` 同时带上模型正文与轨迹摘要。
 工具结果里的编号 [n] 是全局递增的引用编号，模型直接拿它标注，前端按同一套编号展示。
 """
 
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass, field
+
+from langchain_core.messages import BaseMessage
+from langchain_core.tools import BaseTool, StructuredTool
+from langchain_core.utils.function_calling import convert_to_openai_tool
+from pydantic import BaseModel, Field, ValidationError
 
 from kb import providers
 from kb.chat import urltool
 from kb.common.config import settings
-from kb.retrieval.retrieval import Hit, search_knowledge
+from kb.common.utils.messages import text_of
+from kb.retrieval.retrieval import Hit
+from kb.retrieval.retrieval import search_knowledge as search_documents
 
-SPECS: dict[str, dict] = {
-    "search_knowledge": {
-        "type": "function",
-        "function": {
-            "name": "search_knowledge",
-            "description": "在用户上传的知识库文档里检索切片。事实性问题优先用它。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string", "description": "检索用的问题或关键词"},
-                    "top_k": {
-                        "type": "integer",
-                        "description": "返回条数，默认 6",
-                        "minimum": 1,
-                        "maximum": 12,
-                    },
-                },
-                "required": ["query"],
-            },
-        },
-    },
-    "web_search": {
-        "type": "function",
-        "function": {
-            "name": "web_search",
-            "description": "在公网搜索最新信息。知识库没有答案或问题涉及外部实时信息时用它。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string"},
-                    "count": {"type": "integer", "minimum": 1, "maximum": 10},
-                },
-                "required": ["query"],
-            },
-        },
-    },
-    "read_url": {
-        "type": "function",
-        "function": {
-            "name": "read_url",
-            "description": "读取一个网页的正文。用户给出链接时用它。",
-            "parameters": {
-                "type": "object",
-                "properties": {"url": {"type": "string"}},
-                "required": ["url"],
-            },
-        },
-    },
-}
+log = logging.getLogger(__name__)
 
 TOOL_LABELS = {
     "search_knowledge": "检索知识库",
@@ -102,73 +64,140 @@ class ToolOutcome:
     summary: str
 
 
-def specs_for(names: list[str]) -> list[dict]:
-    return [SPECS[name] for name in names if name in SPECS]
+class SearchKnowledgeArgs(BaseModel):
+    """知识库检索参数。"""
+
+    query: str = Field(description="检索用的问题或关键词")
+    top_k: int = Field(default=6, ge=1, le=12, description="返回条数，默认 6")
 
 
-async def run(
-    name: str, raw_args: str, citations: Citations, doc_ids: list[str] | None
-) -> ToolOutcome:
+class WebSearchArgs(BaseModel):
+    """联网搜索参数。"""
+
+    query: str = Field(description="搜索关键词")
+    count: int = Field(default=5, ge=1, le=10, description="返回条数，默认 5")
+
+
+class ReadUrlArgs(BaseModel):
+    """网页读取参数。"""
+
+    url: str = Field(description="要读取的网页地址")
+
+
+def build(citations: Citations, doc_ids: list[str] | None) -> dict[str, BaseTool]:
+    """按本轮请求构造工具：引用编号与文档过滤是请求级状态，不能做成全局单例。"""
+    return {
+        "search_knowledge": _knowledge_tool(citations, doc_ids),
+        "web_search": _web_tool(citations),
+        "read_url": _url_tool(citations),
+    }
+
+
+def _knowledge_tool(citations: Citations, doc_ids: list[str] | None) -> BaseTool:
+    """知识库检索：命中切片带引用编号，未命中返回可读说明。"""
+
+    async def search_knowledge(query: str, top_k: int = 6) -> tuple[str, str]:
+        outcome = await search_documents(query, doc_ids, limit=max(1, min(top_k, 6)))
+        if not outcome.hits:
+            return "没有命中任何切片", outcome.summary
+        return format_hits(outcome.hits, citations), outcome.summary
+
+    return StructuredTool.from_function(
+        coroutine=search_knowledge,
+        name="search_knowledge",
+        description="在用户上传的知识库文档里检索切片。事实性问题优先用它。",
+        args_schema=SearchKnowledgeArgs,
+        response_format="content_and_artifact",
+    )
+
+
+def _web_tool(citations: Citations) -> BaseTool:
+    """联网搜索：结果按 URL 去重后统一编号。"""
+
+    async def web_search(query: str, count: int = 5) -> tuple[str, str]:
+        results = await providers.web_search(query, count)
+        if not results:
+            return "搜索没有返回结果", "没有结果"
+        lines: list[str] = []
+        for item in results:
+            index = citations.add({**item, "source_type": "web"})
+            lines.append(f"[{index}] {item['title']}\n{item['snippet']}\n{item['url']}")
+        return (
+            "\n\n".join(lines)[: settings.tool_max_chars],
+            f"返回 {len(results)} 条结果",
+        )
+
+    return StructuredTool.from_function(
+        coroutine=web_search,
+        name="web_search",
+        description="在公网搜索最新信息。知识库没有答案或问题涉及外部实时信息时用它。",
+        args_schema=WebSearchArgs,
+        response_format="content_and_artifact",
+    )
+
+
+def _url_tool(citations: Citations) -> BaseTool:
+    """读取单个网页正文；正文截断到工具预算内。"""
+
+    async def read_url(url: str) -> tuple[str, str]:
+        title, text = await urltool.fetch_page(url)
+        index = citations.add(
+            {"source_type": "web", "title": title, "url": url, "snippet": text[:300]}
+        )
+        body = text[: settings.tool_max_chars - 200]
+        return f"[{index}] {title}\n{body}\n来源：{url}", f"{title}（{len(text)} 字）"
+
+    return StructuredTool.from_function(
+        coroutine=read_url,
+        name="read_url",
+        description="读取一个网页的正文。用户给出链接时用它。",
+        args_schema=ReadUrlArgs,
+        response_format="content_and_artifact",
+    )
+
+
+def specs(available: dict[str, BaseTool], names: list[str]) -> list[dict]:
+    """转成模型可绑定的 OpenAI 工具定义，顺序按意图给的名单。"""
+    return [convert_to_openai_tool(available[name]) for name in names if name in available]
+
+
+async def run(tool: BaseTool | None, raw_args: str, call_id: str = "tool") -> ToolOutcome:
     """执行工具；参数解析失败或工具报错都转成文本，让模型自己决定下一步。"""
+    if tool is None:
+        return ToolOutcome("未知工具，请只调用已提供的工具", "未知工具")
     try:
         args = json.loads(raw_args or "{}")
     except json.JSONDecodeError:
         return ToolOutcome("参数不是合法 JSON，请重新调用并只传 JSON 对象", "参数解析失败")
+    if not isinstance(args, dict):
+        return ToolOutcome("参数必须是 JSON 对象", "参数解析失败")
 
     try:
-        if name == "search_knowledge":
-            return await _search_knowledge(args, citations, doc_ids)
-        if name == "web_search":
-            return await _web_search(args, citations)
-        if name == "read_url":
-            return await _read_url(args, citations)
+        # 传 tool_call 结构才能拿到带 artifact 的 ToolMessage；缺了 id 时框架只返回正文
+        message = await tool.ainvoke(
+            {"type": "tool_call", "name": tool.name, "args": args, "id": call_id}
+        )
+    except ValidationError as exc:
+        return ToolOutcome(_validation_text(exc), "参数不合法")
     except providers.ProviderError as exc:
         return ToolOutcome(f"工具执行失败：{exc}", f"失败：{exc}")
-    except urltool.FetchError as exc:
-        return ToolOutcome(f"读取失败：{exc}", f"失败：{exc}")
-    return ToolOutcome(f"未知工具：{name}", "未知工具")
+    except Exception as exc:  # noqa: BLE001 - 工具失败必须转成文本，让模型决定下一步
+        log.warning("工具 %s 执行异常：%s", tool.name, exc)
+        return ToolOutcome(f"工具执行失败：{exc}", "工具异常")
+
+    text = text_of(message) if isinstance(message, BaseMessage) else str(message)
+    artifact = getattr(message, "artifact", None)
+    summary = artifact if isinstance(artifact, str) and artifact else "已执行"
+    return ToolOutcome(text, summary)
 
 
-async def _search_knowledge(
-    args: dict, citations: Citations, doc_ids: list[str] | None
-) -> ToolOutcome:
-    query = str(args.get("query") or "").strip()
-    if not query:
-        return ToolOutcome("query 不能为空", "query 为空")
-    top_k = int(args.get("top_k") or settings.retrieval_context_k)
-    outcome = await search_knowledge(query, doc_ids, limit=max(1, min(top_k, 6)))
-    hits = outcome.hits
-    if not hits:
-        return ToolOutcome("没有命中任何切片", outcome.summary)
-
-    text = format_hits(hits, citations)
-    return ToolOutcome(text, outcome.summary)
-
-
-async def _web_search(args: dict, citations: Citations) -> ToolOutcome:
-    query = str(args.get("query") or "").strip()
-    if not query:
-        return ToolOutcome("query 不能为空", "query 为空")
-    count = max(1, min(int(args.get("count") or 5), 10))
-    results = await providers.web_search(query, count)
-    if not results:
-        return ToolOutcome("搜索没有返回结果", "没有结果")
-
-    lines: list[str] = []
-    for item in results:
-        index = citations.add({**item, "source_type": "web"})
-        lines.append(f"[{index}] {item['title']}\n{item['snippet']}\n{item['url']}")
-    return ToolOutcome("\n\n".join(lines)[: settings.tool_max_chars], f"返回 {len(results)} 条结果")
-
-
-async def _read_url(args: dict, citations: Citations) -> ToolOutcome:
-    url = str(args.get("url") or "").strip()
-    if not url:
-        return ToolOutcome("url 不能为空", "url 为空")
-    title, text = await urltool.fetch_page(url)
-    index = citations.add({"source_type": "web", "title": title, "url": url, "snippet": text[:300]})
-    body = text[: settings.tool_max_chars - 200]
-    return ToolOutcome(f"[{index}] {title}\n{body}\n来源：{url}", f"{title}（{len(text)} 字）")
+def _validation_text(exc: ValidationError) -> str:
+    """pydantic 的报错是英文：只取字段和第一条原因，保持能读懂的一句话。"""
+    errors = exc.errors()
+    first: dict = dict(errors[0]) if errors else {}
+    location = ".".join(str(part) for part in first.get("loc", ()))
+    reason = first.get("msg") or "参数校验失败"
+    return f"参数不合法：{location} {reason}".strip()
 
 
 def format_hits(hits: list[Hit], citations: Citations) -> str:

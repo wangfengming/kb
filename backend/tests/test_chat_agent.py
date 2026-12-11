@@ -1,9 +1,10 @@
 import asyncio
 import json
+from types import SimpleNamespace
 
 from langchain_core.tools import StructuredTool
 
-from kb.chat import agent
+from kb.chat import agent, tools
 from kb.chat.tools import Citations
 from kb.chat.utils import MODE_HINTS, ChatRequest, Decision, Trace
 from kb.common.config import settings
@@ -90,6 +91,38 @@ def test_run_tools_writes_call_id_and_artifact_summary():
         "content": "[1] 制度/3",
     }
     assert turn.trace.steps[-1].detail == "query=制度，top_k=3\n命中 1 段"
+
+
+def test_read_document_tool_reports_truncation(monkeypatch):
+    """正文被截断时必须告诉模型，否则它会拿半篇断言“文档里没有”。"""
+    row = SimpleNamespace(id="d1", name="简历.pdf", markdown="x" * 7000)
+
+    async def fake_find(name: str, doc_ids: list[str] | None):
+        return row
+
+    monkeypatch.setattr(tools.documents_db, "find_markdown_by_name", fake_find)
+    citations = Citations()
+    text, summary = asyncio.run(tools._document_tool(citations, None).coroutine("简历.pdf"))
+
+    assert "共 7000 字" in text
+    assert f"以下为前 {settings.tool_document_chars - 200} 字" in text
+    assert summary == "《简历.pdf》（7000 字）"
+    assert citations.items[0]["doc_name"] == "简历.pdf"
+
+
+def test_read_document_tool_lists_names_when_missing(monkeypatch):
+    async def no_match(name: str, doc_ids: list[str] | None):
+        return None
+
+    async def names(doc_ids: list[str] | None):
+        return ["制度.pdf"]
+
+    monkeypatch.setattr(tools.documents_db, "find_markdown_by_name", no_match)
+    monkeypatch.setattr(tools.documents_db, "list_ready_names", names)
+    text, _ = asyncio.run(tools._document_tool(Citations(), None).coroutine("合同"))
+
+    assert "可用文档" in text
+    assert "制度.pdf" in text
 
 
 def test_turn_tool_names_notes_kb_web_policy(monkeypatch):

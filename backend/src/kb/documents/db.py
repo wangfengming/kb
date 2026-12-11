@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import delete, func, insert, select, update
+from sqlalchemy import delete, func, insert, select, text, update
 from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -62,6 +62,40 @@ async def find_by_hash(content_hash: str) -> Row | None:
     async with get_conn() as conn:
         result = await conn.execute(select(*_VIEW).where(Document.content_hash == content_hash))
         return result.one_or_none()
+
+
+async def find_markdown_by_name(name: str, doc_ids: list[str] | None) -> Row | None:
+    """按名称片段找 ready 文档的正文；显式空 doc_ids 直接返回 None。"""
+    if doc_ids is not None and not doc_ids:
+        return None
+    needle = name.strip()
+    if not needle:
+        return None
+    sql = """
+        SELECT id, name, markdown FROM documents
+        WHERE status = 'ready' AND markdown IS NOT NULL
+          AND position(lower(:needle) in lower(name)) > 0
+    """
+    params: dict[str, object] = {"needle": needle}
+    if doc_ids is not None:
+        sql += " AND id = ANY(CAST(:doc_ids AS uuid[]))"
+        params["doc_ids"] = doc_ids
+    sql += " ORDER BY char_length(name), created_at DESC LIMIT 1"
+    async with get_conn() as conn:
+        return (await conn.execute(text(sql), params)).first()
+
+
+async def list_ready_names(doc_ids: list[str] | None) -> list[str]:
+    """列出可整篇读取的文档名，供工具没匹配到时提示模型。"""
+    sql = "SELECT name FROM documents WHERE status = 'ready' AND markdown IS NOT NULL"
+    params: dict[str, object] = {}
+    if doc_ids is not None:
+        sql += " AND id = ANY(CAST(:doc_ids AS uuid[]))"
+        params["doc_ids"] = doc_ids
+    sql += " ORDER BY created_at DESC LIMIT 10"
+    async with get_conn() as conn:
+        rows = (await conn.execute(text(sql), params)).fetchall()
+    return [str(row.name) for row in rows]
 
 
 async def insert_document(

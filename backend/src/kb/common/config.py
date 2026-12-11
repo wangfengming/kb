@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -17,17 +18,25 @@ class Settings(BaseSettings):
     redis_max_connections: int = 10
     redis_health_check_interval_s: int = 30
 
-    # 检索参数：默认预取证据后只生成一次；rerank 只在候选足够多时兜底
-    embed_top_k: int = 50
-    keyword_top_k: int = 50
+    # 检索参数：agent 自己决定查几次；rerank 只要有可选的候选就做
+    # 单路长度必须明显大于 rrf_k，否则 2/(rrf_k+L-1) > 1/rrf_k，融合退化成交集优先。
+    # 100 是社区常见配置，单路第 1 重新压过低排名的交集项。
+    embed_top_k: int = 100
+    keyword_top_k: int = 100
+    # RRF 常数：单路召回长度必须大于它，否则排名信号会被“交集优先”吃掉
+    rrf_k: int = 60
     rerank_top_n: int = 30
     retrieval_union_k: int = 3
     retrieval_context_k: int = 4
     retrieval_max_per_doc: int = 3
     retrieval_min_similarity: float = 0.42
-    rerank_min_candidates: int = 80
+    # 低于这个长度的切片多半是解析残渣（页眉、单个字符），不参与召回
+    min_retrieval_chars: int = 20
+    # 只要候选多于最终条数就重排；门槛设高会在小库上永久关闭精度层
+    rerank_min_candidates: int = 5
     rerank_timeout_s: float = 1.5
-    rerank_score_floor: float = 0.35
+    # 0.35 会误杀贴着下限的真切片
+    rerank_score_floor: float = 0.30
     # 关键词检索走 ES（IK 分词）：PG 只存业务数据与向量，两路在应用层做 RRF
     elasticsearch_url: str = "http://127.0.0.1:9200"
     es_index: str = "kb_chunks"
@@ -36,10 +45,13 @@ class Settings(BaseSettings):
     # 读超时决定一次问答最多等多久；写超时要覆盖 refresh=wait_for，入库在后台重试，可以给宽
     es_search_timeout_s: float = 5.0
     es_write_timeout_s: float = 30.0
-    # 预取后最多再补查两次；最后一步不带工具
-    agent_max_steps: int = 3
-    tool_max_chars: int = 2800
-    tool_hit_chars: int = 600
+    # agentic：最多三轮工具调用，最后一步强制回答
+    agent_max_steps: int = 4
+    # 单条证据要能放下一个完整切片，不能再截掉尾部
+    tool_max_chars: int = 4000
+    tool_hit_chars: int = 1000
+    # 整篇读取的预算：聚合/通读类问题需要跨切片，不能只给 4 段
+    tool_document_chars: int = 6000
     # 长对话滚动摘要：token 高水位触发，最近 raw_tail_turns 轮保留原文。
     # 这两个数是「每轮愿意付多少 prefill」的预算，不是模型窗口，别按窗口上限设
     context_high_watermark_tokens: int = 32000
@@ -77,6 +89,9 @@ class Settings(BaseSettings):
     embedding_provider: str = "stub"
     embedding_model: str = "text-embedding-v4"
     embedding_dim: int = 1024
+    # query 向量进程内复用；TTL 0 关闭缓存，单飞会一并停用
+    embed_cache_ttl_s: float = 300.0
+    embed_cache_max_items: int = 256
     rerank_provider: str = "stub"
     rerank_model: str = "qwen3-rerank"
     dashscope_api_key: str = ""
@@ -130,6 +145,14 @@ class Settings(BaseSettings):
     # pdf_parser: pypdf（默认，无模型依赖）| docling（版面/表格/OCR，需安装 heavy 依赖）
     pdf_parser: str = "pypdf"
     ocr_enabled: bool = True
+
+    @model_validator(mode="after")
+    def _check_retrieval_window(self) -> "Settings":
+        """单路召回必须长于 RRF 常数，否则融合会退化成交集优先。"""
+        shortest = min(self.embed_top_k, self.keyword_top_k)
+        if shortest <= self.rrf_k + 1:
+            raise ValueError("embed_top_k / keyword_top_k 必须大于 rrf_k + 1")
+        return self
 
 
 settings = Settings()

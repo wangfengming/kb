@@ -100,13 +100,16 @@ def test_kb_mode_hint_routes_facts_by_source():
     assert "公开作品" in MODE_HINTS["kb"]
     assert "内部资料" in MODE_HINTS["kb"]
     assert "只依据知识库回答" in MODE_HINTS["kb"]
-    assert "已经附了资料" in MODE_HINTS["kb"]
+    # agentic：先判断信息够不够，不足再改写查询；整篇读取给聚合类问题兜底
+    assert "先判断已有信息是否足够" in MODE_HINTS["kb"]
+    assert "read_document" in MODE_HINTS["kb"]
+    assert "最多三轮工具调用" in MODE_HINTS["kb"]
 
 
 def test_system_prompt_declares_capability_boundary():
     """所有意图共用一段前缀，信息来源的边界必须写在里面，避免模型编造文件读取能力。"""
     assert "信息来源" in SYSTEM_PROMPT
-    assert "知识库文档片段" in SYSTEM_PROMPT
+    assert "知识库文档" in SYSTEM_PROMPT
     assert "文件还没上传时" in SYSTEM_PROMPT
     assert "不是能操作电脑的通用 Agent" not in SYSTEM_PROMPT
 

@@ -15,14 +15,17 @@ import logging
 import math
 import time
 from collections.abc import AsyncIterator, Iterator
+from functools import partial
 from urllib.parse import urlparse
 
 import httpx
 from langchain_core.messages import AIMessageChunk, BaseMessage
 
 from kb import models, observability
+from kb.common.cache import TTLCache
 from kb.common.config import settings
 from kb.common.errors import ProviderError
+from kb.common.singleflight import SingleFlight
 from kb.common.utils.messages import text_of
 
 # 百炼 embedding 单请求上限，批大小不能超过它
@@ -33,6 +36,17 @@ SLOW_CALL_MS = 800
 log = logging.getLogger(__name__)
 
 _client: httpx.AsyncClient | None = None
+
+# 同一 query 在记忆召回、检索工具、重复提问之间复用；key 只存哈希，不存原文
+_QUERY_CACHE: TTLCache[tuple[float, ...]] = TTLCache(
+    settings.embed_cache_ttl_s, max_items=settings.embed_cache_max_items
+)
+_QUERY_FLIGHT = SingleFlight(_QUERY_CACHE)
+
+
+def reset_embed_cache() -> None:
+    """清空 query 向量缓存与在途表；测试与手动排查用。"""
+    _QUERY_FLIGHT.clear()
 
 
 def client() -> httpx.AsyncClient:
@@ -70,6 +84,31 @@ async def embed(texts: list[str], text_type: str) -> list[list[float]]:
     if settings.embedding_provider == "stub":
         return [_stub_vector(text) for text in texts]
     return await _bailian_embed(texts, text_type)
+
+
+async def embed_query(text: str) -> list[float]:
+    """取单条 query 向量；同文本走进程内缓存，并发未命中合并成一次请求。"""
+    normalized = text.strip()
+    if settings.embed_cache_ttl_s <= 0:
+        return (await embed([normalized], "query"))[0]
+    vector = await _QUERY_FLIGHT.run(
+        _query_key(normalized), partial(_embed_query_value, normalized), label="query 向量"
+    )
+    # 缓存里是 tuple；返回副本，避免调用方原地修改共享值
+    return list(vector)
+
+
+async def _embed_query_value(text: str) -> tuple[float, ...]:
+    return tuple((await embed([text], "query"))[0])
+
+
+def _query_key(text: str) -> str:
+    """key 含 provider / 模型 / 维度，换配置不会读到旧向量；原文只保留哈希。"""
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    return (
+        f"{settings.embedding_provider}:{settings.embedding_model}:"
+        f"{settings.embedding_dim}:query:{digest}"
+    )
 
 
 async def _bailian_embed(texts: list[str], text_type: str) -> list[list[float]]:
@@ -162,14 +201,16 @@ async def stream_chat_with_tools(
     messages: list[dict],
     tools: list[dict] | None = None,
     model: str | None = None,
+    temperature: float | None = None,
 ) -> AsyncIterator[tuple[str, object]]:
     """流式调用模型并产出事件：reasoning / content / tool_calls / usage。
 
     tools=None 时模型只能回答，不能再调工具，用于强制收敛。
+    temperature 显式传入时覆盖全局生成温度；评测传 0 保证重复跑可比。
     """
     chat = models.chat_model(
         model or settings.llm_model,
-        temperature=settings.llm_temperature,
+        temperature=settings.llm_temperature if temperature is None else temperature,
         timeout=settings.llm_request_timeout_s,
     )
     bound = chat.bind_tools(tools) if tools else chat

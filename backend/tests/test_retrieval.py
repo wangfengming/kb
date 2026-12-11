@@ -8,7 +8,9 @@ from kb.chat.tools import Citations, format_hits
 from kb.common import es
 from kb.common.config import settings
 from kb.retrieval import es_index, retrieval
-from kb.retrieval.retrieval import Hit, _diversify, _union, search_knowledge
+from kb.retrieval.fusion import diversify, union
+from kb.retrieval.retrieval import search_knowledge
+from kb.retrieval.types import Hit
 
 
 def _hit(chunk_id: int, doc_id: str, text: str = "正文", similarity: float = 0.0) -> Hit:
@@ -350,7 +352,7 @@ def test_vector_sql_switches_on_doc_scope():
 def test_union_keeps_rrf_and_vector_hits_without_duplicates():
     fused = [_hit(1, "a"), _hit(2, "a"), _hit(3, "a")]
     vector = [_hit(2, "a"), _hit(4, "b")]
-    hits = _union(fused, vector, 3)
+    hits = union(fused, vector, 3)
     assert [hit.id for hit in hits] == [1, 2, 3, 4]
 
 
@@ -359,19 +361,61 @@ def test_union_uses_the_requested_size_for_display_search():
     fused = [_hit(i, "a") for i in range(1, 8)]
     vector = [_hit(i, "b") for i in range(8, 15)]
 
-    assert len(_union(fused, vector, 6)) == 12
+    assert len(union(fused, vector, 6)) == 12
+
+
+def test_vector_sql_filters_degenerate_chunks():
+    """1 字符的解析残渣不能进候选，重排会把它顶到前面。"""
+    conn = _FakeConn([])
+    asyncio.run(retrieval.vector_search(conn, [0.1], None, 5))
+
+    sql, params = conn.calls[-1]
+    assert "length(c.text) >= :min_chars" in sql
+    assert params["min_chars"] > 0
+
+
+def test_rerank_runs_when_candidates_exceed_context(monkeypatch):
+    """候选多于最终条数就重排；门槛不能再把小库的精度层关掉。"""
+    keyword = [_hit(i, "a") for i in range(1, 6)]
+    _fake_search(monkeypatch, keyword, [])
+    seen: dict[str, int] = {}
+
+    async def fake_rerank(query: str, candidates: list[Hit]):
+        seen["n"] = len(candidates)
+        return candidates[:4], "", True
+
+    monkeypatch.setattr(retrieval, "rerank", fake_rerank)
+    outcome = asyncio.run(search_knowledge("q", query_vector=[0.1], reuse_vector=True))
+
+    assert seen["n"] == 5
+    assert outcome.reranked
+
+
+def test_rerank_failure_summary_is_local_fusion(monkeypatch):
+    """重排失败回退 RRF 时，摘要不能仍写“rerank”。"""
+    keyword = [_hit(i, "a") for i in range(1, 6)]
+    _fake_search(monkeypatch, keyword, [])
+
+    async def fake_rerank(query: str, candidates: list[Hit]):
+        return candidates[:4], "rerank 超时或失败，已回退 RRF", False
+
+    monkeypatch.setattr(retrieval, "rerank", fake_rerank)
+    outcome = asyncio.run(search_knowledge("q", query_vector=[0.1], reuse_vector=True))
+
+    assert "本地融合" in outcome.summary
+    assert "已回退 RRF" in outcome.summary
 
 
 def test_diversify_caps_chunks_per_document():
     hits = [_hit(1, "a"), _hit(2, "a"), _hit(3, "a"), _hit(4, "b")]
-    assert [hit.id for hit in _diversify(hits, 4)] == [1, 2, 3, 4]
+    assert [hit.id for hit in diversify(hits, 4)] == [1, 2, 3, 4]
 
 
 def test_format_hits_adds_citation_and_truncates():
     citations = Citations()
-    text = format_hits([_hit(1, "a", "x" * 900)], citations)
+    text = format_hits([_hit(1, "a", "x" * 1500)], citations)
     assert citations.items[0]["doc_name"] == "文档a"
-    assert len(text) <= 700
+    assert len(text) <= 1100
 
 
 def _fake_search(monkeypatch, keyword_hits, vector_hits):

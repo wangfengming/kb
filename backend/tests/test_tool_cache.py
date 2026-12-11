@@ -106,7 +106,7 @@ def test_web_search_coalesces_concurrent_misses(monkeypatch):
 
     assert calls == 1
     assert first.text == second.text
-    assert not tools._inflight
+    assert tools._search_flight.inflight == 0
 
 
 def test_read_url_reuses_cached_page_and_single_citation(monkeypatch):

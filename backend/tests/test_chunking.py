@@ -16,7 +16,7 @@ def test_long_section_splits_with_overlap():
     text = "这是一句用于测试分块的中文句子。" * 80
     chunks = build_chunks([Block("text", text)], "手册")
     assert len(chunks) > 1
-    assert all(len(c.text) < 600 for c in chunks)
+    assert all(len(c.text) < 900 for c in chunks)
     # 后一块开头应落在前一块的尾部重叠区
     tail = chunks[0].text[-60:]
     assert any(chunks[1].text.split("\n", 1)[1].startswith(tail[i : i + 20]) for i in range(0, 40))

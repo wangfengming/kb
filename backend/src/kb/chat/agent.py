@@ -23,6 +23,7 @@ from kb.chat.utils import (
     Trace,
     elapsed_ms,
     estimate_tokens,
+    evidence_messages,
     history_turns_by_tokens,
     mode_hint,
     system_prompt,
@@ -62,6 +63,8 @@ class Turn:
     memory_block: str = ""
     reply: Reply = field(default_factory=Reply)
     llm_ms: int = 0
+    # 本轮工具里的检索耗时；agentic 下不再有预取，耗时只能在工具执行时累计
+    retrieval_ms: int = 0
     usage: dict = field(default_factory=dict)
 
 
@@ -193,7 +196,10 @@ async def _run_tools(
         call_id = str(call.get("id") or "tool")
         outcome = await tools.run(available.get(name), call["function"]["arguments"], call_id)
         step.detail = f"{args}\n{outcome.summary}"
-        step.duration_ms = elapsed_ms(started)
+        duration = elapsed_ms(started)
+        step.duration_ms = duration
+        if name in {"search_knowledge", "read_document"}:
+            turn.retrieval_ms += duration
         messages.append(
             {
                 "role": "tool",
@@ -220,7 +226,7 @@ def _fit_tool_text(messages: list[dict], text: str) -> str:
     remaining = settings.context_hard_ceiling_tokens - used - settings.context_target_tokens
     if estimate_tokens(text) <= remaining:
         return text
-    return text[: max(400, remaining)]
+    return text[: max(400, remaining)] + "\n…（内容过长，已截断）"
 
 
 def _assistant_turn(content: str, calls: list[dict]) -> dict:
@@ -228,7 +234,7 @@ def _assistant_turn(content: str, calls: list[dict]) -> dict:
 
 
 async def _seed_messages(turn: Turn, available: dict[str, BaseTool]) -> list[dict]:
-    """system + 历史 + 本轮问题；链接预读由 `_prefetch_url` 追加。"""
+    """system + 历史 + 本轮问题；预取证据按 tool 结果追加，链接预读由 `_prefetch_url` 追加。"""
     system = system_prompt()
     messages = [{"role": "system", "content": system}]
     if turn.conversation_summary:
@@ -239,10 +245,7 @@ async def _seed_messages(turn: Turn, available: dict[str, BaseTool]) -> list[dic
         messages.append({"role": "system", "content": turn.memory_block})
     # 模式提示同理放在尾部：换意图只改这一句，系统提示与历史照常命中缓存
     messages.append({"role": "system", "content": mode_hint(turn.decision.intent)})
-    content = turn.question
-    if turn.evidence:
-        content = f"资料：\n{turn.evidence}\n\n问题：{turn.question}"
-    messages.append({"role": "user", "content": content})
+    messages.extend(evidence_messages(turn.question, turn.evidence))
     await _prefetch_url(turn, messages, available)
     return messages
 

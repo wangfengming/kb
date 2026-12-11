@@ -7,8 +7,10 @@ from dataclasses import dataclass
 
 from kb.common.utils.parsing import Block
 
-MAX_CHARS = 450
-OVERLAP = 45
+# 切得太短会把一段工作经历拆成多块，日期和岗位名分散后既召不回也读不全；
+# 这个长度仍远小于 embedding 的输入上限，按句切分后再带 10% 重叠。
+MAX_CHARS = 800
+OVERLAP = 80
 PARENT_LIMIT = 3000
 
 _SENTENCE_END = re.compile(r"[。！？；!?;\n]")

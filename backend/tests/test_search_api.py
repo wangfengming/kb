@@ -4,7 +4,7 @@ import httpx
 
 from kb.main import app
 from kb.retrieval import api as search_api
-from kb.retrieval.retrieval import Hit, SearchResults
+from kb.retrieval.types import Hit, SearchResults
 
 
 def _get(params: dict[str, str]) -> httpx.Response:

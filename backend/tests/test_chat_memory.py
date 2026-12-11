@@ -6,24 +6,12 @@ from kb.chat.intent import IntentResult
 from kb.chat.utils import Decision, Trace, format_user_context
 from kb.common.config import settings
 from kb.memory.service import Memory
-from kb.retrieval.retrieval import SearchOutcome
 
 
 def test_rule_decision_short_circuits_greeting_and_url():
     assert service._rule_decision("你好", "off").intent == "chat"
     assert service._rule_decision("看下 https://example.com", "off").intent == "web"
     assert service._rule_decision("住宿标准", "off") is None
-
-
-def test_decide_prefers_kb_when_search_has_hits():
-    decision = service._decide(SearchOutcome([object()], "命中 1 段"), "off")
-    assert decision.intent == "kb"
-    assert "命中 1 段" in decision.reason
-
-
-def test_decide_falls_back_to_chat_without_hits():
-    decision = service._decide(SearchOutcome([], "没有命中"), "off")
-    assert decision.intent == "chat"
 
 
 def test_decision_from_intent_falls_back_web_to_kb_when_offline():
@@ -53,12 +41,11 @@ def _intent(multi_hop: bool) -> IntentResult:
     )
 
 
-def test_allow_tools_only_when_model_says_multi_hop_or_no_hits():
-    decision = Decision("kb", "命中", 0.7)
-    assert not service._allow_tools(decision, [object()], _intent(False))
-    assert service._allow_tools(decision, [object()], _intent(True))
-    assert service._allow_tools(decision, [], _intent(False))
-    assert service._allow_tools(Decision("web", "联网", 1.0), [object()], None)
+def test_allow_tools_is_decided_by_intent_only():
+    """agentic 下不再用“有没有命中 / multi_hop”关工具，查不查交给模型。"""
+    assert service._allow_tools(Decision("kb", "内部资料", 0.9))
+    assert service._allow_tools(Decision("web", "联网", 1.0))
+    assert not service._allow_tools(Decision("chat", "闲聊", 0.9))
 
 
 def test_memory_candidate_prefers_semantic_flag():

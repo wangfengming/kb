@@ -1,6 +1,6 @@
-"""对话编排：规则短路 → LLM 意图 → 预取证据/记忆 → 单次生成 → 落库。
+"""对话编排：规则短路 → LLM 意图 → 记忆召回 → agent 工具循环 → 落库。
 
-默认单次生成；模型判定需要多份资料或首轮无命中时最多再补查两次。
+kb 不再预取：模型自己决定查不查、查几次，最多三轮工具调用，最后一步强制回答。
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ import time
 from collections.abc import AsyncIterator
 
 from kb import observability, providers
-from kb.chat import agent, continuation, conversations, conversations_db, db, tools, urltool
+from kb.chat import agent, continuation, conversations, conversations_db, db, urltool
 from kb.chat import context as context_service
 from kb.chat import intent as intent_service
 from kb.chat import usage as usage_service
@@ -33,7 +33,7 @@ from kb.memory import service as memory_service
 from kb.memory.service import Memory
 from kb.memory.utils import render_for_prompt, should_extract
 from kb.memory.utils import summary as memory_summary
-from kb.retrieval.retrieval import SearchOutcome, embed_query, search_knowledge
+from kb.retrieval.retrieval import embed_query
 
 log = logging.getLogger(__name__)
 MAX_STANDALONE_CHARS = 200
@@ -105,8 +105,6 @@ async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
     try:
         decision = _rule_decision(request.message, request.web_mode)
         question = request.message
-        outcome = SearchOutcome([], "")
-        evidence = ""
         vector: list[float] | None = None
         result = None
         intent_usage: dict = {}
@@ -134,23 +132,6 @@ async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
                 f"判为 {decision.intent}（{result.confidence:.2f}）：{decision.reason}"
             )
             intent_step.duration_ms = timings["intent_ms"]
-            if decision.intent == "kb":
-                search_step = trace.add("thinking", "检索资料", "正在检索知识库…")
-                search_started = time.perf_counter()
-                vector = await embed_query(question)
-                outcome = await search_knowledge(
-                    question,
-                    request.doc_ids,
-                    query_vector=vector,
-                    reuse_vector=True,
-                    limit=settings.retrieval_context_k,
-                )
-                timings["retrieval_ms"] = elapsed_ms(search_started)
-                search_step.detail = outcome.summary
-                search_step.duration_ms = timings["retrieval_ms"]
-                decision = _decide(outcome, request.web_mode, decision)
-                evidence = tools.format_hits(outcome.hits, citations)
-
         # 先把默认路由记到根 span：即使后面生成失败，也能按 route 找到这一轮
         span.update(metadata=_span_metadata(request, decision.intent))
 
@@ -184,8 +165,7 @@ async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
             request=request,
             trace=trace,
             citations=citations,
-            evidence=evidence,
-            allow_tools=_allow_tools(decision, outcome.hits, result),
+            allow_tools=_allow_tools(decision),
             history_tokens=context_service.history_token_budget(conversation_summary),
             conversation_summary=conversation_summary,
             memory_block=memory_block,
@@ -196,6 +176,7 @@ async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
             async for event in agent.stream(turn):
                 yield event
             timings["llm_ms"] = turn.llm_ms
+            timings["retrieval_ms"] = turn.retrieval_ms
             trace.add("thinking", "生成回答", None, turn.llm_ms)
 
             # 工具结果在生成过程中才确定，收尾时再补一次 meta，前端引用面板才是全的
@@ -234,6 +215,7 @@ async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
             # 客户端断开：已流出去的内容不能白丢。这里不能 await——所在取消域会立刻再抛，
             # 写库交给独立任务；一个字都没流出去就不写，留提问让用户重试。
             if not settled:
+                timings["retrieval_ms"] = turn.retrieval_ms
                 persist_stopped(
                     conv_id, decision, citations, turn, trace, started, timings, intent_usage
                 )
@@ -315,27 +297,9 @@ def _clean_standalone(raw: str, original: str, is_question: bool) -> str:
     return text
 
 
-def _decide(outcome: SearchOutcome, web_mode: str, prior: Decision | None = None) -> Decision:
-    """检索结果决定默认路由；没命中时把联网工具留给模型自己判断。"""
-    if outcome.hits:
-        confidence = max(prior.confidence, 0.7) if prior else 0.7
-        return Decision("kb", f"检索命中 {len(outcome.hits)} 段", confidence)
-    if web_allowed(web_mode):
-        confidence = prior.confidence if prior else 0.4
-        return Decision("kb", "知识库未命中，可按需联网", confidence)
-    confidence = prior.confidence if prior else 0.4
-    return Decision("chat", "知识库未命中，直接回答", confidence)
-
-
-def _allow_tools(
-    decision: Decision, hits: list, result: intent_service.IntentResult | None
-) -> bool:
-    """预取足够时只生成一次；需要多份资料或首轮无命中才允许补查。"""
-    if decision.intent == "web":
-        return True
-    if not hits:
-        return True
-    return bool(result and result.multi_hop)
+def _allow_tools(decision: Decision) -> bool:
+    """agentic：kb/web 都给工具，查不查、查几次交给模型；闲聊不给。"""
+    return decision.intent != "chat"
 
 
 async def _recall_memories(

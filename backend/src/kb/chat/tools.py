@@ -7,10 +7,8 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from functools import partial
 
@@ -23,14 +21,17 @@ from kb import observability, providers
 from kb.chat import urltool
 from kb.common.cache import TTLCache
 from kb.common.config import settings
+from kb.common.singleflight import SingleFlight
 from kb.common.utils.messages import text_of
-from kb.retrieval.retrieval import Hit
+from kb.documents import db as documents_db
 from kb.retrieval.retrieval import search_knowledge as search_documents
+from kb.retrieval.types import Hit
 
 log = logging.getLogger(__name__)
 
 TOOL_LABELS = {
     "search_knowledge": "检索知识库",
+    "read_document": "读取文档",
     "web_search": "联网搜索",
     "read_url": "读取链接",
 }
@@ -39,61 +40,14 @@ TOOL_LABELS = {
 # 知识库检索不缓存：文档增删会让结果立刻过期，而且它本来就是本地查询。
 _search_cache: TTLCache[list[dict]] = TTLCache(settings.web_cache_ttl_s, max_items=128)
 _page_cache: TTLCache[tuple[str, str]] = TTLCache(settings.web_cache_ttl_s, max_items=64)
-
-# 同 key 并发未命中只发一次外部请求；任务完成即移除，表的大小只跟在途请求数有关
-_inflight: dict[str, asyncio.Task] = {}
+_search_flight = SingleFlight(_search_cache)
+_page_flight = SingleFlight(_page_cache)
 
 
 def reset_cache() -> None:
     """清空工具结果缓存与在途合并表；测试与手动排查用。"""
-    _search_cache.clear()
-    _page_cache.clear()
-    _inflight.clear()
-
-
-async def _single_flight[T](
-    key: str,
-    cache: TTLCache[T],
-    fetch: Callable[[], Awaitable[T]],
-    *,
-    label: str,
-) -> T:
-    """缓存未命中时合并同键并发请求。
-
-    shield 让共享请求不受单个等待者取消影响：一个客户端断开，其他等待者照常拿到结果。
-    """
-    cached = cache.get(key)
-    if cached is not None:
-        log.info("%s命中缓存：%s", label, _log_key(key))
-        return cached
-    task = _inflight.get(key)
-    if task is not None:
-        log.info("%s合并同键并发请求：%s", label, _log_key(key))
-        return await asyncio.shield(task)
-    task = asyncio.ensure_future(_fetch_and_store(key, cache, fetch))
-    _inflight[key] = task
-    task.add_done_callback(lambda done: _finish_flight(key, done))
-    return await asyncio.shield(task)
-
-
-async def _fetch_and_store[T](key: str, cache: TTLCache[T], fetch: Callable[[], Awaitable[T]]) -> T:
-    value = await fetch()
-    cache.set(key, value)
-    return value
-
-
-def _finish_flight(key: str, task: asyncio.Task) -> None:
-    # 只清理自己那条：reset_cache 之后同 key 可能已有新的在途任务
-    if _inflight.get(key) is task:
-        del _inflight[key]
-    if not task.cancelled():
-        # 所有等待者都已断开时没人取异常，这里读一次避免 "never retrieved" 告警
-        task.exception()
-
-
-def _log_key(key: str) -> str:
-    """缓存键用 NUL 分隔搜索词与条数，日志里换成可读分隔符。"""
-    return key.replace("\x00", " · ")
+    _search_flight.clear()
+    _page_flight.clear()
 
 
 @dataclass
@@ -144,6 +98,15 @@ class SearchKnowledgeArgs(BaseModel):
     top_k: int = Field(default=6, ge=1, le=12, description="返回条数，默认 6")
 
 
+class ReadDocumentArgs(BaseModel):
+    """整篇读取参数。"""
+
+    name: str = Field(
+        min_length=1,
+        description="文档名，可用 search_knowledge 结果里的《文件名》；只给能唯一定位的片段也行",
+    )
+
+
 class WebSearchArgs(BaseModel):
     """联网搜索参数。"""
 
@@ -161,6 +124,7 @@ def build(citations: Citations, doc_ids: list[str] | None) -> dict[str, BaseTool
     """按本轮请求构造工具：引用编号与文档过滤是请求级状态，不能做成全局单例。"""
     return {
         "search_knowledge": _knowledge_tool(citations, doc_ids),
+        "read_document": _document_tool(citations, doc_ids),
         "web_search": _web_tool(citations),
         "read_url": _url_tool(citations),
     }
@@ -184,14 +148,56 @@ def _knowledge_tool(citations: Citations, doc_ids: list[str] | None) -> BaseTool
     )
 
 
+def _document_tool(citations: Citations, doc_ids: list[str] | None) -> BaseTool:
+    """整篇读取：切片级召回答不了“多久/最早/一共几次”这类跨段聚合问题。"""
+
+    async def read_document(name: str) -> tuple[str, str]:
+        row = await documents_db.find_markdown_by_name(name, doc_ids)
+        if row is None:
+            available = await documents_db.list_ready_names(doc_ids)
+            hint = (
+                "；可用文档：" + "、".join(f"《{item}》" for item in available) if available else ""
+            )
+            return f"没有找到文档「{name}」{hint}", "没有匹配文档"
+        markdown = row.markdown or ""
+        body = markdown[: max(200, settings.tool_document_chars - 200)]
+        # 截断必须告诉模型，否则它会拿前 5800 字断言“文档里没有”
+        note = f"，以下为前 {len(body)} 字" if len(body) < len(markdown) else ""
+        index = citations.add(
+            {
+                "source_type": "document",
+                "doc_id": str(row.id),
+                "doc_name": row.name,
+                "page": None,
+                "heading_path": "",
+                "snippet": markdown[:300],
+                "score": 1.0,
+            }
+        )
+        return (
+            f"[{index}] 《{row.name}》（共 {len(markdown)} 字{note}）\n{body}",
+            f"《{row.name}》（{len(markdown)} 字）",
+        )
+
+    return StructuredTool.from_function(
+        coroutine=read_document,
+        name="read_document",
+        description=(
+            "按文档名读取整篇已解析文档。需要通读、汇总、统计起止时间或跨多个切片找信息时用它；"
+            "先用 search_knowledge 确认文档名。"
+        ),
+        args_schema=ReadDocumentArgs,
+        response_format="content_and_artifact",
+    )
+
+
 def _web_tool(citations: Citations) -> BaseTool:
     """联网搜索：结果按 URL 去重后统一编号。"""
 
     async def web_search(query: str, count: int = 5) -> tuple[str, str]:
         # 失败直接抛给上层，不进缓存；空结果也要缓存，短时内重查同样不会有结果
-        results = await _single_flight(
+        results = await _search_flight.run(
             f"search:{query}\x00{count}",
-            _search_cache,
             partial(providers.web_search, query, count),
             label="联网搜索",
         )
@@ -219,8 +225,8 @@ def _url_tool(citations: Citations) -> BaseTool:
     """读取单个网页正文；正文截断到工具预算内。"""
 
     async def read_url(url: str) -> tuple[str, str]:
-        page = await _single_flight(
-            f"page:{url}", _page_cache, partial(urltool.fetch_page, url), label="读取链接"
+        page = await _page_flight.run(
+            f"page:{url}", partial(urltool.fetch_page, url), label="读取链接"
         )
         title, text = page
         index = citations.add(

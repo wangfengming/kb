@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 import math
+import time
 from collections.abc import AsyncIterator, Iterator
 from urllib.parse import urlparse
 
@@ -25,6 +27,10 @@ from kb.common.utils.messages import text_of
 
 # 百炼 embedding 单请求上限，批大小不能超过它
 EMBED_BATCH = 10
+# 正常外部调用远低于这个值；只有明显变慢才单独记录，避免日志被刷屏
+SLOW_CALL_MS = 800
+
+log = logging.getLogger(__name__)
 
 _client: httpx.AsyncClient | None = None
 
@@ -32,7 +38,16 @@ _client: httpx.AsyncClient | None = None
 def client() -> httpx.AsyncClient:
     global _client
     if _client is None:
-        _client = httpx.AsyncClient(timeout=httpx.Timeout(60, connect=10))
+        _client = httpx.AsyncClient(
+            timeout=httpx.Timeout(60, connect=10),
+            # httpx 默认的 keep-alive 很短：检索空闲一两分钟后，下一条 query 要重新
+            # 建连（DNS + TCP + TLS）；解析抖动或网络慢时会把首条检索拖到 1s 以上。
+            limits=httpx.Limits(
+                max_connections=20,
+                max_keepalive_connections=10,
+                keepalive_expiry=300,
+            ),
+        )
     return _client
 
 
@@ -266,18 +281,27 @@ def _domain_allowed(url: str) -> bool:
 async def _post_json(url: str, body: dict, headers: dict, what: str) -> dict:
     last: Exception | None = None
     for attempt in range(3):
+        started = time.perf_counter()
         try:
             resp = await client().post(url, json=body, headers=headers)
+            elapsed = (time.perf_counter() - started) * 1000
             if resp.status_code >= 500:
                 raise ProviderError(f"{what}服务 {resp.status_code}")
             if resp.status_code >= 400:
                 detail = resp.text[:300]
                 raise ProviderError(f"{what}调用失败 {resp.status_code}: {detail}")
+            if elapsed >= SLOW_CALL_MS:
+                log.warning("%s 请求慢：%.0fms（第 %d 次）", what, elapsed, attempt + 1)
             return resp.json()
         except (httpx.HTTPError, ProviderError) as exc:
+            elapsed = (time.perf_counter() - started) * 1000
             last = exc
             if isinstance(exc, ProviderError) and "调用失败" in str(exc):
+                log.warning("%s 调用失败：%.0fms %s", what, elapsed, exc)
                 raise
             if attempt < 2:
+                log.warning(
+                    "%s 第 %d 次失败：%.0fms，准备重试：%s", what, attempt + 1, elapsed, exc
+                )
                 await asyncio.sleep(0.5 * (attempt + 1))
     raise ProviderError(f"{what}请求失败：{last}")

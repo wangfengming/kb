@@ -29,6 +29,13 @@ async def get_client() -> httpx.AsyncClient:
         _client = httpx.AsyncClient(
             base_url=settings.elasticsearch_url.rstrip("/"),
             timeout=settings.es_search_timeout_s,
+            # ES 是本地/内网 HTTP：连接池主要用来限制并发和复用 TCP。
+            # 不显式配置时会用 httpx 默认池（上限偏大、空闲回收偏快），抖动时容易重连。
+            limits=httpx.Limits(
+                max_connections=20,
+                max_keepalive_connections=10,
+                keepalive_expiry=30,
+            ),
             # trust_env 默认会读 HTTP_PROXY/ALL_PROXY：本机设了代理时，ES 请求会被
             # 转发到代理，启动对账直接失败。ES 是本地/内网地址，不该走系统代理。
             trust_env=False,

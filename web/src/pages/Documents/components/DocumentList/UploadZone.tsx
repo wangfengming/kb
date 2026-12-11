@@ -23,13 +23,13 @@ export function UploadZone() {
       <button className={styles.button} onClick={() => inputRef.current?.click()}>
         上传文档
       </button>
-      <span className={styles.hint}>拖拽或粘贴 PDF、Word、PPT、Excel，解析在后台进行</span>
+      <span className={styles.hint}>拖拽或粘贴 PDF、Word、PPT、Excel、Markdown、TXT、CSV、HTML，解析在后台进行</span>
       <input
         ref={inputRef}
         type="file"
         multiple
         hidden
-        accept=".pdf,.docx,.pptx,.xlsx"
+        accept=".pdf,.docx,.pptx,.xlsx,.xlsm,.md,.markdown,.txt,.csv,.html,.htm"
         onChange={(event) => {
           takeFiles(event.target.files);
           event.target.value = "";

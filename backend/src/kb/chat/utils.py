@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass, field
+from typing import Protocol
 
 from kb.common.config import settings
 
@@ -123,6 +124,8 @@ class ChatRequest:
     regenerate: bool = False
     # 编辑重发：要改写的最后一条提问；与 regenerate 互斥
     edit_message_id: int | None = None
+    # 续写：被停止的助手消息 id；此时 message 为空，提问以库里那条为准
+    continue_message_id: int | None = None
 
 
 @dataclass
@@ -169,6 +172,24 @@ class Trace:
             ],
             "total_ms": sum(step.duration_ms or 0 for step in self.steps),
         }
+
+
+class CitationPayload(Protocol):
+    """只依赖 payload() 的引用容器；避免 utils 反向依赖工具层。"""
+
+    def payload(self) -> list[dict]: ...
+
+
+def meta_payload(decision: Decision, citations: CitationPayload) -> dict:
+    """本轮回答的元信息：路由、置信度与引用面板数据。"""
+    return {
+        "route": decision.intent,
+        "reason": decision.reason,
+        "confidence": round(decision.confidence, 3),
+        "probe_top1": None,
+        "degraded": decision.degraded,
+        "sources": citations.payload(),
+    }
 
 
 def web_allowed(web_mode: str) -> bool:

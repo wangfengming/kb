@@ -167,5 +167,6 @@ export type StreamEvent =
   | { type: "meta"; meta: ChatMeta }
   | { type: "token"; text: string }
   | { type: "usage"; usage: ConversationUsage }
-  | { type: "done"; content: string }
+  /** 续写时带 message_id 与拼接后的全文，前端直接替换那条消息 */
+  | { type: "done"; content: string; message_id?: number }
   | { type: "error"; message: string };

@@ -70,11 +70,11 @@ async def add_assistant_message(
                 stopped=stopped,
             )
         )
-        await conn.execute(_upsert_usage(conv_id, usage))
+        await conn.execute(upsert_usage(conv_id, usage))
 
 
-def _upsert_usage(conv_id: str, usage: dict) -> Insert:
-    """会话累计用量累加；键名是供应商口径，列名是记账口径。"""
+def upsert_usage(conv_id: str, usage: dict) -> Insert:
+    """会话累计用量累加；键名是供应商口径，列名是记账口径。续写路径也复用它。"""
     prompt = usage.get("prompt_tokens", 0)
     completion = usage.get("completion_tokens", 0)
     hit = usage.get("prompt_cache_hit_tokens", 0)

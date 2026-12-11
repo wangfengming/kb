@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from kb.chat import agent, db
+from kb.chat import agent, continuation_db, db
 from kb.chat import usage as usage_service
 from kb.chat.tools import Citations
 from kb.chat.utils import Decision, Trace, elapsed_ms
@@ -80,7 +80,33 @@ def persist_stopped(
     task.add_done_callback(_write_done)
 
 
+def persist_continuation(
+    message_id: int,
+    delta: str,
+    turn: agent.Turn,
+    started: float,
+) -> None:
+    """续写被中断：把已经流出的增量交给独立任务追加，保留 stopped 以便再次继续。
+
+    取消域里不能 await；一个字都没续出来就不写。
+    """
+    if not delta.strip():
+        return
+    task = asyncio.create_task(
+        continuation_db.append_answer(
+            message_id,
+            delta,
+            usage=turn.usage,
+            elapsed_ms=elapsed_ms(started),
+            trace=turn.trace.payload(),
+            finished=False,
+        )
+    )
+    _writes.add(task)
+    task.add_done_callback(_write_done)
+
+
 def _write_done(task: asyncio.Task) -> None:
     _writes.discard(task)
     if not task.cancelled() and (error := task.exception()) is not None:
-        log.warning("停止后的半截回答落库失败：%s", error)
+        log.warning("半截内容落库失败：%s", error)

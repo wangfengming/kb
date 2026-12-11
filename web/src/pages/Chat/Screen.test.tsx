@@ -15,6 +15,7 @@ jest.mock("./store", () => ({
   newConversation: jest.fn(),
   onConversationCreated: jest.fn(() => () => undefined),
   regenerate: jest.fn(),
+  continueAnswer: jest.fn(),
   sendMessage: jest.fn(),
   setWebMode: jest.fn(),
   stopStreaming: jest.fn(),
@@ -81,6 +82,7 @@ describe("ChatScreen", () => {
       isLoadingConversation: false,
       usage: null,
       editingId: null,
+      continuingId: null,
     });
     renderScreen("/chat/conversation-1");
 
@@ -108,6 +110,7 @@ describe("ChatScreen", () => {
       isLoadingConversation: false,
       usage: null,
       editingId: null,
+      continuingId: null,
     });
     renderScreen("/chat");
 

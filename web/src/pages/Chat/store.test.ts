@@ -7,6 +7,7 @@ import type { ChatMeta, ConversationUsage, MessagePage, MessageRow, StreamEvent 
 import { applyTitle, upsertConversation } from "./conversations";
 import { useStream } from "./stream";
 import {
+  continueAnswer,
   loadConversation,
   loadOlder,
   newConversation,
@@ -234,6 +235,116 @@ describe("Chat store", () => {
       ["assistant", "写到一半", true],
     ]);
     expect(stream.result.current).toEqual({ active: false, text: "写到一半", meta: null, trace: null });
+  });
+
+  it("续写被停止的回答：带 continue_message_id，内容续在原气泡里", async () => {
+    listMock.mockResolvedValue(
+      page(false, row(1, "user", "长问题"), { ...row(2, "assistant", "写到一半"), stopped: true }),
+    );
+    usageMock.mockResolvedValue(usage);
+    const { result } = renderHook(() => useChat());
+    await act(async () => {
+      await loadConversation("conv-1");
+    });
+
+    streamMock.mockImplementationOnce(async (_body, onEvent) => {
+      onEvent({ type: "token", text: "，后半段" });
+      onEvent({ type: "done", content: "写到一半，后半段", message_id: 2 });
+    });
+    await act(async () => {
+      await continueAnswer("2");
+    });
+
+    expect(streamMock.mock.calls[0][0]).toMatchObject({
+      message: "",
+      conversation_id: "conv-1",
+      continue_message_id: 2,
+    });
+    expect(result.current.messages).toHaveLength(2);
+    expect(result.current.messages[1]).toMatchObject({
+      content: "写到一半，后半段",
+      stopped: undefined,
+    });
+    expect(result.current.pending).toBe(false);
+  });
+
+  it("续写中途停止：已续出的内容留在原回答上并保持可继续", async () => {
+    listMock.mockResolvedValue(
+      page(false, row(1, "user", "长问题"), { ...row(2, "assistant", "写到一半"), stopped: true }),
+    );
+    usageMock.mockResolvedValue(usage);
+    const { result } = renderHook(() => useChat());
+    await act(async () => {
+      await loadConversation("conv-1");
+    });
+
+    streamMock.mockImplementationOnce((_body, onEvent, signal) => {
+      onEvent({ type: "token", text: "，后半段" });
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(new Error("请求已中断")));
+      });
+    });
+    let running!: Promise<void>;
+    await act(async () => {
+      running = continueAnswer("2");
+    });
+    act(() => {
+      stopStreaming();
+    });
+    await act(async () => {
+      await running;
+    });
+
+    expect(result.current.messages[1]).toMatchObject({
+      content: "写到一半，后半段",
+      stopped: true,
+    });
+    expect(result.current.pending).toBe(false);
+  });
+
+  it("服务端返回 error：气泡收尾，不留光标", async () => {
+    streamMock.mockImplementationOnce(async (_body, onEvent) => {
+      onEvent({ type: "session", conversation_id: "conv-1" });
+      onEvent({ type: "token", text: "半截" });
+      onEvent({ type: "error", message: "模型超时" });
+    });
+    const { result } = renderHook(() => useChat());
+    const stream = renderHook(() => useStream());
+
+    await act(async () => {
+      await sendMessage("问题");
+    });
+
+    expect(result.current.error).toBe("模型超时");
+    expect(result.current.pending).toBe(false);
+    expect(stream.result.current.active).toBe(false);
+    expect(result.current.messages.map((message) => message.role)).toEqual(["user"]);
+  });
+
+  it("续写失败：原回答保持原样并清掉续写状态", async () => {
+    listMock.mockResolvedValue(
+      page(false, row(1, "user", "长问题"), { ...row(2, "assistant", "写到一半"), stopped: true }),
+    );
+    usageMock.mockResolvedValue(usage);
+    const { result } = renderHook(() => useChat());
+    await act(async () => {
+      await loadConversation("conv-1");
+    });
+
+    streamMock.mockImplementationOnce(async (_body, onEvent) => {
+      onEvent({ type: "token", text: "，没写完" });
+      onEvent({ type: "error", message: "模型超时" });
+    });
+    await act(async () => {
+      await continueAnswer("2");
+    });
+
+    expect(result.current.messages[1]).toMatchObject({
+      content: "写到一半",
+      stopped: true,
+    });
+    expect(result.current.continuingId).toBeNull();
+    expect(result.current.error).toBe("模型超时");
   });
 
   it("停止后重新回答：沿用那条提问，不追加重复的用户消息", async () => {

@@ -6,7 +6,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Query, Response, status
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from kb.chat import conversations, service
 from kb.chat import usage as usage_service
@@ -19,9 +19,10 @@ router = APIRouter(prefix="/api", tags=["chat"])
 
 
 class ChatIn(BaseModel):
-    """对话请求。"""
+    """对话请求：普通提问、重新生成、编辑重发或续写半截回答。"""
 
-    message: str = Field(min_length=1, max_length=4000)
+    # 续写时提问从库里取，message 可以为空；其余模式仍要求非空
+    message: str = Field(default="", max_length=4000)
     conversation_id: str | None = None
     doc_ids: list[str] | None = None
     web_mode: Literal["off", "auto", "force"] = "off"
@@ -29,6 +30,22 @@ class ChatIn(BaseModel):
     regenerate: bool = False
     # 编辑重发：改写最后一条提问，删掉它之后的消息；与 regenerate 互斥
     edit_message_id: int | None = None
+    # 续写：被停止的助手消息 id；与 regenerate / edit_message_id 互斥
+    continue_message_id: int | None = None
+
+    @model_validator(mode="after")
+    def _check_mode(self) -> "ChatIn":
+        if self.continue_message_id is None:
+            if not self.message.strip():
+                raise ValueError("message 不能为空")
+            if self.regenerate and self.edit_message_id is not None:
+                raise ValueError("重新生成与编辑重发互斥")
+            return self
+        if self.regenerate or self.edit_message_id is not None:
+            raise ValueError("续写不能同时要求重新生成或编辑重发")
+        if not self.conversation_id:
+            raise ValueError("续写需要会话 id")
+        return self
 
 
 class RenameIn(BaseModel):
@@ -59,6 +76,7 @@ async def chat(body: ChatIn) -> StreamingResponse:
         web_mode=body.web_mode,
         regenerate=body.regenerate,
         edit_message_id=body.edit_message_id,
+        continue_message_id=body.continue_message_id,
     )
     # 编辑的拒绝必须发生在响应头之前，否则只能以 SSE error 的形式出现
     await check_edit(request)

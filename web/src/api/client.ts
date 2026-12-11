@@ -200,6 +200,8 @@ export async function streamChat(
     regenerate?: boolean;
     /** 编辑重发：要改写的最后一条提问 */
     edit_message_id?: number;
+    /** 续写：被停止的助手消息 id；此时 message 为空 */
+    continue_message_id?: number;
   },
   onEvent: (event: StreamEvent) => void,
   signal: AbortSignal,
@@ -257,7 +259,11 @@ function _dispatch(frame: string, onEvent: (event: StreamEvent) => void): void {
   } else if (event === "usage") {
     onEvent({ type: "usage", usage: data as ConversationUsage });
   } else if (event === "done") {
-    onEvent({ type: "done", content: data.content });
+    onEvent({
+      type: "done",
+      content: data.content,
+      message_id: typeof data.message_id === "number" ? data.message_id : undefined,
+    });
   } else if (event === "error") {
     onEvent({ type: "error", message: data.message });
   }

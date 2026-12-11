@@ -11,7 +11,7 @@ import time
 from collections.abc import AsyncIterator
 
 from kb import observability, providers
-from kb.chat import agent, conversations, conversations_db, db, tools, urltool
+from kb.chat import agent, continuation, conversations, conversations_db, db, tools, urltool
 from kb.chat import context as context_service
 from kb.chat import intent as intent_service
 from kb.chat import usage as usage_service
@@ -25,6 +25,7 @@ from kb.chat.utils import (
     Trace,
     elapsed_ms,
     format_user_context,
+    meta_payload,
     web_allowed,
 )
 from kb.common.config import settings
@@ -47,6 +48,11 @@ async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
     客户端断开由 StreamingResponse 取消协程：已流出去的半截回答补写为 stopped 消息，
     提问保留，可以重新回答或编辑重发。
     """
+    if request.continue_message_id is not None:
+        async for event in continuation.stream(request):
+            yield event
+        return
+
     started = time.perf_counter()
     editing = request.edit_message_id
     created = False
@@ -169,7 +175,7 @@ async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
         # 重新生成只替换最后一条提问之后的回答；本次生成成功才丢弃旧的
         superseded = await db.last_answer_id(conv_id) if request.regenerate else None
         yield ChatEvent("trace", trace.payload())
-        yield ChatEvent("meta", _meta_payload(decision, citations))
+        yield ChatEvent("meta", meta_payload(decision, citations))
 
         turn = agent.Turn(
             question=question,
@@ -193,7 +199,7 @@ async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
             trace.add("thinking", "生成回答", None, turn.llm_ms)
 
             # 工具结果在生成过程中才确定，收尾时再补一次 meta，前端引用面板才是全的
-            yield ChatEvent("meta", _meta_payload(decision, citations))
+            yield ChatEvent("meta", meta_payload(decision, citations))
             content = "".join(turn.reply.parts)
             _settle_memory(memory_task, trace)
             turn_usage = usage_service.merge_usage(intent_usage, turn.usage)
@@ -449,14 +455,3 @@ def _remember_done(task: asyncio.Task) -> None:
     error = task.exception()
     if error is not None:
         log.warning("长期记忆抽取失败：%s", error)
-
-
-def _meta_payload(decision: Decision, citations: Citations) -> dict:
-    return {
-        "route": decision.intent,
-        "reason": decision.reason,
-        "confidence": round(decision.confidence, 3),
-        "probe_top1": None,
-        "degraded": decision.degraded,
-        "sources": citations.payload(),
-    }

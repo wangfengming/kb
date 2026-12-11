@@ -12,9 +12,11 @@ interface Props {
   scrollRef: RefObject<HTMLDivElement | null>;
   /** 用户是否停在底部；滚上去看历史时不再把视图拽回来 */
   followRef: RefObject<boolean>;
+  /** 续写直接长在已有气泡里，这里不能再画一个 */
+  isContinuing: boolean;
 }
 
-export function StreamingBubble({ scrollRef, followRef }: Props) {
+export function StreamingBubble({ scrollRef, followRef, isContinuing }: Props) {
   const { active, text, meta, trace } = useStream();
   const { stable, tail } = useMemo(() => splitStream(text), [text]);
 
@@ -24,7 +26,7 @@ export function StreamingBubble({ scrollRef, followRef }: Props) {
     node.scrollTo({ top: node.scrollHeight, behavior: "smooth" });
   }, [text, scrollRef, followRef]);
 
-  if (!active) return null;
+  if (!active || isContinuing) return null;
 
   return (
     <article className={styles.root}>

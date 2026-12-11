@@ -1,10 +1,11 @@
 import { useSyncExternalStore } from "react";
 
 import { getConversationUsage, getHealth, listMessages, streamChat } from "@/api/client";
-import type { ChatStep, ConversationUsage, Source, StreamEvent } from "@/api/types";
+import type { StreamEvent } from "@/api/types";
 import { createEmitter } from "@/utils/emitter";
 
 import { applyTitle, upsertConversation } from "./conversations";
+import { createContinuation } from "./continuation";
 import {
   appendToken,
   clearStreamText,
@@ -17,41 +18,11 @@ import {
   setStreamTrace,
   startStream,
 } from "./stream";
+import type { ChatState, Message, WebMode } from "./types";
 import { isPersistedId, lastUserIndex, toAssistantMessage, toMessage } from "./utils";
+import { readStoredWebMode, storeWebMode } from "./webMode";
 
-export interface Message {
-  id: string;
-  role: "user" | "assistant";
-  content: string;
-  sources?: Source[];
-  route?: "kb" | "web" | "chat";
-  degraded?: string | null;
-  steps?: ChatStep[];
-  /** 用户点「停止」后保留的半截回答 */
-  stopped?: boolean;
-  /** 消息时间（ISO）；本地乐观插入的消息取发送时刻 */
-  createdAt?: string;
-}
-
-export type WebMode = "off" | "auto" | "force";
-
-const WEB_MODE_KEY = "kb.chat.webMode";
-
-interface ChatState {
-  conversationId: string | null;
-  messages: Message[];
-  pending: boolean;
-  error: string | null;
-  webMode: WebMode;
-  isWebSearchAvailable: boolean;
-  hasOlder: boolean;
-  isLoadingOlder: boolean;
-  isLoadingConversation: boolean;
-  /** 上下文水位与会话累计用量；新会话在首轮结束前为 null */
-  usage: ConversationUsage | null;
-  /** 正在就地编辑的提问 id；发送时改写这一条并丢掉其后的回答 */
-  editingId: string | null;
-}
+export type { ChatState, Message, WebMode };
 
 let state: ChatState = {
   conversationId: null,
@@ -65,27 +36,8 @@ let state: ChatState = {
   isLoadingConversation: false,
   usage: null,
   editingId: null,
+  continuingId: null,
 };
-
-/** 读取上次的联网偏好；隐私模式下 localStorage 会抛错，一律退回关闭 */
-function readStoredWebMode(): WebMode {
-  try {
-    // force 已不在界面上暴露，历史值统一收敛成 auto，避免开关显示开却跳过知识库
-    const stored = localStorage.getItem(WEB_MODE_KEY);
-    if (stored === "auto" || stored === "force") return "auto";
-  } catch {
-    return "off";
-  }
-  return "off";
-}
-
-function storeWebMode(mode: WebMode): void {
-  try {
-    localStorage.setItem(WEB_MODE_KEY, mode);
-  } catch {
-    // 存不了只影响下次进来，不影响本次
-  }
-}
 
 let controller: AbortController | null = null;
 /** 每轮生成一个序号：被中断或被新轮取代的流，迟到的事件与收尾不得再写状态 */
@@ -102,6 +54,15 @@ const created = createEmitter<string>();
 export const onConversationCreated = created.subscribe;
 
 const read = () => state;
+
+const continuation = createContinuation({
+  read,
+  commit,
+  runStream,
+  endStream,
+  getStreamText,
+  getStreamTrace,
+});
 
 function commit(next: Partial<ChatState>): void {
   state = { ...state, ...next };
@@ -146,6 +107,11 @@ export async function regenerate(): Promise<void> {
   await runStream(lastUser.content, { regenerate: true });
 }
 
+/** 继续生成：沿用被停止那条回答的半截内容续写，不重新检索、不从头再来 */
+export function continueAnswer(messageId: string): Promise<void> {
+  return continuation.start(messageId);
+}
+
 /** 进入编辑态：只允许改最后一条提问，气泡位置换成输入框 */
 export function startEdit(messageId: string): void {
   if (state.pending || state.isLoadingConversation) return;
@@ -183,6 +149,8 @@ interface StreamOptions {
   regenerate?: boolean;
   /** 编辑重发：被改写的提问 id（库里的数字 id） */
   editMessageId?: string;
+  /** 续写：目标回答 id（库里的数字 id） */
+  continueMessageId?: string;
 }
 
 async function runStream(message: string, options: StreamOptions = {}): Promise<void> {
@@ -201,6 +169,7 @@ async function runStream(message: string, options: StreamOptions = {}): Promise<
         web_mode: state.webMode,
         regenerate: options.regenerate ?? false,
         edit_message_id: options.editMessageId ? Number(options.editMessageId) : undefined,
+        continue_message_id: options.continueMessageId ? Number(options.continueMessageId) : undefined,
       },
       (event) => {
         if (runId === runSeq) handleEvent(event);
@@ -213,9 +182,17 @@ async function runStream(message: string, options: StreamOptions = {}): Promise<
     if (local.signal.aborted) {
       // 用户主动停止：已经收到的内容定稿成一条「已停止」回答，服务端同时也会落库。
       // done 之后才停的不算：回答已经定稿，再走一次会重复写一条
-      if (!replySettled) finishStopped();
+      if (!replySettled) {
+        if (state.continuingId) continuation.finishStopped();
+        else finishStopped();
+      }
     } else {
-      commit({ error: error instanceof Error ? error.message : "请求失败" });
+      // 续写失败：原回答保持原样，临时增量随流式状态一起丢掉
+      if (state.continuingId) resetStream();
+      commit({
+        continuingId: null,
+        error: error instanceof Error ? error.message : "请求失败",
+      });
       endStream();
     }
   } finally {
@@ -251,9 +228,13 @@ function handleEvent(event: StreamEvent): void {
     commit({ usage: event.usage });
   } else if (event.type === "done") {
     replySettled = true;
-    finishReply(event.content);
+    if (state.continuingId) continuation.finish(event.content);
+    else finishReply(event.content);
   } else if (event.type === "error") {
-    commit({ error: event.message });
+    // 服务端报错后这一轮就结束了：续写丢掉临时增量，普通轮次收尾气泡
+    if (state.continuingId) resetStream();
+    else endStream();
+    commit({ continuingId: null, error: event.message });
   }
 }
 
@@ -306,6 +287,7 @@ export function newConversation(): void {
     isLoadingConversation: false,
     usage: null,
     editingId: null,
+    continuingId: null,
   });
 }
 
@@ -337,7 +319,7 @@ export async function loadConversation(convId: string): Promise<void> {
     controller?.abort();
     controller = null;
     resetStream();
-    commit({ pending: false, editingId: null });
+    commit({ pending: false, editingId: null, continuingId: null });
   }
   if (state.conversationId === convId && state.messages.length) return;
 
@@ -359,6 +341,7 @@ export async function loadConversation(convId: string): Promise<void> {
       isLoadingConversation: false,
       usage,
       editingId: null,
+      continuingId: null,
     });
   } catch {
     if (loadId !== loadSeq) return;
@@ -372,6 +355,7 @@ export async function loadConversation(convId: string): Promise<void> {
       isLoadingConversation: false,
       usage: null,
       editingId: null,
+      continuingId: null,
     });
   }
 }

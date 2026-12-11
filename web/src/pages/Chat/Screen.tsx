@@ -14,6 +14,7 @@ import { MessageList } from "./components/Conversation/MessageList";
 import { useConversations } from "./conversations";
 import {
   cancelEdit,
+  continueAnswer,
   loadConversation,
   loadHealth,
   loadOlder,
@@ -57,6 +58,7 @@ export function ChatScreen() {
     isLoadingConversation,
     usage,
     editingId,
+    continuingId,
   } = useChat();
   const { items: conversations } = useConversations();
   const [isSidebarOpen, setIsSidebarOpen] = useState(readSidebarOpen);
@@ -78,6 +80,11 @@ export function ChatScreen() {
   }, []);
   const handleEdit = useCallback((messageId: string) => {
     startEdit(messageId);
+  }, []);
+  const handleContinue = useCallback((messageId: string) => {
+    // 续写是在已有回答上继续长，用户一定想看最新内容
+    followRef.current = true;
+    void continueAnswer(messageId);
   }, []);
   const handleSubmitEdit = useCallback((text: string) => {
     followRef.current = true;
@@ -188,6 +195,8 @@ export function ChatScreen() {
               isLoadingOlder={isLoadingOlder}
               onLoadOlder={() => void loadOlder()}
               onRegenerate={handleRegenerate}
+              onContinue={handleContinue}
+              continuingId={continuingId}
               onEdit={handleEdit}
               editingId={editingId}
               onSubmitEdit={handleSubmitEdit}

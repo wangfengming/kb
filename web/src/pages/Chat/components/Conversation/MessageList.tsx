@@ -17,6 +17,9 @@ interface Props {
   isLoadingOlder: boolean;
   onLoadOlder: () => void;
   onRegenerate: () => void;
+  onContinue: (messageId: string) => void;
+  /** 正在续写的回答 id；正文由该条消息自己的叶子组件订阅流式状态 */
+  continuingId: string | null;
   onEdit: (messageId: string) => void;
   /** 正在就地编辑的提问 id；输入框顶掉那条气泡 */
   editingId: string | null;
@@ -35,6 +38,8 @@ export function MessageList({
   isLoadingOlder,
   onLoadOlder,
   onRegenerate,
+  onContinue,
+  continuingId,
   onEdit,
   editingId,
   onSubmitEdit,
@@ -82,10 +87,12 @@ export function MessageList({
             message={message}
             onShowSources={onShowSources}
             onRegenerate={index === lastIndex && !isPending ? onRegenerate : undefined}
+            onContinue={index === lastIndex && !isPending && message.stopped ? onContinue : undefined}
+            isContinuing={message.id === continuingId}
           />
         ),
       )}
-      <StreamingBubble scrollRef={scrollRef} followRef={followRef} />
+      <StreamingBubble scrollRef={scrollRef} followRef={followRef} isContinuing={continuingId !== null} />
     </div>
   );
 }

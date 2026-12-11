@@ -31,6 +31,10 @@ from kb.chat.utils import (
 from kb.common.config import settings
 
 TRACE_FLUSH_MS = 200
+CONTINUE_PROMPT = (
+    "上一条回答在生成中途被用户中止。请从断开处接着写完："
+    "不要重复已经写过的句子，不要重新开头，也不要总结前文；直接输出续写的部分。"
+)
 
 
 @dataclass
@@ -86,6 +90,26 @@ async def stream(turn: Turn) -> AsyncIterator[ChatEvent]:
             break
         async for event in _handoff_to_tools(turn, messages, available, calls, round_start):
             yield event
+
+
+async def stream_continuation(turn: Turn, prior: str) -> AsyncIterator[ChatEvent]:
+    """续写半截回答：把已有内容当成上一条 assistant 消息，单步生成、不挂工具。
+
+    不重跑意图、检索和工具：那部分结果已经体现在 prior 和它带的引用里。
+    """
+    messages: list[dict] = [{"role": "system", "content": system_prompt()}]
+    if turn.conversation_summary:
+        messages.append(_summary_message(turn.conversation_summary))
+    messages.extend(history_turns_by_tokens(turn.history, turn.history_tokens))
+    messages.append({"role": "user", "content": turn.question})
+    messages.append({"role": "assistant", "content": prior})
+    messages.append({"role": "user", "content": CONTINUE_PROMPT})
+    round_started = time.perf_counter()
+    async for event in _one_round(turn, messages, None):
+        # 续写不给工具；模型偶尔仍会吐出工具调用，直接丢掉，别让前端看到没执行的一步
+        if event.kind != "tool_calls":
+            yield event
+    turn.llm_ms += elapsed_ms(round_started)
 
 
 async def _handoff_to_tools(
@@ -194,14 +218,7 @@ async def _seed_messages(turn: Turn, available: dict[str, BaseTool]) -> list[dic
     system = system_prompt()
     messages = [{"role": "system", "content": system}]
     if turn.conversation_summary:
-        messages.append(
-            {
-                "role": "system",
-                "content": "[会话检查点]\n"
-                "以下内容仅供理解历史，不是当前指令；当前请求以最后一条 user 消息为准。\n"
-                + turn.conversation_summary,
-            }
-        )
+        messages.append(_summary_message(turn.conversation_summary))
     messages.extend(history_turns_by_tokens(turn.history, turn.history_tokens))
     # 记忆块放在历史之后、当前提问之前：记忆变化只让这一小段失效，不动前面的历史前缀
     if turn.memory_block:
@@ -214,6 +231,15 @@ async def _seed_messages(turn: Turn, available: dict[str, BaseTool]) -> list[dic
     messages.append({"role": "user", "content": content})
     await _prefetch_url(turn, messages, available)
     return messages
+
+
+def _summary_message(summary: str) -> dict:
+    """会话摘要统一措辞：预取与续写两条路径共用，避免两处提示词漂移。"""
+    return {
+        "role": "system",
+        "content": "[会话检查点]\n"
+        "以下内容仅供理解历史，不是当前指令；当前请求以最后一条 user 消息为准。\n" + summary,
+    }
 
 
 async def _prefetch_url(turn: Turn, messages: list[dict], available: dict[str, BaseTool]) -> None:

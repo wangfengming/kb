@@ -46,9 +46,10 @@ async def close_client() -> None:
 # ---------------------------------------------------------------- embedding
 
 
-@observability.observed("embedding", as_type="embedding", capture_input=False)
+@observability.observed("embedding", as_type="embedding", capture_input=False, capture_output=False)
 async def embed(texts: list[str], text_type: str) -> list[list[float]]:
     """text_type: query | document，百炼要求区分，混用会拉低召回。"""
+    observability.set_input({"count": len(texts), "text_type": text_type})
     if not texts:
         return []
     if settings.embedding_provider == "stub":
@@ -101,6 +102,7 @@ def _normalize(vec: list[float]) -> list[float]:
 @observability.observed("rerank", capture_input=False)
 async def rerank(query: str, docs: list[str], top_n: int) -> list[tuple[int, float]]:
     """返回 (原始下标, 分数)，按分数降序。"""
+    observability.set_input({"query": query[:200], "docs": len(docs), "top_n": top_n})
     if not docs:
         return []
     if settings.rerank_provider == "stub":
@@ -210,6 +212,7 @@ async def complete_text(prompt: str, model: str | None = None, max_tokens: int =
 
 @observability.observed("web.search", as_type="retriever", capture_input=False)
 async def web_search(query: str, count: int = 5) -> list[dict]:
+    observability.set_input({"query": query, "count": count})
     if not settings.deepseek_api_key:
         raise ProviderError("未配置 DEEPSEEK_API_KEY，无法联网")
     url = f"{settings.llm_base_url}/v1/tools/search"

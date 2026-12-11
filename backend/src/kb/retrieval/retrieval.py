@@ -146,6 +146,7 @@ async def search_knowledge(
     limit: int | None = None,
 ) -> SearchOutcome:
     """关键词与向量并行召回，按 RRF + 向量并集选证据；候选多时才 rerank。"""
+    observability.set_input({"query": query, "doc_ids": doc_ids, "limit": limit})
     engine = await get_engine()
     context_limit = max(1, limit or settings.retrieval_context_k)
     vector = query_vector

@@ -154,6 +154,28 @@ def test_mark_error_marks_current_span(monkeypatch):
     assert fake.calls == [{"level": "ERROR", "status_message": "工具执行失败"}]
 
 
+def test_set_input_is_noop_when_disabled(monkeypatch):
+    _disable(monkeypatch)
+
+    observability.set_input({"query": "q"})
+
+
+def test_set_input_writes_current_span(monkeypatch):
+    class _FakeClient:
+        def __init__(self) -> None:
+            self.calls: list[dict] = []
+
+        def update_current_span(self, **fields) -> None:
+            self.calls.append(fields)
+
+    fake = _FakeClient()
+    monkeypatch.setattr(observability, "_client", fake)
+
+    observability.set_input({"query": "制度"})
+
+    assert fake.calls == [{"input": {"query": "制度"}}]
+
+
 def test_shutdown_stops_client_recreation(monkeypatch):
     """退出阶段仍可能有后台任务调用 client()，不能让它们重建客户端。"""
 
@@ -172,3 +194,11 @@ def test_shutdown_stops_client_recreation(monkeypatch):
     asyncio.run(observability.shutdown())
 
     assert observability.client() is None
+
+
+def test_span_metadata_carries_route():
+    from kb.chat import service
+
+    metadata = service._span_metadata(service.ChatRequest(message="q"), "kb")
+
+    assert metadata == {"regenerate": False, "edit": False, "route": "kb"}

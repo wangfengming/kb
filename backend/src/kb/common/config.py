@@ -100,6 +100,8 @@ class Settings(BaseSettings):
     langfuse_host: str = "http://127.0.0.1:3000"
     langfuse_public_key: str = ""
     langfuse_secret_key: str = ""
+    # OTel resource 里的 service.name，便于按服务筛选
+    langfuse_service_name: str = "kb"
     # 运维开关：不删 KEY 也能临时停掉上报
     langfuse_tracing_enabled: bool = True
     langfuse_environment: str = "local"

@@ -87,6 +87,7 @@ async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
         "chat.turn",
         session_id=conv_id,
         tags=["chat", request.web_mode],
+        trace_name=" ".join(request.message.split())[:80],
         metadata={
             "regenerate": request.regenerate,
             "edit": getattr(request, "edit_message_id", None) is not None,
@@ -143,6 +144,9 @@ async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
                 decision = _decide(outcome, request.web_mode, decision)
                 evidence = tools.format_hits(outcome.hits, citations)
 
+        # 先把默认路由记到根 span：即使后面生成失败，也能按 route 找到这一轮
+        span.update(metadata=_span_metadata(request, decision.intent))
+
         memories: list[Memory] = []
         memory_block = ""
         if not (decision.intent == "chat" and greeting):
@@ -193,6 +197,10 @@ async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
             _settle_memory(memory_task, trace)
             turn_usage = usage_service.merge_usage(intent_usage, turn.usage)
             settled = True
+            span.update(
+                metadata=_span_metadata(request, decision.intent),
+                output={"answer": content[:2000]},
+            )
             await persist_turn(
                 conv_id, decision, citations, content, trace, started, timings, turn_usage
             )
@@ -233,6 +241,15 @@ def _rule_decision(message: str, web_mode: str) -> Decision | None:
     if web_allowed(web_mode):
         return Decision("web", "用户要求强制联网", 1.0)
     return Decision("chat", "未开启联网能力", 1.0)
+
+
+def _span_metadata(request: ChatRequest, route: str) -> dict:
+    """根 span 的稳定元数据；工具把意图改成 web 后，收尾时用最终值再更新一次。"""
+    return {
+        "regenerate": request.regenerate,
+        "edit": getattr(request, "edit_message_id", None) is not None,
+        "route": route,
+    }
 
 
 async def _set_rewritten(message_id: int | None, question: str) -> None:

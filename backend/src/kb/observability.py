@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import os
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractContextManager, ExitStack, asynccontextmanager
@@ -44,6 +45,9 @@ _closed = False
 
 def enabled() -> bool:
     """两个 KEY 都配了才启用；host 与采样率都有默认值。"""
+    # 测试进程默认不导出：否则 pytest 夹具与 SSRF 用例会污染观测库
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return False
     return bool(
         settings.langfuse_tracing_enabled
         and settings.langfuse_public_key
@@ -81,6 +85,8 @@ def client() -> Any | None:
     try:
         from langfuse import Langfuse
 
+        # OTel 资源在 SDK 初始化时读取；不设会变成 unknown_service:python3
+        os.environ.setdefault("OTEL_SERVICE_NAME", settings.langfuse_service_name)
         _client = Langfuse(
             public_key=settings.langfuse_public_key,
             secret_key=settings.langfuse_secret_key,
@@ -125,9 +131,10 @@ async def trace(
     session_id: str = "",
     tags: list[str] | None = None,
     metadata: dict[str, Any] | None = None,
+    trace_name: str = "",
 ) -> AsyncIterator[Any | None]:
     """整轮请求的根 span；未启用时 yield None，子 span 自动挂到当前上下文。"""
-    span_cm = _span_cm(name, session_id, tags, metadata)
+    span_cm = _span_cm(name, session_id, tags, metadata, trace_name=trace_name)
     if span_cm is None:
         yield None
         return
@@ -189,9 +196,10 @@ def open_span(
     tags: list[str] | None = None,
     metadata: dict[str, Any] | None = None,
     input: Any | None = None,
+    trace_name: str = "",
 ) -> SpanHandle:
     """手动开一个根 span；调用方必须在 finally 里 close。"""
-    span_cm = _span_cm(name, session_id, tags, metadata, input=input)
+    span_cm = _span_cm(name, session_id, tags, metadata, input=input, trace_name=trace_name)
     if span_cm is None:
         return SpanHandle(None, None)
     try:
@@ -208,17 +216,14 @@ def _span_cm(
     metadata: dict[str, Any] | None,
     *,
     input: Any | None = None,
+    trace_name: str = "",
 ) -> AbstractContextManager[Any] | None:
     current = client()
     if current is None:
         return None
     try:
-        from langfuse import propagate_attributes
-
         with ExitStack() as stack:
-            stack.enter_context(
-                propagate_attributes(session_id=session_id or None, tags=tags or None)
-            )
+            stack.enter_context(_attributes(session_id, tags, trace_name))
             span = stack.enter_context(
                 current.start_as_current_observation(
                     as_type="span", name=name, metadata=metadata, input=input
@@ -231,60 +236,86 @@ def _span_cm(
         return None
 
 
+def _attributes(
+    session_id: str, tags: list[str] | None, trace_name: str
+) -> AbstractContextManager[Any]:
+    """trace 级属性：会话、标签与可读名称。"""
+    from langfuse import propagate_attributes
+
+    return propagate_attributes(
+        session_id=session_id or None,
+        tags=tags or None,
+        trace_name=trace_name or None,
+    )
+
+
 def observed(
     name: str,
     *,
     as_type: ObservedType = "span",
     capture_input: bool = True,
+    capture_output: bool = True,
 ) -> Callable[[Callable[P, R]], Callable[P, R]]:
     """给非 LangChain 的外部调用加 span；未启用时零成本直通。"""
 
     def decorator(func: Callable[P, R]) -> Callable[P, R]:
-        return _wrapped_call(func, name, as_type, capture_input)
+        return _wrapped_call(func, name, as_type, capture_input, capture_output)
 
     return decorator
 
 
 def _wrapped_call[**P, R](
-    func: Callable[P, R], name: str, as_type: ObservedType, capture_input: bool
+    func: Callable[P, R],
+    name: str,
+    as_type: ObservedType,
+    capture_input: bool,
+    capture_output: bool,
 ) -> Callable[P, R]:
     """协程函数保持协程身份：arq / FastAPI 会按 iscoroutinefunction 决定是否 await。"""
-    wrapped: Callable[P, R] | None = None
 
     def target() -> Callable[P, R]:
-        nonlocal wrapped
-        if wrapped is None:
-            wrapped = _langfuse_wrapper(func, name, as_type, capture_input)
-        return wrapped
+        if client() is None:
+            return func
+        return _cached_wrapper(func, name, as_type, capture_input, capture_output)
 
     if inspect.iscoroutinefunction(func):
 
         @wraps(func)
         async def async_wrapper(*args: P.args, **kwargs: P.kwargs) -> Any:
-            call = func if client() is None else target()
-            return await cast("Callable[..., Awaitable[Any]]", call)(*args, **kwargs)
+            return await cast("Callable[..., Awaitable[Any]]", target())(*args, **kwargs)
 
         return cast("Callable[P, R]", async_wrapper)
 
     @wraps(func)
     def sync_wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-        call = func if client() is None else target()
-        return call(*args, **kwargs)
+        return target()(*args, **kwargs)
 
     return sync_wrapper
 
 
 def _langfuse_wrapper[**P, R](
-    func: Callable[P, R], name: str, as_type: ObservedType, capture_input: bool
+    func: Callable[P, R],
+    name: str,
+    as_type: ObservedType,
+    capture_input: bool,
+    capture_output: bool,
 ) -> Callable[P, R]:
     """装饰失败就直通：观测不能把业务调用变成异常。"""
     try:
         from langfuse import observe
 
-        return observe(name=name, as_type=as_type, capture_input=capture_input)(func)
+        return observe(
+            name=name,
+            as_type=as_type,
+            capture_input=capture_input,
+            capture_output=capture_output,
+        )(func)
     except Exception as exc:  # noqa: BLE001 - 装饰失败就直通
         log.warning("Langfuse observe 不可用，已跳过该 span：%s", exc)
         return func
+
+
+_cached_wrapper = cache(_langfuse_wrapper)
 
 
 def mark_error(message: str) -> None:
@@ -296,6 +327,17 @@ def mark_error(message: str) -> None:
         current.update_current_span(level="ERROR", status_message=message[:200])
     except Exception as exc:  # noqa: BLE001 - 标记失败不影响主流程
         log.warning("Langfuse 错误标记失败：%s", exc)
+
+
+def set_input(value: Any) -> None:
+    """给当前 span 补一个可读输入；用于避免把大对象（向量等）整体序列化。"""
+    current = _client
+    if current is None:
+        return
+    try:
+        current.update_current_span(input=value)
+    except Exception as exc:  # noqa: BLE001 - 观测字段写失败不影响主流程
+        log.warning("Langfuse 输入写入失败：%s", exc)
 
 
 async def shutdown() -> None:

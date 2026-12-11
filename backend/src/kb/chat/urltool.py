@@ -81,6 +81,7 @@ def _check_host(hostname: str) -> None:
 @observability.observed("url.fetch", capture_input=False)
 async def fetch_page(url: str) -> tuple[str, str]:
     """返回 (标题, 正文)，正文已截断到 MAX_CHARS。"""
+    observability.set_input({"url": url})
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise FetchError("只支持 http/https 链接")

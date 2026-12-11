@@ -240,6 +240,13 @@ async def classify_intent(
     message: str, history: list[dict], summary: str = ""
 ) -> tuple[IntentResult | None, dict]:
     """调用 LangChain 结构化输出；失败返回 None，由对话层降级为 kb。"""
+    observability.set_input(
+        {
+            "message": message,
+            "summary": summary[:300],
+            "history_chars": sum(len(str(item.get("content") or "")) for item in history),
+        }
+    )
     if settings.llm_provider == "stub":
         return fallback_intent(message), {}
     if not settings.deepseek_api_key:

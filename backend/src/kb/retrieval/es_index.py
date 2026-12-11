@@ -80,6 +80,7 @@ async def remove_document(doc_id: str) -> None:
 @observability.observed("es.search", as_type="retriever", capture_input=False)
 async def search(query: str, doc_ids: list[str] | None, limit: int) -> list[tuple[int, float]]:
     """BM25 召回，返回 (chunk_id, 分数)，顺序即 ES 排序。"""
+    observability.set_input({"query": query[:200], "doc_ids": doc_ids, "limit": limit})
     # 显式传空列表表示限定到零篇文档，结果必然为空；照常查会白扫一遍全库
     if doc_ids is not None and not doc_ids:
         return []

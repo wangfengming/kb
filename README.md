@@ -47,6 +47,7 @@ backend/
       api.py            记忆的列表 / 新增 / 修改 / 删除
       db.py             memories + 向量召回
       service.py        召回注入、轮次抽取、上限淘汰
+      guard.py          写入守卫：区分用户事实与对助手的指令
       utils.py          抽取提示词与解析
   tests/
 web/

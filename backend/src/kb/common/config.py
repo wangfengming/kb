@@ -104,6 +104,8 @@ class Settings(BaseSettings):
     deepseek_api_key: str = ""
 
     web_search_enabled: bool = False
+    # 内部资料模式默认不联网：恶意文档不能把内部内容塞进搜索词/URL 外泄
+    kb_web_search_enabled: bool = False
     # 逗号分隔的域名白名单；留空表示不限制
     web_search_allowed_domains: str = ""
     # 联网工具结果进程内复用秒数，0 关闭；重跑整轮时不重复打外部服务

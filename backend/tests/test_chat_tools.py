@@ -3,6 +3,8 @@ import asyncio
 from langchain_core.tools import StructuredTool
 
 from kb.chat import tools
+from kb.chat.utils import tool_names
+from kb.common.config import settings
 from kb.common.errors import ProviderError
 
 
@@ -85,3 +87,31 @@ def test_run_turns_unexpected_exception_into_text():
 
     assert outcome.text.startswith("工具执行失败")
     assert outcome.summary == "工具异常"
+
+
+def _enable_web(monkeypatch, *, kb: bool) -> None:
+    monkeypatch.setattr(settings, "web_search_enabled", True)
+    monkeypatch.setattr(settings, "deepseek_api_key", "test")
+    monkeypatch.setattr(settings, "kb_web_search_enabled", kb)
+
+
+def test_kb_tools_hide_web_by_default(monkeypatch):
+    """内部资料模式默认不联网，避免检索结果经搜索词外泄。"""
+    _enable_web(monkeypatch, kb=False)
+
+    names = tool_names("kb", "auto")
+    assert "search_knowledge" in names
+    assert "web_search" not in names
+
+
+def test_kb_tools_include_web_only_when_explicitly_enabled(monkeypatch):
+    _enable_web(monkeypatch, kb=True)
+
+    assert "web_search" in tool_names("kb", "auto")
+    assert "web_search" not in tool_names("kb", "off")
+
+
+def test_web_intent_tools_are_unchanged(monkeypatch):
+    _enable_web(monkeypatch, kb=False)
+
+    assert tool_names("web", "auto") == ["web_search", "read_url"]

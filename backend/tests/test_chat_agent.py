@@ -90,3 +90,23 @@ def test_run_tools_writes_call_id_and_artifact_summary():
         "content": "[1] 制度/3",
     }
     assert turn.trace.steps[-1].detail == "query=制度，top_k=3\n命中 1 段"
+
+
+def test_turn_tool_names_notes_kb_web_policy(monkeypatch):
+    monkeypatch.setattr(settings, "web_search_enabled", True)
+    monkeypatch.setattr(settings, "deepseek_api_key", "test")
+    monkeypatch.setattr(settings, "kb_web_search_enabled", False)
+    turn = agent.Turn(
+        question="制度",
+        history=[],
+        decision=Decision("kb", "命中", 0.9),
+        request=ChatRequest(message="制度", web_mode="auto"),
+        trace=Trace(),
+        citations=Citations(),
+    )
+
+    names = agent._turn_tool_names(turn)
+
+    assert "search_knowledge" in names
+    assert "web_search" not in names
+    assert any(step.title == "工具策略" for step in turn.trace.steps)

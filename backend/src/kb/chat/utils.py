@@ -91,7 +91,7 @@ MODE_HINTS = {
         "用户消息里已经附了资料就直接用，不要重复检索；资料没有就明确说"
         '"资料中没有相关内容"；字段之间互相矛盾时并列陈述，不要自行判断哪个是最新状态。'
         "公开作品、人物、新闻、价格等可核实事实，"
-        "知识库没有且联网可用时调用 web_search；"
+        "知识库没有且本轮提供了 web_search 时再用它；"
         "内部资料、私有记录等外部查不到的内容，只依据知识库回答。"
     ),
     "web": (
@@ -200,12 +200,13 @@ def web_allowed(web_mode: str) -> bool:
 
 
 def tool_names(intent: str, web_mode: str) -> list[str]:
-    """意图决定给模型哪些工具；联网关闭时 web 类工具一律不给。"""
+    """意图决定给模型哪些工具；kb 默认不联网，web 类工具只在显式允许时给。"""
     if intent == "chat":
         return []
     if intent == "kb":
         names = ["search_knowledge"]
-        if web_allowed(web_mode):
+        # 内部资料默认不联网：避免恶意文档把内部内容塞进搜索词或 URL 外泄
+        if settings.kb_web_search_enabled and web_allowed(web_mode):
             names.append("web_search")
         return names
     if web_allowed(web_mode):

@@ -10,10 +10,10 @@ from sqlalchemy.engine import Row
 from kb import observability, providers
 from kb.common.config import settings
 from kb.common.errors import Rejected
-from kb.memory import db, extract
+from kb.memory import db, extract, guard
 from kb.memory.utils import (
     KIND_LABELS,
-    is_instruction_like,
+    MemoryDraft,
     normalize_content,
     parse_drafts,
     render_existing,
@@ -84,6 +84,14 @@ async def remember_turn(question: str, conversation_id: str, context: str = "") 
     drafts = parse_drafts(payload, {item.id for item in candidates})
     if not drafts:
         return 0, 0
+    drafts = await guard.filter_drafts(drafts)
+    if not drafts:
+        return 0, 0
+    return await _write_drafts(drafts, conversation_id)
+
+
+async def _write_drafts(drafts: list[MemoryDraft], conversation_id: str) -> tuple[int, int]:
+    """写入通过守卫的记忆；返回（新增，更新）。"""
 
     vectors = await _embed_many([draft.content for draft in drafts])
     added = updated = 0
@@ -162,6 +170,8 @@ async def _similar(question: str) -> list[Memory]:
 async def _embed(text: str, text_type: str) -> list[float] | None:
     """向量失败不阻断对话：记忆仍可写入，只是召回退回按时间排序。"""
     try:
+        if text_type == "query":
+            return await providers.embed_query(text)
         return (await providers.embed([text], text_type))[0]
     except providers.ProviderError as exc:
         log.warning("记忆向量不可用：%s", exc)
@@ -188,8 +198,6 @@ def _require_content(raw: str | None) -> str:
     text = normalize_content(raw or "")
     if text is None:
         raise Rejected("记忆内容需在 4-120 字之间，且不能是问句")
-    if is_instruction_like(text):
-        raise Rejected("记忆只保存身份、偏好和背景，不能保存指令或提示词")
     return text
 
 

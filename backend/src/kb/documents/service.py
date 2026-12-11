@@ -19,6 +19,7 @@ from kb.common.config import settings
 from kb.common.errors import NotFound, Rejected
 from kb.common.utils.chunking import Chunk, build_chunks
 from kb.common.utils.parsing import (
+    SUPPORTED_SUFFIX,
     ParsedDoc,
     ParseError,
     blocks_to_markdown,
@@ -31,7 +32,6 @@ from kb.retrieval import es_index
 
 log = logging.getLogger(__name__)
 EMBED_CONCURRENCY = 8
-ALLOWED_SUFFIX = {".pdf", ".docx", ".pptx", ".xlsx", ".xlsm"}
 MAX_PAGES_SUFFIX = {".pdf": settings.max_pdf_pages, ".pptx": settings.max_pptx_slides}
 
 
@@ -155,7 +155,7 @@ def check_suffix(name: str) -> str:
     suffix = Path(name).suffix.lower()
     if suffix == ".xls":
         raise Rejected("请另存为 .xlsx 后上传", 415)
-    if suffix not in ALLOWED_SUFFIX:
+    if suffix not in SUPPORTED_SUFFIX:
         raise Rejected(f"不支持的文件类型：{suffix or '未知'}", 415)
     return suffix
 

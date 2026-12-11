@@ -9,8 +9,13 @@ from typing import Protocol, cast
 from kb.common.config import settings
 from kb.common.utils.ir import Block, ParsedDoc, ParseError
 from kb.common.utils.pdf import parse_pdf
+from kb.common.utils.text_parsing import TEXT_SUFFIXES, parse_text_document
 
 log = logging.getLogger(__name__)
+
+# 扩展名是「能进来」的唯一判据；真正的格式判断交给各解析器，
+# 不在 service 里再维护一份，避免两处清单漂移。
+SUPPORTED_SUFFIX = {".pdf", ".docx", ".pptx", ".xlsx", ".xlsm"} | TEXT_SUFFIXES
 
 
 def parse_document(path: Path, mime: str, name: str) -> ParsedDoc:
@@ -25,6 +30,8 @@ def parse_document(path: Path, mime: str, name: str) -> ParsedDoc:
         return _parse_docling(path, suffix)
     if suffix == ".pdf":
         return parse_pdf(path)
+    if suffix in TEXT_SUFFIXES:
+        return parse_text_document(path, suffix)
     raise ParseError(f"不支持的文件类型：{suffix}")
 
 

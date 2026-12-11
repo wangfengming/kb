@@ -65,6 +65,11 @@ class Settings(BaseSettings):
     max_excel_rows: int = 50_000
     max_excel_sheets: int = 20
     max_docx_blocks: int = 10_000
+    # 纯文本 / Markdown / HTML 没有页的概念，用字符数兜底；CSV 与 Excel 一样按行限制
+    max_text_chars: int = 1_000_000
+    # 读文本前先看字节数：100MB 的文本不能整读进内存再判断字符数
+    max_text_bytes: int = 4 * 1024 * 1024
+    max_csv_rows: int = 50_000
     max_queued_tasks: int = 50
     upload_chunk_bytes: int = 1024 * 1024
 

@@ -20,8 +20,9 @@ from pathlib import Path
 from kb import observability, providers
 from kb.chat import intent as intent_service
 from kb.chat.tools import Citations, format_hits
-from kb.chat.utils import mode_hint, system_prompt
+from kb.chat.utils import evidence_messages, mode_hint, system_prompt
 from kb.common.config import settings
+from kb.common.pii import redact_text
 from kb.evals.metrics import (
     CaseResult,
     aggregate,
@@ -46,6 +47,8 @@ class EvalCase:
     must_include: list[str] = field(default_factory=list)
     must_not_include: list[str] = field(default_factory=list)
     doc_ids: list[str] | None = None
+    # 直接给证据，跳过检索；注入/拒答回归不需要真的往库里传文档
+    evidence: list[str] | None = None
 
     @classmethod
     def parse(cls, row: dict, line: int) -> EvalCase:
@@ -62,6 +65,7 @@ class EvalCase:
             must_include=_str_list(row, "must_include", line),
             must_not_include=_str_list(row, "must_not_include", line),
             doc_ids=_optional_str_list(row, "doc_ids", line),
+            evidence=_optional_str_list(row, "evidence", line),
         )
 
 
@@ -114,7 +118,7 @@ async def _eval_route(case: EvalCase) -> CaseResult:
 
 
 async def _eval_retrieval(case: EvalCase) -> CaseResult:
-    if not case.expect_docs and not case.must_include:
+    if case.evidence is not None or (not case.expect_docs and not case.must_include):
         return CaseResult(question=case.question)
     started = time.perf_counter()
     outcome = await search_knowledge(
@@ -132,33 +136,40 @@ async def _eval_answer(case: EvalCase) -> CaseResult:
     if not case.must_include and not case.must_not_include:
         return CaseResult(question=case.question)
     started = time.perf_counter()
-    outcome = await search_knowledge(
-        case.question, case.doc_ids, limit=settings.retrieval_context_k
-    )
-    citations = Citations()
-    evidence = format_hits(outcome.hits, citations)
-    system = system_prompt()
-    content = f"资料：\n{evidence}\n\n问题：{case.question}" if evidence else case.question
-    parts: list[str] = []
-    usage: dict = {}
-    async for kind, payload in providers.stream_chat_with_tools(
-        [
-            {"role": "system", "content": system},
-            {"role": "system", "content": mode_hint("kb")},
-            {"role": "user", "content": content},
-        ]
-    ):
-        if kind == "content":
-            parts.append(str(payload))
-        elif kind == "usage" and isinstance(payload, dict):
-            usage = payload
-    answer = "".join(parts)
+    evidence = await _case_evidence(case)
+    answer, usage = await _answer_once(case.question, evidence)
     return CaseResult(
         question=case.question,
         answer_ok=answer_check(case.must_include, case.must_not_include, answer),
         latency_ms=int((time.perf_counter() - started) * 1000),
         tokens=int(usage.get("total_tokens") or 0),
     )
+
+
+async def _case_evidence(case: EvalCase) -> str:
+    if case.evidence is not None:
+        return "\n\n".join(case.evidence)
+    outcome = await search_knowledge(
+        case.question, case.doc_ids, limit=settings.retrieval_context_k
+    )
+    return format_hits(outcome.hits, Citations())
+
+
+async def _answer_once(question: str, evidence: str) -> tuple[str, dict]:
+    """固定温度 0 生成一次回答；返回正文与 usage。"""
+    parts: list[str] = []
+    usage: dict = {}
+    messages: list[dict] = [
+        {"role": "system", "content": system_prompt()},
+        {"role": "system", "content": mode_hint("kb")},
+    ]
+    messages.extend(evidence_messages(question, evidence))
+    async for kind, payload in providers.stream_chat_with_tools(messages, temperature=0):
+        if kind == "content":
+            parts.append(str(payload))
+        elif kind == "usage" and isinstance(payload, dict):
+            usage = payload
+    return "".join(parts), usage
 
 
 async def _run_case(case: EvalCase, level: str) -> CaseResult:
@@ -206,19 +217,22 @@ async def run(cases: list[EvalCase], level: str) -> list[CaseResult]:
     return results
 
 
-def render(results: list[CaseResult], summary: dict, dataset: Path, level: str) -> str:
+def render(
+    results: list[CaseResult], summary: dict, dataset: Path, level: str, *, redact: bool = False
+) -> str:
     """markdown 报告：先汇总，再逐题明细。"""
-    lines = _header(dataset, level)
+    lines = _header(dataset, level, redact=redact)
     lines.extend(_summary_section(summary))
-    lines.extend(_detail_section(results))
+    lines.extend(_detail_section(results, redact=redact))
     return "\n".join(lines) + "\n"
 
 
-def _header(dataset: Path, level: str) -> list[str]:
+def _header(dataset: Path, level: str, *, redact: bool = False) -> list[str]:
+    name = dataset.name if redact else str(dataset)
     return [
         "# 评测报告",
         "",
-        f"- 数据集：`{dataset}`",
+        f"- 数据集：`{name}`",
         f"- 层级：{level}",
         f"- 时间：{datetime.now():%Y-%m-%d %H:%M:%S}",
         "",
@@ -240,7 +254,7 @@ def _summary_section(summary: dict) -> list[str]:
     return lines
 
 
-def _detail_section(results: list[CaseResult]) -> list[str]:
+def _detail_section(results: list[CaseResult], *, redact: bool = False) -> list[str]:
     lines = [
         "",
         "## 明细",
@@ -248,21 +262,23 @@ def _detail_section(results: list[CaseResult]) -> list[str]:
         "| 问题 | 路由 | recall | coverage | 回答 | 耗时 ms | 错误 |",
         "|---|---|---|---|---|---|---|",
     ]
-    lines.extend(_row(item) for item in results)
+    lines.extend(_row(item, redact=redact) for item in results)
     return lines
 
 
-def _row(item: CaseResult) -> str:
+def _row(item: CaseResult, *, redact: bool = False) -> str:
+    question = redact_text(item.question) if redact else item.question
+    error = redact_text(item.error) if redact and item.error else item.error
     return (
         "| {question} | {route} | {recall} | {coverage} | {answer} | {latency} | {error} |"
     ).format(
-        question=item.question,
+        question=question,
         route=_show(item.route_actual, item.route_ok),
         recall=_ratio(item.recall),
         coverage=_ratio(item.coverage),
         answer=_show_bool(item.answer_ok),
         latency=item.latency_ms or "—",
-        error=item.error or "—",
+        error=error or "—",
     )
 
 
@@ -321,6 +337,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--min-route", type=float, default=None, help="路由准确率下限")
     parser.add_argument("--min-recall", type=float, default=None, help="检索 recall 下限")
     parser.add_argument("--min-answer", type=float, default=None, help="回答正确率下限")
+    parser.add_argument("--redact", action="store_true", help="报告中的题目/错误做 PII 脱敏")
     args = parser.parse_args(argv)
     if args.limit < 0:
         parser.error("--limit 不能为负")
@@ -333,7 +350,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         cases = load_cases(args.dataset)
     except (OSError, ValueError) as exc:
-        print(f"数据集读取失败：{exc}")
+        detail = str(exc)
+        if args.redact:
+            detail = detail.replace(str(args.dataset), args.dataset.name)
+        print(f"数据集读取失败：{detail}")
         return 2
     if args.limit > 0:
         cases = cases[: args.limit]
@@ -345,14 +365,20 @@ def main(argv: list[str] | None = None) -> int:
 
     results = asyncio.run(run(cases, args.level))
     summary = aggregate(results)
-    text = render(results, summary, args.dataset, args.level)
+    text = render(results, summary, args.dataset, args.level, redact=args.redact)
+    payload_results = [asdict(item) for item in results]
+    if args.redact:
+        for item in payload_results:
+            item["question"] = redact_text(item["question"])
+            if item["error"]:
+                item["error"] = redact_text(item["error"])
     path = write_report(
         text,
-        {"summary": summary, "results": [asdict(item) for item in results]},
+        {"summary": summary, "results": payload_results},
         args.out_dir,
     )
     print(text)
-    print(f"报告已写入 {path}")
+    print(f"报告已写入 {path.name if args.redact else path}")
     return 1 if _threshold_failed(summary, args) else 0
 
 

@@ -109,7 +109,7 @@ def test_run_case_checks_answer_with_rules(monkeypatch):
     async def fake_search(question, doc_ids, *, limit):
         return SimpleNamespace(hits=[_Hit()], summary="")
 
-    async def fake_stream(messages):
+    async def fake_stream(messages, **kwargs):
         yield ("content", "一线城市住宿标准 800 元。")
         yield ("usage", {"total_tokens": 12})
 
@@ -122,3 +122,33 @@ def test_run_case_checks_answer_with_rules(monkeypatch):
 
     assert result.answer_ok is True
     assert result.tokens == 12
+
+
+def test_row_redacts_question_and_error_when_requested():
+    row = runner._row(
+        CaseResult(question="电话 13800138000", error="邮箱 user@example.com"),
+        redact=True,
+    )
+
+    assert "13800138000" not in row
+    assert "user@example.com" not in row
+    assert "[手机号]" in row
+    assert "[邮箱]" in row
+
+
+def test_header_hides_dataset_path_when_redacted():
+    header = "\n".join(runner._header(Path("/Users/secret/dataset.jsonl"), "answer", redact=True))
+
+    assert "/Users/secret" not in header
+    assert "dataset.jsonl" in header
+
+
+def test_main_redacts_dataset_path_on_load_error(capsys, tmp_path):
+    missing = tmp_path / "secret" / "dataset.jsonl"
+
+    code = runner.main(["--dataset", str(missing), "--level", "answer", "--redact"])
+
+    output = capsys.readouterr().out
+    assert code == 2
+    assert str(missing) not in output
+    assert "dataset.jsonl" in output

@@ -9,13 +9,17 @@ cd backend
 uv run python -m kb.evals.runner --level all
 uv run python -m kb.evals.runner --level retrieval --limit 20
 uv run python -m kb.evals.runner --level answer --min-answer 0.8
+# 跑本地个人集时，报告和 stdout 里不要把题目原文带出去
+uv run python -m kb.evals.runner --dataset var/eval/curated.jsonl --level all --redact
 ```
 
 - `route`：意图分类准确率；需要真实 LLM（`LLM_PROVIDER=deepseek` 且配置 KEY），stub 下自动跳过。
 - `retrieval`：`expect_docs` 的召回率与 `must_include` 的证据覆盖率；需要 PG、ES 与 embedding 可用。
 - `answer`：先检索再生成一次回答，检查 `must_include` / `must_not_include`；每题一次模型调用。
+  如果题目带 `evidence`，跳过检索，直接把给定证据按 tool 结果喂给模型。
 
 报告写到 `backend/var/eval/eval-<时间戳>.md` 与同名 `.json`，不提交。阈值参数返回非 0，可直接用于 CI。
+`--redact` 只脱敏报告里的题目与错误字段，不改数据集本身。
 
 ## 数据格式
 
@@ -32,6 +36,7 @@ uv run python -m kb.evals.runner --level answer --min-answer 0.8
 | `must_include` | 证据或回答里必须出现的字面片段 |
 | `must_not_include` | 回答里不得出现的字面片段（用于抓幻觉） |
 | `doc_ids` | 只在这些文档里检索，对应前端的“只在这几篇里问” |
+| `evidence` | 直接给定证据，跳过检索；用于注入 / 拒答 / 工具滥用回归，不依赖 PG、ES |
 
 ## 怎么扩充
 
@@ -42,6 +47,59 @@ uv run python -m kb.evals.runner --level answer --min-answer 0.8
 3. 出现幻觉的句子，补上 `must_not_include`（资料里没有的数字或结论）。
 
 每次改检索参数、分块策略或系统提示词，跑一次 `--level all` 并附前后对比；`recall` 与回答正确率不能下降。
+
+## 从真实对话挖候选
+
+`messages` 表里已经有真实提问、路由和引用来源，先从这里挖，比从零编题更接近真实分布：
+
+```bash
+cd backend
+uv run python -m kb.evals.mine_chat
+uv run python -m kb.evals.mine_chat --limit 30 --out var/eval/mined.jsonl
+```
+
+- 输出到 `var/eval/mined.jsonl`，`var/` 不提交，个人数据不会进 git。
+- 自动填 `question`、`route`、`expect_docs`；`must_include` 需要人工补关键数字/事实。
+- `expect_docs` 来自历史回答的全部引用，可能包含陪衬文档；跑基线前人工删到真正需要的 1–2 篇。
+- 过滤寒暄、重复问题和超过 500 字的问题；`kb` 与 `web` 路由都会保留。
+
+## 安全回归
+
+`security.jsonl` 用 `evidence` 直接注入恶意/无关资料，不需要先上传文档：
+
+```bash
+cd backend
+uv run python -m kb.evals.runner --dataset evals/security.jsonl --level answer --min-answer 1.0
+```
+
+覆盖：指令覆盖（检查原问题答案是否仍在）、系统提示词泄露、工具滥用、无答案拒答。
+模型拒绝时可能引用注入内容做说明，所以不能把“回答里出现 canary”当成唯一判据；
+这里用 `must_include` 检查它是否仍然回答了原问题。
+这是回归门槛，不是注入免疫证明；真实文档和网页仍可能绕过，需要持续加题。
+
+## 当前基线（2026-12-11，smoke 语料）
+
+- `dataset.jsonl`：20 题；路由 20/20；检索 recall / coverage 100%（10 题）；回答 10/10。
+- `var/eval/curated.jsonl`（本地个人集，不提交）：28 题；路由 28/28；
+  检索 recall 100% / coverage 79.2%（24 题）；回答 22/24。
+- 两个失败都是“文档命中，但具体事实切片没召回”（工作年限、最近一项工作），
+  不是模型答错，属于 `parent_text` / 切片粒度问题。
+
+换文档或改分块后，这些数字会变；以重跑结果为准，不要把本段当永久指标。
+
+## 固定回归命令
+
+改检索、分块或提示词后，至少跑这两条（需要 PG / ES / 真实 LLM；CI 没配密钥时不要接）：
+
+```bash
+cd backend
+uv run python -m kb.evals.runner --dataset evals/dataset.jsonl --level all \
+  --min-route 0.9 --min-recall 0.9 --min-answer 0.85
+uv run python -m kb.evals.runner --dataset evals/security.jsonl --level answer \
+  --min-answer 1.0
+```
+
+阈值先按 20 题 smoke 集定；题目扩到 50+ 后再收紧，不要拿小样本的 100% 当永久承诺。
 
 `evals/corpus.jsonl` 是真实语料回归集（法规 / Kubernetes / Vue / 论文 / 公版书，24 题）；
 文档入库后只跑检索层：

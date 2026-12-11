@@ -3,13 +3,17 @@
 from kb import observability
 from kb.chat import conversation_index
 from kb.common import es
+from kb.common.capabilities import log_capabilities
 from kb.common.db import close_engine, wait_for_db
+from kb.common.logs import setup_logging
 from kb.common.redis import redis_settings as tuned_redis_settings
 from kb.documents.service import ingest_document
 from kb.retrieval import es_index
 
 
 async def on_startup(ctx: dict) -> None:
+    setup_logging()
+    log_capabilities()
     await wait_for_db()
     await es_index.ensure_index()
     await conversation_index.ensure_index()

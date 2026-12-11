@@ -1,0 +1,17 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    # 装齐 extra 含 docling：正常 3–5 分钟，卡住时别占满 6 小时的默认上限
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: 后端全量校验（装齐全部 extra，防止可选依赖腐烂）
+        run: ./scripts/check-backend.sh
+

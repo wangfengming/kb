@@ -13,8 +13,10 @@ from kb.chat import conversation_index
 from kb.chat.api import router as chat_router
 from kb.common import api as common_api
 from kb.common import es
+from kb.common.capabilities import log_capabilities
 from kb.common.db import close_engine, wait_for_db
 from kb.common.errors import NotFound, Rejected
+from kb.common.logs import setup_logging
 from kb.common.redis import create_redis
 from kb.documents.api import router as documents_router
 from kb.memory.api import router as memory_router
@@ -26,7 +28,9 @@ log = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """启动时建表并连 Redis，退出时释放连接。"""
+    """启动时探测可选依赖、建表并连 Redis，退出时释放连接。"""
+    setup_logging()
+    log_capabilities()
     await wait_for_db()
     await es_index.ensure_index()
     await conversation_index.ensure_index()

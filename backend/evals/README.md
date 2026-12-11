@@ -2,6 +2,28 @@
 
 规则判定，不调用 LLM 打分：先保证结果可复现、零额外成本。
 
+## 语料准备（新 clone 后先做）
+
+检索 / 回答层读的是本地库，题目期望命中的文档不在 git 里。新 clone 后先导入公开语料：
+
+```bash
+cd backend
+uv run python -m kb.evals.seed                        # 全部 40 篇
+uv run python -m kb.evals.seed evals/fixtures/dataset # 只导入 dataset 用的 4 篇
+```
+
+| 目录 | 内容 | 对应数据集 |
+|---|---|---|
+| `evals/fixtures/dataset/` | 4 篇合成语料（xlsx / docx / pdf） | `dataset.jsonl` |
+| `evals/fixtures/corpus/` | 36 篇公开语料（法规、K8s、Vue、论文、西游） | `corpus.jsonl` |
+
+- 走正常入库链路（解析 → 切片 → embedding → ES），需要 PG、ES 和可用的 embedding key；
+  `EMBEDDING_PROVIDER=stub` 时不要导入，文档向量会和查询向量对不上。
+- 按内容 hash 去重，重复跑只跳过；中途失败后重跑会复用原记录继续入库。
+- 原文落 `backend/var/files/`（不提交）；`fixtures/` 只放可公开的评估文档。
+- 个人文档（简历、转正合议等）不进仓库；要跑本地个人集，自己上传后用
+  `--dataset var/eval/curated.jsonl --redact`。
+
 ## 运行
 
 ```bash
@@ -86,6 +108,8 @@ uv run python -m kb.evals.runner --dataset evals/security.jsonl --level answer -
   不是模型答错，属于 `parent_text` / 切片粒度问题。
 
 换文档或改分块后，这些数字会变；以重跑结果为准，不要把本段当永久指标。
+`dataset.jsonl` 的数字是在本地库还混有简历 / 转正等个人文档（充当干扰项）时测的，
+只导入 `fixtures/` 后重跑，检索结果可能略有差异。
 
 ## 固定回归命令
 

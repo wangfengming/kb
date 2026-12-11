@@ -1,0 +1,25 @@
+# 真实语料回归集：覆盖法规、Kubernetes、Vue、论文与公版书，文档入库后跑 retrieval 层
+{"question": "累计工作满10年不满20年的职工，年休假有多少天", "route": "kb", "expect_docs": ["职工带薪年休假条例"], "must_include": ["10天"]}
+{"question": "劳动法规定劳动者每日工作时间不超过多少小时", "route": "kb", "expect_docs": ["中华人民共和国劳动法"], "must_include": ["八小时"]}
+{"question": "三年以上固定期限劳动合同的试用期最长多久", "route": "kb", "expect_docs": ["中华人民共和国劳动合同法"], "must_include": ["试用期不得超过六个月"]}
+{"question": "领取基本养老金要求累计缴费满多少年", "route": "kb", "expect_docs": ["中华人民共和国社会保险法"], "must_include": ["十五年"]}
+{"question": "个人信息保护法中的敏感个人信息包括哪些", "route": "kb", "expect_docs": ["中华人民共和国个人信息保护法"], "must_include": ["生物识别", "行踪轨迹"]}
+{"question": "数据安全法要求国家建立什么保护制度", "route": "kb", "expect_docs": ["中华人民共和国数据安全法"], "must_include": ["数据分类分级"]}
+{"question": "有限责任公司股东认缴的出资额要在几年内缴足", "route": "kb", "expect_docs": ["中华人民共和国公司法"], "must_include": ["自公司成立之日起五年内缴足"]}
+{"question": "民法典规定的普通诉讼时效期间是几年", "route": "kb", "expect_docs": ["中华人民共和国民法典"], "must_include": ["诉讼时效期间为三年"]}
+{"question": "网购商品消费者可以在几天内无理由退货", "route": "kb", "expect_docs": ["中华人民共和国消费者权益保护法"], "must_include": ["七日"]}
+{"question": "已经开具的发票存根联应当保存几年", "route": "kb", "expect_docs": ["中华人民共和国发票管理办法"], "must_include": ["保存5年"]}
+{"question": "Kubernetes Service 有哪些类型", "route": "kb", "expect_docs": ["k8s-Service"], "must_include": ["ClusterIP", "NodePort", "LoadBalancer"]}
+{"question": "emptyDir 卷里的数据什么时候会被删除", "route": "kb", "expect_docs": ["k8s-存储卷"], "must_include": ["永久删除"]}
+{"question": "StorageClass 的主要作用是什么", "route": "kb", "expect_docs": ["k8s-存储类"], "must_include": ["动态制备"]}
+{"question": "启用卷快照功能需要什么驱动", "route": "kb", "expect_docs": ["k8s-卷快照"], "must_include": ["CSI"]}
+{"question": "Kubernetes 控制平面由哪些组件组成", "route": "kb", "expect_docs": ["k8s-架构"], "must_include": ["kube-apiserver", "etcd"]}
+{"question": "Vue 计算属性和普通方法有什么区别", "route": "kb", "expect_docs": ["vue-计算属性"], "must_include": ["计算属性值会基于其响应式依赖被缓存"]}
+{"question": "Vue 子组件为什么不应该修改 props", "route": "kb", "expect_docs": ["vue-Props"], "must_include": ["单向数据流"]}
+{"question": "Vue 的具名插槽怎么使用", "route": "kb", "expect_docs": ["vue-插槽"], "must_include": ["具名插槽"]}
+{"question": "Vue 中如何阻止表单的默认提交行为", "route": "kb", "expect_docs": ["vue-事件处理"], "must_include": [".prevent"]}
+{"question": "watch 和 watchEffect 有什么区别", "route": "kb", "expect_docs": ["vue-侦听器"], "must_include": ["watchEffect"]}
+{"question": "v-model 的 .lazy 修饰符有什么作用", "route": "kb", "expect_docs": ["vue-表单输入绑定"], "must_include": [".lazy"]}
+{"question": "Attention Is All You Need 提出的模型架构叫什么", "route": "kb", "expect_docs": ["attention-is-all-you-need"], "must_include": ["Transformer"]}
+{"question": "Transformer 在 WMT 2014 英德翻译任务上达到多少 BLEU", "route": "kb", "expect_docs": ["attention-is-all-you-need"], "must_include": ["28.4"]}
+{"question": "西游记中孙悟空大闹天宫后被压在什么地方", "route": "kb", "expect_docs": ["西游记"], "must_include": ["五行山"]}

@@ -43,6 +43,14 @@ uv run python -m kb.evals.runner --level answer --min-answer 0.8
 
 每次改检索参数、分块策略或系统提示词，跑一次 `--level all` 并附前后对比；`recall` 与回答正确率不能下降。
 
+`evals/corpus.jsonl` 是真实语料回归集（法规 / Kubernetes / Vue / 论文 / 公版书，24 题）；
+文档入库后只跑检索层：
+
+```bash
+cd backend
+uv run python -m kb.evals.runner --dataset evals/corpus.jsonl --level retrieval
+```
+
 ## 边界
 
 - 这是回归门槛，不是开放域质量评估。开放式问题需要 LLM judge 时再加一层，不能替代这里的规则断言。

@@ -112,7 +112,8 @@ async def reprocess_document(redis: ArqRedis, doc_id: str) -> DocumentView:
 async def list_chunks(doc_id: str, limit: int, offset: int) -> list[dict]:
     """分页读取切片（调试用）。"""
     rows = await db.list_chunks(doc_id, min(limit, 100), offset)
-    return [dict(row) for row in rows]
+    # SQLAlchemy 2.x 的 Row 迭代产出的是列值，不是键值对；要取映射必须用 _mapping
+    return [dict(row._mapping) for row in rows]
 
 
 async def get_content(doc_id: str) -> dict:

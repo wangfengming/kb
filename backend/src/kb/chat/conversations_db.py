@@ -17,26 +17,39 @@ from kb.chat.models import Conversation, Message
 from kb.common.db import begin_conn, get_conn
 
 
-async def ensure_conversation(conv_id: str | None, title: str) -> tuple[str, str | None]:
-    """返回会话 id 与新建时落库的标题；已存在时标题为 None。
+async def ensure_conversation(conv_id: str | None) -> tuple[str, bool]:
+    """返回 (会话 id, 是否新建)；标题留空，等首轮起名再填。
 
-    并发下同一个 id 由唯一约束兜底，只有真正插入的那次返回标题。
+    并发下同一个 id 由唯一约束兜底，只有真正插入的那次算新建。
     """
     new_id = conv_id or _new_conversation_id()
-    stored_title = title[:40]
     async with begin_conn() as conn:
         inserted = await conn.execute(
             pg_insert(Conversation)
-            .values(id=new_id, title=stored_title)
+            .values(id=new_id)
             .on_conflict_do_nothing(index_elements=[Conversation.id])
             .returning(Conversation.id)
         )
-        created = inserted.scalar_one_or_none() is not None
-    return new_id, (stored_title if created else None)
+        return new_id, inserted.scalar_one_or_none() is not None
 
 
 def _new_conversation_id() -> str:
     return str(uuid.uuid4())
+
+
+async def set_generated_title(conv_id: str, title: str) -> bool:
+    """起名结果落库：只覆盖还没有标题的会话，用户改过名就放弃。
+
+    返回是否真的写入；调用方据此决定要不要写索引、推给前端。
+    """
+    async with begin_conn() as conn:
+        updated = await conn.execute(
+            update(Conversation)
+            .where(Conversation.id == conv_id, Conversation.title.is_(None))
+            .values(title=title[:40])
+            .returning(Conversation.id)
+        )
+        return updated.scalar_one_or_none() is not None
 
 
 async def add_memory_ids(conv_id: str, memory_ids: list[str], alive_ids: set[str]) -> list[str]:

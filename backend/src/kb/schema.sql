@@ -42,6 +42,7 @@ CREATE INDEX IF NOT EXISTS chunks_doc ON chunks (doc_id, ord);
 
 CREATE TABLE IF NOT EXISTS conversations (
   id uuid PRIMARY KEY,
+  -- 建会话时留空，首轮起名回来再填；侧栏在此之前显示占位词
   title text,
   created_at timestamptz NOT NULL DEFAULT now(),
   -- 本会话接触过的记忆 id：只存选择，不存值。值每轮从 memories 现读，

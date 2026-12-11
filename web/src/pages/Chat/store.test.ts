@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals
 import { getConversationUsage, listMessages, streamChat } from "@/api/client";
 import type { ChatMeta, ConversationUsage, MessagePage, MessageRow, StreamEvent } from "@/api/types";
 
-import { upsertConversation } from "./conversations";
+import { applyTitle, upsertConversation } from "./conversations";
 import { useStream } from "./stream";
 import {
   loadConversation,
@@ -25,12 +25,13 @@ jest.mock("@/api/client", () => ({
   listMessages: jest.fn(),
   streamChat: jest.fn(),
 }));
-jest.mock("./conversations", () => ({ upsertConversation: jest.fn() }));
+jest.mock("./conversations", () => ({ applyTitle: jest.fn(), upsertConversation: jest.fn() }));
 
 const usageMock = jest.mocked(getConversationUsage);
 const listMock = jest.mocked(listMessages);
 const streamMock = jest.mocked(streamChat);
 const upsertMock = jest.mocked(upsertConversation);
+const applyTitleMock = jest.mocked(applyTitle);
 
 const meta: ChatMeta = {
   route: "kb",
@@ -84,8 +85,7 @@ describe("Chat store", () => {
 
   it("发送消息：建会话、落用户消息、按 meta 与 done 定稿回答", async () => {
     streamMock.mockImplementation(async (_body, onEvent) => {
-      // 标题由服务端派生，和本地提问不必一致（markdown 已被剥掉）
-      onEvent({ type: "session", conversation_id: "conv-1", title: "知识库是什么" });
+      onEvent({ type: "session", conversation_id: "conv-1" });
       onEvent({ type: "meta", meta });
       onEvent({ type: "token", text: "第一段" });
       onEvent({ type: "usage", usage });
@@ -109,7 +109,7 @@ describe("Chat store", () => {
     expect(result.current.messages[1].route).toBe("kb");
     expect(result.current.messages[1].createdAt).toEqual(expect.any(String));
     expect(result.current.usage).toEqual(usage);
-    expect(upsertMock).toHaveBeenCalledWith("conv-1", "知识库是什么");
+    expect(upsertMock).toHaveBeenCalledWith("conv-1");
     expect(created).toEqual(["conv-1"]);
     expect(streamMock.mock.calls[0][0]).toMatchObject({
       message: "什么是知识库",
@@ -117,6 +117,90 @@ describe("Chat store", () => {
       regenerate: false,
     });
     offCreated();
+  });
+
+  it("起名回来只更新标题，不改消息", async () => {
+    streamMock.mockImplementation(async (_body, onEvent) => {
+      onEvent({ type: "session", conversation_id: "conv-1" });
+      onEvent({ type: "title", conversation_id: "conv-1", title: "差旅报销标准与时限" });
+      onEvent({ type: "done", content: "回答" });
+    });
+    const { result } = renderHook(() => useChat());
+
+    await act(async () => {
+      await sendMessage("住宿标准是多少");
+    });
+
+    expect(upsertMock).toHaveBeenCalledWith("conv-1");
+    expect(applyTitleMock).toHaveBeenCalledWith("conv-1", "差旅报销标准与时限");
+    expect(result.current.messages.map((message) => message.content)).toEqual(["住宿标准是多少", "回答"]);
+  });
+
+  it("done 之后补推的标题也会更新侧栏", async () => {
+    // 起名比回答慢时，服务端在 done 之后补发 title；前端不能因为回答已定稿就丢掉这个事件
+    streamMock.mockImplementation(async (_body, onEvent) => {
+      onEvent({ type: "session", conversation_id: "conv-1" });
+      onEvent({ type: "done", content: "回答" });
+      onEvent({ type: "title", conversation_id: "conv-1", title: "差旅报销标准与时限" });
+    });
+    const { result } = renderHook(() => useChat());
+
+    await act(async () => {
+      await sendMessage("住宿标准是多少");
+    });
+
+    expect(applyTitleMock).toHaveBeenCalledWith("conv-1", "差旅报销标准与时限");
+    expect(result.current.pending).toBe(false);
+  });
+
+  it("done 之后再点停止：回答已定稿，不重复写一条", async () => {
+    // 补推标题会让流在 done 之后多停留一会儿，这段时间里停止按钮还在
+    streamMock.mockImplementationOnce((_body, onEvent, signal) => {
+      onEvent({ type: "session", conversation_id: "conv-1" });
+      onEvent({ type: "done", content: "回答" });
+      const pending = new Promise<void>((resolve, reject) => {
+        signal.addEventListener("abort", () => reject(new Error("请求已中断")));
+        // 没有中止时，模拟服务端补推完标题后正常结束流
+        void Promise.resolve().then(resolve);
+      });
+      stopStreaming();
+      return pending;
+    });
+    const { result } = renderHook(() => useChat());
+
+    await act(async () => {
+      await sendMessage("住宿标准是多少");
+    });
+
+    expect(result.current.messages.map((message) => [message.role, message.content])).toEqual([
+      ["user", "住宿标准是多少"],
+      ["assistant", "回答"],
+    ]);
+  });
+
+  it("done 之后点停止，不会掐掉补推标题的流", async () => {
+    streamMock.mockImplementationOnce((_body, onEvent, signal) => {
+      onEvent({ type: "session", conversation_id: "conv-1" });
+      onEvent({ type: "done", content: "回答" });
+      const pending = new Promise<void>((resolve, reject) => {
+        signal.addEventListener("abort", () => reject(new Error("请求已中断")));
+        // 连接被中止后服务端不会再推；正常结束时才补发标题
+        void Promise.resolve().then(() => {
+          if (signal.aborted) return;
+          onEvent({ type: "title", conversation_id: "conv-1", title: "差旅报销标准与时限" });
+          resolve();
+        });
+      });
+      stopStreaming();
+      return pending;
+    });
+    renderHook(() => useChat());
+
+    await act(async () => {
+      await sendMessage("住宿标准是多少");
+    });
+
+    expect(applyTitleMock).toHaveBeenCalledWith("conv-1", "差旅报销标准与时限");
   });
 
   it("停止生成：中断请求，已收到的内容定稿成「已停止」回答", async () => {
@@ -192,7 +276,7 @@ describe("Chat store", () => {
 
   it("提问落库后把本地 id 换成服务端 id", async () => {
     streamMock.mockImplementation(async (_body, onEvent) => {
-      onEvent({ type: "session", conversation_id: "conv-1", title: "问题" });
+      onEvent({ type: "session", conversation_id: "conv-1" });
       onEvent({ type: "user", message_id: 42 });
       onEvent({ type: "done", content: "回答" });
     });
@@ -219,7 +303,7 @@ describe("Chat store", () => {
     expect(result.current.messages[0].createdAt).toBe("2026-12-10T10:00:00Z");
 
     streamMock.mockImplementation(async (_body, onEvent) => {
-      onEvent({ type: "session", conversation_id: "conv-1", title: null });
+      onEvent({ type: "session", conversation_id: "conv-1" });
       onEvent({ type: "user", message_id: 3 });
       onEvent({ type: "done", content: "新回答" });
     });
@@ -277,7 +361,7 @@ describe("Chat store", () => {
     );
     usageMock.mockResolvedValue(usage);
     streamMock.mockImplementation(async (_body, onEvent) => {
-      onEvent({ type: "session", conversation_id: "conv-1", title: null });
+      onEvent({ type: "session", conversation_id: "conv-1" });
       onEvent({ type: "done", content: "第二次回答" });
     });
     const { result } = renderHook(() => useChat());

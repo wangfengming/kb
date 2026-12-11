@@ -230,11 +230,9 @@ function _dispatch(frame: string, onEvent: (event: StreamEvent) => void): void {
   const data = JSON.parse(dataLines.join("\n"));
 
   if (event === "session") {
-    onEvent({
-      type: "session",
-      conversation_id: data.conversation_id,
-      title: typeof data.title === "string" ? data.title : null,
-    });
+    onEvent({ type: "session", conversation_id: data.conversation_id });
+  } else if (event === "title" && typeof data.title === "string") {
+    onEvent({ type: "title", conversation_id: data.conversation_id, title: data.title });
   } else if (event === "user") {
     onEvent({ type: "user", message_id: data.message_id });
   } else if (event === "meta") {

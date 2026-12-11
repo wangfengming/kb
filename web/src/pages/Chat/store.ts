@@ -4,7 +4,7 @@ import { getConversationUsage, getHealth, listMessages, streamChat } from "@/api
 import type { ChatStep, ConversationUsage, Source, StreamEvent } from "@/api/types";
 import { createEmitter } from "@/utils/emitter";
 
-import { upsertConversation } from "./conversations";
+import { applyTitle, upsertConversation } from "./conversations";
 import {
   appendToken,
   clearStreamText,
@@ -90,6 +90,8 @@ function storeWebMode(mode: WebMode): void {
 let controller: AbortController | null = null;
 /** 每轮生成一个序号：被中断或被新轮取代的流，迟到的事件与收尾不得再写状态 */
 let runSeq = 0;
+/** 本轮已收到 done：之后再中止不能补写回答，也不该掐掉补推标题的连接 */
+let replySettled = false;
 /** 会话加载序号：切换会话或新建时递增，迟到的响应直接丢弃 */
 let loadSeq = 0;
 const changes = createEmitter();
@@ -185,6 +187,7 @@ interface StreamOptions {
 
 async function runStream(message: string, options: StreamOptions = {}): Promise<void> {
   const runId = ++runSeq;
+  replySettled = false;
   const local = new AbortController();
   controller = local;
   startStream();
@@ -208,8 +211,9 @@ async function runStream(message: string, options: StreamOptions = {}): Promise<
     // 已被新轮取代：这一轮的失败不属于当前会话，碰状态会把新回答打断
     if (runId !== runSeq) return;
     if (local.signal.aborted) {
-      // 用户主动停止：已经收到的内容定稿成一条「已停止」回答，服务端同时也会落库
-      finishStopped();
+      // 用户主动停止：已经收到的内容定稿成一条「已停止」回答，服务端同时也会落库。
+      // done 之后才停的不算：回答已经定稿，再走一次会重复写一条
+      if (!replySettled) finishStopped();
     } else {
       commit({ error: error instanceof Error ? error.message : "请求失败" });
       endStream();
@@ -226,11 +230,13 @@ function handleEvent(event: StreamEvent): void {
   if (event.type === "session") {
     const isNew = state.conversationId === null;
     commit({ conversationId: event.conversation_id });
-    // 侧栏立刻出现这一条，不必等下次刷新
-    upsertConversation(event.conversation_id, event.title);
+    // 侧栏立刻出现这一条（标题等起名回来再填），不必等下次刷新
+    upsertConversation(event.conversation_id);
     if (isNew) {
       created.emit(event.conversation_id);
     }
+  } else if (event.type === "title") {
+    applyTitle(event.conversation_id, event.title);
   } else if (event.type === "user") {
     adoptUserMessageId(String(event.message_id));
   } else if (event.type === "meta") {
@@ -244,6 +250,7 @@ function handleEvent(event: StreamEvent): void {
   } else if (event.type === "usage") {
     commit({ usage: event.usage });
   } else if (event.type === "done") {
+    replySettled = true;
     finishReply(event.content);
   } else if (event.type === "error") {
     commit({ error: event.message });
@@ -277,6 +284,8 @@ function finishStopped(): void {
 }
 
 export function stopStreaming(): void {
+  // done 之后停止按钮已经没有意义；别 abort，否则补推标题的连接也一起断掉
+  if (replySettled) return;
   controller?.abort();
 }
 

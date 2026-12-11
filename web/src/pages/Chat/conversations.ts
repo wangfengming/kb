@@ -33,16 +33,25 @@ export async function refreshConversations(keyword = ""): Promise<void> {
   }
 }
 
-/** 首轮提问刚创建会话时先插到本地，免得等下一次刷新才出现；标题由服务端派生 */
-export function upsertConversation(id: string, title: string | null): void {
-  if (title === null || state.items.some((item) => item.id === id)) return;
+/** 首轮提问刚创建会话时先插到本地，免得等下一次刷新才出现；标题等起名回来再填 */
+export function upsertConversation(id: string): void {
+  if (state.items.some((item) => item.id === id)) return;
   const row: ConversationRow = {
     id,
-    title,
+    title: "新会话",
     message_count: 1,
     last_active_at: new Date().toISOString(),
   };
   commit({ items: [row, ...state.items] });
+}
+
+/** 起名回来后只改标题：顺序、计数与最近活动时间都不动 */
+export function applyTitle(id: string, title: string): void {
+  const index = state.items.findIndex((item) => item.id === id);
+  if (index < 0 || state.items[index].title === title) return;
+  const items = [...state.items];
+  items[index] = { ...items[index], title };
+  commit({ items });
 }
 
 export function removeConversationLocal(id: string): void {

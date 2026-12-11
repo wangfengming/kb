@@ -18,10 +18,10 @@ def _vec(seed: float) -> list[float]:
 
 async def main() -> None:
     # --- chat ---
-    conv_id, created_title = await conv_db.ensure_conversation(None, "smoke 会话")
-    assert created_title == "smoke 会话"
-    # 已存在的会话不再返回标题：调用方不能用首条消息覆盖改名后的标题
-    assert await conv_db.ensure_conversation(conv_id, "另一个标题") == (conv_id, None)
+    conv_id, created = await conv_db.ensure_conversation(None)
+    assert created and conv_id
+    # 已存在的会话不算新建：后来的消息不能再触发起名与索引
+    assert await conv_db.ensure_conversation(conv_id) == (conv_id, False)
     msg_id = await chat_db.add_user_message(conv_id, "你好", None)
     assert msg_id > 0
     await chat_db.add_assistant_message(
@@ -48,7 +48,8 @@ async def main() -> None:
     usage = await chat_db.load_usage(conv_id)
     assert usage["input_tokens"] == 10 and usage["cache_hit_tokens"] == 3
 
-    # 通配符字面量语义：敲 100%_ 不应命中所有会话
+    # 新会话没有标题：先改名，再验证 LIKE 的通配符转义
+    assert await conv_db.rename_conversation(conv_id, "smoke 会话")
     assert await conv_db.list_by_title_like("100%_", 20) == []
     rows = await conv_db.list_by_title_like("smoke", 20)
     assert any(row.id == conv_id for row in rows), rows

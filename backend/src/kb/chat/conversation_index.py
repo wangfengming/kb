@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator
 
+import httpx
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -14,12 +15,18 @@ from kb.common.db import get_conn
 
 log = logging.getLogger(__name__)
 
-# 标题很短，用与切片同一套分词口径，避免同一句话在两边切法不同
+# 标题很短，用与切片同一套分词口径，避免同一句话在两边切法不同。
+# 同时索引首条提问原文：标题之后会被模型改写成「目的」，原话仍要能搜到
 INDEX_BODY: dict = {
     "settings": {"number_of_shards": 1, "number_of_replicas": 0},
     "mappings": {
         "properties": {
             "title": {"type": "text", "analyzer": "ik_max_word", "search_analyzer": "ik_smart"},
+            "first_message": {
+                "type": "text",
+                "analyzer": "ik_max_word",
+                "search_analyzer": "ik_smart",
+            },
         }
     },
 }
@@ -29,7 +36,7 @@ _NIL_UUID = "00000000-0000-0000-0000-000000000000"
 
 
 async def ensure_index() -> None:
-    """等 ES 就绪、建索引，再与 PG 对账。"""
+    """等 ES 就绪、建索引，再与 PG 对账；mapping 落后就按 PG 重建。"""
     client = await es.get_client()
     await es.wait_ready(client)
     await es.ensure_index(client, settings.es_conversation_index, INDEX_BODY)
@@ -40,43 +47,85 @@ async def ensure_index() -> None:
         if not locked:
             log.info("另一个进程正在对账 ES 索引，跳过会话标题")
             return
+        # 索引是派生数据：mapping 与代码对不上时重放比逐个改 mapping 稳
+        if await _mapping_stale(client):
+            log.warning("会话索引 mapping 与代码不一致，按 PG 重建")
+            await _rebuild(conn)
+            return
         await _sync_titles(conn)
 
 
+async def _mapping_stale(client: httpx.AsyncClient) -> bool:
+    """代码要求的字段缺失或定义不同即视为落后（新增字段、改分词器都算）。"""
+    resp = await es.request(client, "GET", f"/{settings.es_conversation_index}/_mapping")
+    resp.raise_for_status()
+    live = next(iter(resp.json().values()))["mappings"]["properties"]
+    expected = INDEX_BODY["mappings"]["properties"]
+    # 只比代码里写死的键：ES 给字段补的内部属性不算落后
+    return any(
+        not all((live.get(name) or {}).get(key) == value for key, value in body.items())
+        for name, body in expected.items()
+    )
+
+
 async def search_titles(query: str, limit: int) -> list[str]:
-    """标题 BM25 检索，返回按相关性排序的会话 id。"""
+    """标题与原话的 BM25 检索；标题权重高，改名后按原话也能找回。"""
     client = await es.get_client()
     body = {
         "size": limit,
         "track_total_hits": False,
         "_source": False,
-        "query": {"match": {"title": {"query": query}}},
+        "query": {"multi_match": {"query": query, "fields": ["title^3", "first_message"]}},
     }
     resp = await es.request(client, "POST", f"/{settings.es_conversation_index}/_search", json=body)
     resp.raise_for_status()
     return [hit["_id"] for hit in resp.json()["hits"]["hits"]]
 
 
-async def index_title(conv_id: str, title: str, *, create_only: bool = False) -> None:
+async def index_title(
+    conv_id: str, title: str, *, first_message: str | None = None, create_only: bool = False
+) -> None:
     """写一条会话标题并等 refresh，改完立刻能搜到。
 
     create_only 用于建会话：标题已存在说明改名先落到了 ES，旧标题不能覆盖回去。
+    其余写入（改名、起名）只更新 title——整文档覆盖会把 first_message 抹掉。
     """
     client = await es.get_client()
-    params = {"refresh": "wait_for"}
     if create_only:
-        params["op_type"] = "create"
-    resp = await es.request(
+        await _create_title(client, conv_id, title, first_message)
+        return
+    updated = await es.request(
+        client,
+        "POST",
+        f"/{settings.es_conversation_index}/_update/{conv_id}",
+        params={"refresh": "wait_for"},
+        json={"doc": {"title": title}},
+        timeout=settings.es_write_timeout_s,
+    )
+    if updated.status_code == 404:
+        # 文档还没建（建会话的索引慢于起名）：带原文补建一次。
+        # 改名没有原文，补建会丢 first_message，留给启动对账。
+        if first_message is not None:
+            await _create_title(client, conv_id, title, first_message)
+        return
+    updated.raise_for_status()
+
+
+async def _create_title(
+    client: httpx.AsyncClient, conv_id: str, title: str, first_message: str | None
+) -> None:
+    """建索引文档并等 refresh；已存在（改名先写入）就放弃，别把旧标题覆盖回去。"""
+    created = await es.request(
         client,
         "PUT",
         f"/{settings.es_conversation_index}/_doc/{conv_id}",
-        params=params,
-        json={"title": title},
+        params={"refresh": "wait_for", "op_type": "create"},
+        json={"title": title, "first_message": first_message or ""},
         timeout=settings.es_write_timeout_s,
     )
-    if create_only and resp.status_code == 409:
+    if created.status_code == 409:
         return
-    resp.raise_for_status()
+    created.raise_for_status()
 
 
 async def remove_title(conv_id: str) -> None:
@@ -130,20 +179,29 @@ async def _write_all(conn: AsyncConnection) -> int:
 
 
 async def _iter_titles(conn: AsyncConnection) -> AsyncIterator[list[tuple[str, dict]]]:
-    """按 id 键集翻页取标题；标题为空也写空串，保证索引条数能与 PG 对上。"""
+    """按 id 键集翻页取标题与首条提问；空值写空串，保证索引条数能与 PG 对上。"""
     after = _NIL_UUID
     while True:
         rows = (
             await conn.execute(
                 text(
-                    """SELECT id, title FROM conversations
-                       WHERE id > CAST(:after AS uuid)
-                       ORDER BY id LIMIT :limit"""
+                    """SELECT c.id, c.title, m.content AS first_message
+                       FROM conversations c
+                       LEFT JOIN LATERAL (
+                           SELECT content FROM messages
+                           WHERE conversation_id = c.id AND role = 'user'
+                           ORDER BY id LIMIT 1
+                       ) m ON true
+                       WHERE c.id > CAST(:after AS uuid)
+                       ORDER BY c.id LIMIT :limit"""
                 ),
                 {"after": after, "limit": es.BULK_BATCH},
             )
         ).fetchall()
         if not rows:
             return
-        yield [(str(row.id), {"title": row.title or ""}) for row in rows]
+        yield [
+            (str(row.id), {"title": row.title or "", "first_message": row.first_message or ""})
+            for row in rows
+        ]
         after = str(rows[-1].id)

@@ -89,42 +89,46 @@ def test_list_conversations_without_keyword_uses_recent(monkeypatch):
     assert [row["id"] for row in rows] == ["a"]
 
 
-def test_new_conversation_indexes_title_in_background(monkeypatch):
-    written: list[tuple[str, str, bool]] = []
+def test_new_conversation_indexes_first_message_in_background(monkeypatch):
+    written: list[tuple[str, str, str | None, bool]] = []
 
-    async def fake_ensure(conv_id: str | None, title: str) -> tuple[str, str | None]:
-        return "c1", "首条消息"
+    async def fake_ensure(conv_id: str | None) -> tuple[str, bool]:
+        return "c1", True
 
-    async def fake_index(conv_id: str, title: str, *, create_only: bool = False) -> None:
-        written.append((conv_id, title, create_only))
+    async def fake_index(
+        conv_id: str, title: str, *, first_message: str | None = None, create_only: bool = False
+    ) -> None:
+        written.append((conv_id, title, first_message, create_only))
 
     monkeypatch.setattr(conversations_db, "ensure_conversation", fake_ensure)
     monkeypatch.setattr(conversation_index, "index_title", fake_index)
 
     async def run() -> str:
-        conv_id, _title = await conversations.ensure_conversation(None, "首条消息")
+        conv_id, _created = await conversations.ensure_conversation(None, "首条消息")
         await asyncio.sleep(0.01)
         return conv_id
 
     assert asyncio.run(run()) == "c1"
-    # create_only：改名先落到 ES 时，建会话的旧标题不能覆盖回去
-    assert written == [("c1", "首条消息", True)]
+    # 建会话时还没有标题，只写原话；create_only 保证不覆盖先落地的改名
+    assert written == [("c1", "", "首条消息", True)]
 
 
 def test_rename_writes_new_title_to_es(monkeypatch):
-    written: list[tuple[str, str, bool]] = []
+    written: list[tuple[str, str, str | None, bool]] = []
 
     async def fake_rename(conv_id: str, title: str) -> bool:
         return True
 
-    async def fake_index(conv_id: str, title: str, *, create_only: bool = False) -> None:
-        written.append((conv_id, title, create_only))
+    async def fake_index(
+        conv_id: str, title: str, *, first_message: str | None = None, create_only: bool = False
+    ) -> None:
+        written.append((conv_id, title, first_message, create_only))
 
     monkeypatch.setattr(conversations_db, "rename_conversation", fake_rename)
     monkeypatch.setattr(conversation_index, "index_title", fake_index)
 
     assert asyncio.run(conversations.rename_conversation("c1", "  新标题  "))
-    assert written == [("c1", "新标题", False)]
+    assert written == [("c1", "新标题", None, False)]
 
 
 def test_rename_missing_conversation_skips_es(monkeypatch):
@@ -146,7 +150,9 @@ def test_rename_survives_es_failure(monkeypatch):
     async def fake_rename(conv_id: str, title: str) -> bool:
         return True
 
-    async def down(conv_id: str, title: str, *, create_only: bool = False) -> None:
+    async def down(
+        conv_id: str, title: str, *, first_message: str | None = None, create_only: bool = False
+    ) -> None:
         raise httpx.ConnectError("connection refused")
 
     monkeypatch.setattr(conversations_db, "rename_conversation", fake_rename)
@@ -201,7 +207,10 @@ def test_es_conversation_search_returns_hit_order(monkeypatch):
     assert ids == ["a", "b"]
     assert seen["path"] == f"/{settings.es_conversation_index}/_search"
     assert seen["body"]["size"] == 5
-    assert seen["body"]["query"]["match"]["title"] == {"query": "知识"}
+    assert seen["body"]["query"]["multi_match"] == {
+        "query": "知识",
+        "fields": ["title^3", "first_message"],
+    }
 
 
 def test_es_create_only_tolerates_conflict(monkeypatch):
@@ -219,3 +228,139 @@ def test_es_create_only_tolerates_conflict(monkeypatch):
     )
 
     assert seen == ["create"]
+
+
+def test_es_create_writes_first_message(monkeypatch):
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["path"] = request.url.path
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(201, json={"result": "created"})
+
+    _run_with_es(
+        monkeypatch,
+        handler,
+        lambda: conversation_index.index_title("a", "标题", first_message="原话", create_only=True),
+    )
+
+    assert seen["path"] == f"/{settings.es_conversation_index}/_doc/a"
+    assert seen["body"] == {"title": "标题", "first_message": "原话"}
+
+
+def test_es_rename_updates_title_only(monkeypatch):
+    """整文档覆盖会把 first_message 抹掉，改名只能局部更新 title。"""
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["path"] = request.url.path
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"result": "updated"})
+
+    _run_with_es(monkeypatch, handler, lambda: conversation_index.index_title("a", "新标题"))
+
+    assert seen["path"] == f"/{settings.es_conversation_index}/_update/a"
+    assert seen["body"] == {"doc": {"title": "新标题"}}
+
+
+def test_es_rename_missing_doc_is_ignored(monkeypatch):
+    """建会话时 ES 不可用：改名找不到文档，等启动对账补，不在改名路径里重建。"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json={"error": {"type": "document_missing_exception"}})
+
+    _run_with_es(monkeypatch, handler, lambda: conversation_index.index_title("a", "新标题"))
+
+
+def test_es_title_missing_doc_is_recreated_with_first_message(monkeypatch):
+    """建会话的索引慢于起名：局部更新 404 时用带原文的建文档补上。"""
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(f"{request.method} {request.url.path}")
+        if request.url.path.endswith("/_update/a"):
+            return httpx.Response(404, json={"error": {"type": "document_missing_exception"}})
+        return httpx.Response(201, json={"result": "created"})
+
+    _run_with_es(
+        monkeypatch,
+        handler,
+        lambda: conversation_index.index_title("a", "新标题", first_message="原话"),
+    )
+
+    assert seen == [
+        f"POST /{settings.es_conversation_index}/_update/a",
+        f"PUT /{settings.es_conversation_index}/_doc/a",
+    ]
+
+
+def _mapping_handler(properties: dict):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"kb": {"mappings": {"properties": properties}}})
+
+    return handler
+
+
+def test_mapping_stale_detects_missing_field(monkeypatch):
+    async def action() -> bool:
+        return await conversation_index._mapping_stale(await es.get_client())
+
+    current = conversation_index.INDEX_BODY["mappings"]["properties"]
+    stale = _run_with_es(monkeypatch, _mapping_handler({"title": current["title"]}), action)
+    assert stale
+
+
+def test_mapping_is_fresh_when_fields_match(monkeypatch):
+    async def action() -> bool:
+        return await conversation_index._mapping_stale(await es.get_client())
+
+    properties = conversation_index.INDEX_BODY["mappings"]["properties"]
+    stale = _run_with_es(monkeypatch, _mapping_handler(properties), action)
+    assert not stale
+
+
+def test_generated_title_is_stored_before_indexing(monkeypatch):
+    written: list[str] = []
+
+    async def fake_generate(message: str) -> str | None:
+        return "差旅报销标准"
+
+    async def stored(conv_id: str, title: str) -> bool:
+        return True
+
+    async def fake_index(
+        conv_id: str, title: str, *, first_message: str | None = None, create_only: bool = False
+    ) -> None:
+        written.append(title)
+
+    monkeypatch.setattr(conversations.title_service, "generate_title", fake_generate)
+    monkeypatch.setattr(conversations_db, "set_generated_title", stored)
+    monkeypatch.setattr(conversation_index, "index_title", fake_index)
+
+    async def run() -> str | None:
+        return await conversations.start_title_generation("c1", "住宿标准是多少")
+
+    assert asyncio.run(run()) == "差旅报销标准"
+    assert written == ["差旅报销标准"]
+
+
+def test_generated_title_does_not_override_rename(monkeypatch):
+    """用户改过名（CAS 没更新到）就不写索引，标题保持用户输入。"""
+
+    async def fake_generate(message: str) -> str | None:
+        return "起名结果"
+
+    async def kept(conv_id: str, title: str) -> bool:
+        return False
+
+    async def should_not_index(*args: object, **kwargs: object) -> None:
+        raise AssertionError("没落库就不该写索引")
+
+    monkeypatch.setattr(conversations.title_service, "generate_title", fake_generate)
+    monkeypatch.setattr(conversations_db, "set_generated_title", kept)
+    monkeypatch.setattr(conversation_index, "index_title", should_not_index)
+
+    async def run() -> str | None:
+        return await conversations.start_title_generation("c1", "住宿标准是多少")
+
+    assert asyncio.run(run()) is None

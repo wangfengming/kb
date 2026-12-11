@@ -1,103 +1,131 @@
-"""会话标题派生：首条提问里的 markdown 标记不能进侧栏。"""
+"""会话标题：起名清洗、已存在会话不重写索引，以及推送时机（done 前 / done 后补推）。"""
 
 import asyncio
+from datetime import UTC, datetime
+from types import SimpleNamespace
 
+from kb import models
 from kb.chat import conversation_index, conversations, conversations_db
-from kb.chat.conversations import derive_title
+from kb.chat.service import _finished_title, _late_title
+from kb.chat.title import clean_title, generate_title
+from kb.common.config import settings
 
 
-def test_plain_message_is_unchanged():
-    assert derive_title("住宿标准是多少") == "住宿标准是多少"
+def test_empty_title_shows_placeholder():
+    """起名前的会话在列表里显示占位词，不能是空串。"""
+    row = SimpleNamespace(
+        id="c1", title=None, message_count=2, last_active_at=datetime(2026, 12, 11, tzinfo=UTC)
+    )
+    assert conversations._row_payload(row)["title"] == "新会话"
 
 
-def test_strips_block_markers_and_collapses_lines():
-    message = "# 报销\n\n> 制度这么写的\n- 交通费\n1. 住宿费\n\n---\n"
-    assert derive_title(message) == "报销 制度这么写的 交通费 住宿费"
+def test_clean_title_strips_label_quotes_and_trailing_punctuation():
+    assert clean_title("标题：「差旅报销标准与时限」。") == "差旅报销标准与时限"
 
 
-def test_strips_inline_markers():
-    message = "**重点**：`docker compose up` 报错，看 [文档](https://x.dev/a_b_c)"
-    assert derive_title(message) == "重点：docker compose up 报错，看 文档"
+def test_clean_title_takes_first_line_and_caps_length():
+    raw = "**差旅报销标准与时限**\n这是对标题的解释"
+    assert clean_title(raw) == "差旅报销标准与时限"
 
 
-def test_keeps_text_that_only_looks_like_markdown():
-    message = "snake_case 和 2 * 3 还有 a|b"
-    assert derive_title(message) == "snake_case 和 2 * 3 还有 a|b"
+def test_clean_title_respects_configured_length(monkeypatch):
+    monkeypatch.setattr(settings, "title_max_chars", 4)
+    assert clean_title("差旅报销标准与时限") == "差旅报销"
 
 
-def test_fence_content_is_kept_but_fence_lines_are_not():
-    assert derive_title("```python\nprint(1)\n```\n再看看") == "print(1) 再看看"
+def test_generate_title_returns_none_without_model(monkeypatch):
+    monkeypatch.setattr(settings, "deepseek_api_key", "")
+    assert asyncio.run(generate_title("住宿标准是多少")) is None
 
 
-def test_table_keeps_cell_text_and_drops_separator_row():
-    message = "| 项目 | 标准 |\n|---|---|\n| 住宿 | 500 |"
-    assert derive_title(message) == "项目 标准 住宿 500"
+def test_generate_title_swallows_model_errors(monkeypatch):
+    class Broken:
+        async def ainvoke(self, *args: object, **kwargs: object) -> None:
+            raise RuntimeError("upstream down")
+
+    monkeypatch.setattr(settings, "llm_provider", "deepseek")
+    monkeypatch.setattr(settings, "deepseek_api_key", "sk-test")
+    monkeypatch.setattr(models, "chat_model", lambda *args, **kwargs: Broken())
+
+    assert asyncio.run(generate_title("住宿标准是多少")) is None
 
 
-def test_image_keeps_alt_text():
-    assert derive_title("![架构图](https://x.dev/a.png) 说明") == "架构图 说明"
+def test_existing_conversation_skips_index(monkeypatch):
+    """已存在的会话不重建索引：标题与首条提问都不该被后来的消息改动。"""
 
-
-def test_strips_emphasis_and_strike():
-    assert derive_title("*斜体* 和 ~~删除~~ 和 __加粗__") == "斜体 和 删除 和 加粗"
-
-
-def test_strips_emphasis_touching_chinese_text():
-    assert derive_title("中文*重点*内容") == "中文重点内容"
-
-
-def test_ensure_conversation_stores_derived_title(monkeypatch):
-    """派生发生在落库之前：库里、ES 里、推给前端的都是清洗后的标题。"""
-    stored: list[str] = []
-
-    async def fake_ensure(conv_id: str | None, title: str) -> tuple[str, str | None]:
-        stored.append(title)
-        return "c1", title
-
-    async def no_index(*args: object, **kwargs: object) -> None:
-        return None
-
-    monkeypatch.setattr(conversations_db, "ensure_conversation", fake_ensure)
-    monkeypatch.setattr(conversation_index, "index_title", no_index)
-
-    async def run() -> str | None:
-        _conv_id, title = await conversations.ensure_conversation(None, "## 报销 **标准**")
-        await asyncio.sleep(0.01)
-        return title
-
-    assert asyncio.run(run()) == "报销 标准"
-    assert stored == ["报销 标准"]
-
-
-def test_message_with_only_markers_falls_back_to_unnamed(monkeypatch):
-    async def fake_ensure(conv_id: str | None, title: str) -> tuple[str, str | None]:
-        assert title == "未命名会话"
-        return "c1", title
-
-    async def no_index(*args: object, **kwargs: object) -> None:
-        return None
-
-    monkeypatch.setattr(conversations_db, "ensure_conversation", fake_ensure)
-    monkeypatch.setattr(conversation_index, "index_title", no_index)
-
-    async def run() -> str:
-        conv_id, _title = await conversations.ensure_conversation(None, "---")
-        await asyncio.sleep(0.01)
-        return conv_id
-
-    assert asyncio.run(run()) == "c1"
-
-
-def test_existing_conversation_returns_no_title(monkeypatch):
-    """已存在的会话不改标题，也不写索引。"""
-
-    async def fake_ensure(conv_id: str | None, title: str) -> tuple[str, str | None]:
-        return str(conv_id), None
+    async def existed(conv_id: str | None) -> tuple[str, bool]:
+        return str(conv_id), False
 
     async def should_not_index(*args: object, **kwargs: object) -> None:
-        raise AssertionError("已存在的会话不该重写标题索引")
+        raise AssertionError("已存在的会话不该重写索引")
 
-    monkeypatch.setattr(conversations_db, "ensure_conversation", fake_ensure)
+    monkeypatch.setattr(conversations_db, "ensure_conversation", existed)
     monkeypatch.setattr(conversation_index, "index_title", should_not_index)
 
-    assert asyncio.run(conversations.ensure_conversation("c1", "## 新问题")) == ("c1", None)
+    assert asyncio.run(conversations.ensure_conversation("c1", "新问题")) == ("c1", False)
+
+
+def test_finished_title_reads_only_completed_tasks():
+    """done 之前只读已完成的任务、不等：这一路不能被标题拖住。"""
+
+    async def run() -> tuple[str | None, str | None]:
+        ready = asyncio.create_task(asyncio.sleep(0, result="差旅报销标准"))
+        pending = asyncio.create_task(asyncio.sleep(10))
+        await asyncio.sleep(0.01)
+        result = (_finished_title(ready), _finished_title(pending))
+        pending.cancel()
+        try:
+            await pending
+        except asyncio.CancelledError:
+            pass
+        return result
+
+    assert asyncio.run(run()) == ("差旅报销标准", None)
+
+
+def test_finished_title_ignores_failed_task():
+    async def boom() -> str:
+        raise RuntimeError("起名失败")
+
+    async def run() -> str | None:
+        task = asyncio.create_task(boom())
+        await asyncio.sleep(0.01)
+        return _finished_title(task)
+
+    assert asyncio.run(run()) is None
+
+
+def test_late_title_returns_when_task_finishes_in_time():
+    async def run() -> str | None:
+        task = asyncio.create_task(asyncio.sleep(0.01, result="差旅报销标准"))
+        return await _late_title(task)
+
+    assert asyncio.run(run()) == "差旅报销标准"
+
+
+def test_late_title_gives_up_but_leaves_task_running(monkeypatch):
+    """超时只放弃这次补推；任务照常落库，下次刷新能拿到。"""
+    monkeypatch.setattr(settings, "title_late_wait_s", 0.01)
+
+    async def run() -> tuple[str | None, bool]:
+        task = asyncio.create_task(asyncio.sleep(10, result="太慢了"))
+        result = await _late_title(task)
+        alive = not task.cancelled()
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        return result, alive
+
+    assert asyncio.run(run()) == (None, True)
+
+
+def test_late_title_swallows_task_errors():
+    async def boom() -> str:
+        raise RuntimeError("起名失败")
+
+    async def run() -> str | None:
+        return await _late_title(asyncio.create_task(boom()))
+
+    assert asyncio.run(run()) is None

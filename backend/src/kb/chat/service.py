@@ -42,23 +42,24 @@ _background: set[asyncio.Task] = set()
 
 
 async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
-    """产出 session → trace → meta → user → token… → done。
+    """产出 session → trace → meta → user → token… → done；起名迟到时再补一次 title。
 
     客户端断开由 StreamingResponse 取消协程：已流出去的半截回答补写为 stopped 消息，
     提问保留，可以重新回答或编辑重发。
     """
     started = time.perf_counter()
     editing = request.edit_message_id
-    title: str | None = None
+    created = False
     if editing is not None:
         conv_id = request.conversation_id
         assert conv_id is not None
     else:
-        conv_id, title = await conversations.ensure_conversation(
+        conv_id, created = await conversations.ensure_conversation(
             request.conversation_id, request.message
         )
-    # title 只在新建会话时非空：侧栏乐观插入用，已存在的会话以列表里的标题为准
-    yield ChatEvent("session", {"conversation_id": conv_id, "title": title})
+    yield ChatEvent("session", {"conversation_id": conv_id})
+    # 首问起名与回答并发；赶得上就在 done 前推一次，赶不上补推
+    title_task = conversations.start_title_generation(conv_id, request.message) if created else None
 
     # 编辑在同一事务里删旧轮次、写新提问：取消不会留下被删掉的旧轮次；
     # 普通提问等意图与记忆就绪后再落库，中途取消就不写这条提问。
@@ -214,7 +215,15 @@ async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
                     yield ChatEvent("usage", snapshot)
             except Exception as exc:  # noqa: BLE001 - 记账失败不影响本轮回答
                 log.warning("会话用量读取失败：%s", exc)
+            generated_title = _finished_title(title_task) if title_task is not None else None
+            if generated_title:
+                yield ChatEvent("title", {"conversation_id": conv_id, "title": generated_title})
             yield ChatEvent("done", {"conversation_id": conv_id, "content": content})
+            # done 之后最多再等一小段：起名比回答慢时补推一次，侧栏不必等用户刷新
+            if title_task is not None and not generated_title:
+                late_title = await _late_title(title_task)
+                if late_title:
+                    yield ChatEvent("title", {"conversation_id": conv_id, "title": late_title})
         except asyncio.CancelledError:
             # 客户端断开：已流出去的内容不能白丢。这里不能 await——所在取消域会立刻再抛，
             # 写库交给独立任务；一个字都没流出去就不写，留提问让用户重试。
@@ -228,6 +237,28 @@ async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
         yield ChatEvent("error", {"message": str(exc)})
     finally:
         span.close()
+
+
+def _finished_title(task: asyncio.Task[str | None]) -> str | None:
+    """done 之前只读已完成的任务；没赶上的交给 `_late_title` 补推。"""
+    if not task.done() or task.cancelled():
+        return None
+    if task.exception() is not None:
+        return None
+    return task.result()
+
+
+async def _late_title(task: asyncio.Task[str | None]) -> str | None:
+    """done 之后再等一小段，把迟到的起名结果补推给前端；超时就留给列表刷新。
+
+    shield 包住任务：客户端在等待期间断开，标题仍然会落库。
+    """
+    try:
+        return await asyncio.wait_for(asyncio.shield(task), timeout=settings.title_late_wait_s)
+    except TimeoutError:
+        return None
+    except Exception:  # noqa: BLE001 - 任务异常已由 done callback 记日志
+        return None
 
 
 def _rule_decision(message: str, web_mode: str) -> Decision | None:

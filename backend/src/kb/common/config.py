@@ -80,6 +80,13 @@ class Settings(BaseSettings):
     llm_provider: str = "stub"
     llm_model: str = "deepseek-chat"
     llm_classifier_model: str = "deepseek-chat"
+    # 会话标题：建会话时留空，侧栏先显示占位词，首轮起名回来再填
+    title_model: str = "deepseek-chat"
+    title_max_chars: int = 16
+    # 起名是后台任务，超时就放弃，标题保持为空（侧栏显示占位词）
+    title_timeout_s: float = 8.0
+    # done 之后最多再等这么久把迟到的标题补推给前端；超时留给列表刷新
+    title_late_wait_s: float = 2.0
     # 生成用温度；分类/抽取固定 0，不跟随这个值
     llm_temperature: float = 0.2
     # 结构化输出要容纳 standalone_question，给太小会在长问题上截断 JSON

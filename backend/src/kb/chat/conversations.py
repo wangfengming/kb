@@ -1,66 +1,16 @@
-"""会话管理：列表检索、改名、删除与历史消息分页。"""
+"""会话管理：列表检索、改名、删除、历史消息分页，以及标题起名与索引编排。"""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-import re
 
 from sqlalchemy.engine import Row
 
 from kb.chat import conversation_index, conversations_db, db
+from kb.chat import title as title_service
 
 log = logging.getLogger(__name__)
-
-# 标题直接进侧栏，首条提问里的 markdown 源码不能原样留着。只覆盖常见语法：
-# 目标是与正文渲染出来的样子一致，不追求完整解析。
-_FENCE_LINE = re.compile(r"^[ \t]*(?:`{3,}|~{3,})")
-_RULE_LINE = re.compile(r"^[ \t]{0,3}(?:[-*_][ \t]*){3,}$")
-_BLOCK_PREFIX = re.compile(r"^[ \t]{0,3}(?:#{1,6}[ \t]+|>[ \t]?|(?:[-+*]|\d{1,9}[.)])[ \t]+)")
-# 表头分隔行（|---|:--:|）是纯排版，整行丢掉；要求带竖线，避免把普通分隔线当表格
-_TABLE_SEPARATOR = re.compile(
-    r"^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*$"
-)
-_IMAGE = re.compile(r"!\[([^\]\n]*)\]\([^)\n]*\)")
-_LINK = re.compile(r"\[([^\]\n]+)\]\([^)\n]*\)")
-_BOLD = re.compile(r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1")
-_STRIKE = re.compile(r"~~(?=\S)(.+?)(?<=\S)~~")
-# 与 CommonMark 一致：* 可以在词中间成对（中文*重点*内容），_ 不行（snake_case 要原样留下）
-_ITALIC_STAR = re.compile(r"\*(?=\S)(.+?)(?<=\S)\*")
-_ITALIC_UNDER = re.compile(r"(?<![\w_])_(?=\S)(.+?)(?<=\S)_")
-_CODE = re.compile(r"`+([^`\n]*)`+")
-_HTML_TAG = re.compile(r"</?[A-Za-z][^>\n]*>")
-
-
-def _table_cells(line: str) -> str:
-    """表格行 → 单元格文字；竖线是排版符号，不进标题。"""
-    cells = (cell.strip() for cell in line.strip(" \t|").split("|"))
-    return " ".join(cell for cell in cells if cell)
-
-
-def derive_title(message: str) -> str:
-    """首条提问 → 会话标题：去掉 markdown 标记并折叠空白，截断由 db 层负责。
-
-    代码围栏只去掉围栏行，代码内容保留；整条消息都是标记时返回空串，由调用方兜底。
-    """
-    lines: list[str] = []
-    for line in message.splitlines():
-        if _FENCE_LINE.match(line) or _RULE_LINE.match(line) or _TABLE_SEPARATOR.match(line):
-            continue
-        if line.lstrip().startswith("|"):
-            lines.append(_table_cells(line))
-        else:
-            lines.append(_BLOCK_PREFIX.sub("", line))
-    text = " ".join(lines)
-    text = _IMAGE.sub(r"\1", text)
-    text = _LINK.sub(r"\1", text)
-    text = _BOLD.sub(r"\2", text)
-    text = _STRIKE.sub(r"\1", text)
-    text = _ITALIC_STAR.sub(r"\1", text)
-    text = _ITALIC_UNDER.sub(r"\1", text)
-    text = _CODE.sub(r"\1", text)
-    text = _HTML_TAG.sub(" ", text)
-    return " ".join(text.split())
 
 
 async def list_conversations(limit: int, keyword: str) -> list[dict]:
@@ -93,28 +43,63 @@ async def _rows_in_es_order(ids: list[str]) -> list[Row]:
     return [by_id[conv_id] for conv_id in ids if conv_id in by_id]
 
 
-async def ensure_conversation(conv_id: str | None, first_message: str) -> tuple[str, str | None]:
-    """取或建会话，返回 (会话 id, 新建时的标题)。
+async def ensure_conversation(conv_id: str | None, first_message: str) -> tuple[str, bool]:
+    """取或建会话，返回 (会话 id, 是否新建)。
 
-    标题由首条提问派生；已存在的会话返回 None —— 后来的提问不改标题。
-    新建时把标题索引丢到后台，不占首 token 时延。
+    建会话时不写标题：首轮起名回来前侧栏显示占位词，起名只覆盖还没有标题的会话。
+    新建时把首条提问索引丢到后台，不占首 token 时延。
     """
-    title = derive_title(first_message) or "未命名会话"
-    new_id, stored_title = await conversations_db.ensure_conversation(conv_id, title)
-    if stored_title is not None:
-        _index_title_in_background(new_id, stored_title)
-    return new_id, stored_title
+    new_id, created = await conversations_db.ensure_conversation(conv_id)
+    if created:
+        _index_title_in_background(new_id, first_message)
+    return new_id, created
 
 
 # 标题索引后台任务：不留引用的话，任务对象可能被 GC 提前回收
 _title_tasks: set[asyncio.Task[None]] = set()
 
 
-def _index_title_in_background(conv_id: str, title: str) -> None:
+def _index_title_in_background(conv_id: str, first_message: str) -> None:
     """ES 慢或挂掉时不能拖住 session 事件；失败由 _write_title 记日志。"""
-    task = asyncio.create_task(_write_title(conv_id, title, create_only=True))
+    task = asyncio.create_task(
+        _write_title(conv_id, "", first_message=first_message, create_only=True)
+    )
     _title_tasks.add(task)
     task.add_done_callback(_title_tasks.discard)
+
+
+# 起名任务独立于本轮响应：用户中途停止或断开，标题也要写完
+_generated_titles: set[asyncio.Task[str | None]] = set()
+
+
+def start_title_generation(conv_id: str, message: str) -> asyncio.Task[str | None]:
+    """首问起名并回写；任务自己落库与索引，返回值供本轮 SSE 推送。"""
+    task = asyncio.create_task(_generate_and_store_title(conv_id, message))
+    _generated_titles.add(task)
+    task.add_done_callback(_title_done)
+    return task
+
+
+async def _generate_and_store_title(conv_id: str, message: str) -> str | None:
+    """起名失败保留派生标题；用户改过名或会话已删则不覆盖，也不写索引。"""
+    title = await title_service.generate_title(message)
+    if title is None:
+        return None
+    if not await conversations_db.set_generated_title(conv_id, title):
+        return None
+    # 带原文写入：建会话的索引任务若还没落地，这里能把文档补出来
+    await _write_title(conv_id, title, first_message=message)
+    return title
+
+
+def _title_done(task: asyncio.Task[str | None]) -> None:
+    """异常必须在这里消费掉：没人读 result 时，asyncio 会打出未处理异常。"""
+    _generated_titles.discard(task)
+    if task.cancelled():
+        return
+    error = task.exception()
+    if error is not None:
+        log.warning("会话标题任务失败：%s", error)
 
 
 async def rename_conversation(conv_id: str, title: str) -> bool:
@@ -135,10 +120,14 @@ async def delete_conversation(conv_id: str) -> bool:
     return deleted
 
 
-async def _write_title(conv_id: str, title: str, *, create_only: bool = False) -> None:
+async def _write_title(
+    conv_id: str, title: str, *, first_message: str | None = None, create_only: bool = False
+) -> None:
     """写标题索引；ES 是派生数据，写失败只影响搜索，不影响会话本身。"""
     try:
-        await conversation_index.index_title(conv_id, title, create_only=create_only)
+        await conversation_index.index_title(
+            conv_id, title, first_message=first_message, create_only=create_only
+        )
     except Exception as exc:  # noqa: BLE001 - 标题索引失败不能挡住建会话与改名
         log.warning("会话标题写入 ES 失败（%s）：%s", conv_id, exc)
 
@@ -180,7 +169,7 @@ def _row_payload(row: Row) -> dict:
     """单条会话的响应字段。"""
     return {
         "id": row.id,
-        "title": row.title or "未命名会话",
+        "title": row.title or "新会话",
         "message_count": row.message_count,
         "last_active_at": row.last_active_at.isoformat(),
     }

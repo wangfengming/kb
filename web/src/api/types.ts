@@ -133,8 +133,9 @@ export interface ConversationUsage {
 }
 
 export type StreamEvent =
-  /** title 只在新建会话时给出：服务端派生好的标题，侧栏乐观插入用 */
-  | { type: "session"; conversation_id: string; title: string | null }
+  | { type: "session"; conversation_id: string }
+  /** 起名回来后的标题：服务端已落库，前端只更新侧栏与页头 */
+  | { type: "title"; conversation_id: string; title: string }
   /** 用户消息落库后回传的真实 id；前端用它替换乐观插入的本地 id */
   | { type: "user"; message_id: number }
   | { type: "trace"; trace: TracePayload }

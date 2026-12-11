@@ -13,6 +13,7 @@ from kb.common.errors import Rejected
 from kb.memory import db, extract
 from kb.memory.utils import (
     KIND_LABELS,
+    is_instruction_like,
     normalize_content,
     parse_drafts,
     render_existing,
@@ -187,6 +188,8 @@ def _require_content(raw: str | None) -> str:
     text = normalize_content(raw or "")
     if text is None:
         raise Rejected("记忆内容需在 4-120 字之间，且不能是问句")
+    if is_instruction_like(text):
+        raise Rejected("记忆只保存身份、偏好和背景，不能保存指令或提示词")
     return text
 
 

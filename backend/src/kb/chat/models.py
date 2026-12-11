@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, func
+from sqlalchemy import BigInteger, DateTime, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -18,7 +18,7 @@ class Conversation(Base):
 
     id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True)
     title: Mapped[str | None]
-    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     # 本会话接触过的记忆 id；值每轮从 memories 现读，这里不留副本
     memory_ids: Mapped[list | None] = mapped_column(JSONB)
     summary: Mapped[str | None]
@@ -41,7 +41,7 @@ class Message(Base):
     latency_ms: Mapped[dict | None] = mapped_column(JSONB)
     sources: Mapped[list | None] = mapped_column(JSONB)
     trace: Mapped[list | None] = mapped_column(JSONB)
-    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     rewritten_query: Mapped[str | None]
     usage: Mapped[dict | None] = mapped_column(JSONB)
     # 用户主动停止时保留的半截回答；重新生成会整条替换
@@ -58,4 +58,4 @@ class ConversationUsage(Base):
     output_tokens: Mapped[int]
     cache_hit_tokens: Mapped[int]
     cache_miss_tokens: Mapped[int]
-    updated_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

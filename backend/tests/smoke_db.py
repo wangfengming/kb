@@ -2,13 +2,17 @@
 
 import asyncio
 import uuid
+from datetime import UTC, datetime
+
+from sqlalchemy import func, select, update
 
 from kb.chat import conversations_db as conv_db
 from kb.chat import db as chat_db
-from kb.common.db import close_engine, get_engine
+from kb.common.db import begin_conn, close_engine, get_engine
 from kb.common.utils.chunking import Chunk
 from kb.documents import db as doc_db
 from kb.memory import db as memory_db
+from kb.memory.models import Memory
 from kb.retrieval import retrieval
 
 
@@ -152,6 +156,29 @@ async def main() -> None:
     assert await memory_db.list_by_ids([]) == []
     similar = await memory_db.similar(_vec(0.5), 5)
     assert any(row.id == mem.id for row in similar)
+    # 两种召回路径都走同一份 RETURNING：uuid 列必须已经是 str
+    recalled = await memory_db.recall(_vec(0.5), 1000)
+    assert any(row.id == mem.id for row in recalled)
+    assert all(isinstance(row.id, str) for row in recalled)
+    assert any(row.id == mem.id for row in await memory_db.recall(None, 1000))
+    # prune 删除分支：造一条 1970 年的临时记忆，保证它最旧；上限设为
+    # “现有非置顶条数 - 1”，只会删掉它，不能碰真实数据
+    oldest = await memory_db.insert(
+        kind="context", content="最旧的临时记忆", vector=None, origin="manual"
+    )
+    async with begin_conn() as conn:
+        await conn.execute(
+            update(Memory)
+            .where(Memory.id == oldest.id)
+            .values(created_at=datetime(1970, 1, 1, tzinfo=UTC), last_used_at=None)
+        )
+        keep = await conn.scalar(
+            select(func.count()).select_from(Memory).where(Memory.is_pinned.is_(False))
+        )
+    assert keep is not None
+    assert await memory_db.prune(keep - 1) == 1
+    assert await memory_db.list_by_ids([oldest.id]) == []
+    assert len(await memory_db.list_by_ids([mem.id])) == 1
     updated = await memory_db.update(
         memory_id=mem.id,
         content="喜欢极简",

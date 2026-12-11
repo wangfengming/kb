@@ -1,15 +1,14 @@
-"""memories 的读写与向量召回：简单 CRUD 走 ORM，向量算子与 CTE 保留 SQL。"""
+"""memories 的读写与向量召回：CRUD、向量距离与清理都走 ORM。"""
 
 from __future__ import annotations
 
 from sqlalchemy import delete as sa_delete
-from sqlalchemy import func, select, text
+from sqlalchemy import func, or_, select
 from sqlalchemy import insert as sa_insert
 from sqlalchemy import update as sa_update
 from sqlalchemy.engine import Row
 
 from kb.common.db import begin_conn, get_conn
-from kb.common.utils.pgvector import vector_literal
 from kb.memory.models import Memory
 from kb.memory.utils import MemoryOrigin
 
@@ -55,19 +54,11 @@ async def recall(vector: list[float] | None, limit: int) -> list[Row]:
         if vector is None:
             result = await conn.execute(select(*RETURNING).order_by(*_RECENT_ORDER).limit(limit))
             return list(result.fetchall())
-        # <=> 是 pgvector 算子，ORM 无对应表达
         result = await conn.execute(
-            text(
-                # uuid 列在 text() 结果里是 UUID 对象，CAST 对齐 ORM 的 str 口径
-                """SELECT CAST(id AS text) AS id, kind, content, origin, is_pinned, use_count,
-                          last_used_at, CAST(source_conversation_id AS text)
-                            AS source_conversation_id, created_at, updated_at
-                   FROM memories
-                   WHERE is_pinned OR embedding IS NOT NULL
-                   ORDER BY is_pinned DESC, embedding <=> CAST(:vector AS halfvec)
-                   LIMIT :limit"""
-            ),
-            {"vector": vector_literal(vector), "limit": limit},
+            select(*RETURNING)
+            .where(or_(Memory.is_pinned, Memory.embedding.is_not(None)))
+            .order_by(Memory.is_pinned.desc(), Memory.embedding.cosine_distance(vector))
+            .limit(limit)
         )
         return list(result.fetchall())
 
@@ -80,16 +71,10 @@ async def similar(vector: list[float], limit: int) -> list[Row]:
     """
     async with get_conn() as conn:
         result = await conn.execute(
-            text(
-                """SELECT CAST(id AS text) AS id, kind, content, origin, is_pinned, use_count,
-                          last_used_at, CAST(source_conversation_id AS text)
-                            AS source_conversation_id, created_at, updated_at
-                   FROM memories
-                   WHERE embedding IS NOT NULL
-                   ORDER BY embedding <=> CAST(:vector AS halfvec)
-                   LIMIT :limit"""
-            ),
-            {"vector": vector_literal(vector), "limit": limit},
+            select(*RETURNING)
+            .where(Memory.embedding.is_not(None))
+            .order_by(Memory.embedding.cosine_distance(vector))
+            .limit(limit)
         )
         return list(result.fetchall())
 
@@ -197,20 +182,13 @@ async def touch(ids: list[str]) -> None:
 async def prune(max_items: int) -> int:
     """超出上限时删掉最久未用的非置顶记忆，返回删除条数。"""
     async with begin_conn() as conn:
-        return int(
-            await conn.scalar(
-                text(
-                    """WITH removed AS (
-                         DELETE FROM memories WHERE id IN (
-                           SELECT id FROM memories
-                           WHERE NOT is_pinned
-                           ORDER BY coalesce(last_used_at, created_at) DESC
-                           OFFSET :max_items
-                         )
-                         RETURNING 1
-                       )
-                       SELECT count(*) FROM removed"""
-                ),
-                {"max_items": max_items},
-            )
+        excess = (
+            select(Memory.id)
+            .where(Memory.is_pinned.is_(False))
+            .order_by(func.coalesce(Memory.last_used_at, Memory.created_at).desc())
+            .offset(max_items)
         )
+        removed = await conn.execute(
+            sa_delete(Memory).where(Memory.id.in_(excess)).returning(Memory.id)
+        )
+        return len(removed.fetchall())

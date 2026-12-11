@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import Protocol, cast
 
 from kb.common.config import settings
 from kb.common.utils.ir import Block, ParsedDoc, ParseError
@@ -172,6 +173,12 @@ def _parse_excel(path: Path, suffix: str) -> ParsedDoc:
 # ---------------------------------------------------------------- docling
 
 
+class _MarkdownTable(Protocol):
+    """docling 的 table item 才实现这个导出方法。"""
+
+    def export_to_markdown(self) -> str: ...
+
+
 def _parse_docling(path: Path, suffix: str) -> ParsedDoc:
     try:
         from docling.datamodel.base_models import InputFormat
@@ -215,7 +222,8 @@ def _parse_docling(path: Path, suffix: str) -> ParsedDoc:
 
         if label == "table":
             try:
-                text = item.export_to_markdown()
+                # table item 才有该方法，docling 的 item 类型标注没有收窄
+                text = cast(_MarkdownTable, item).export_to_markdown()
             except Exception:
                 text = getattr(item, "text", "")
             blocks = [Block(kind="table", text=text, page=page)]

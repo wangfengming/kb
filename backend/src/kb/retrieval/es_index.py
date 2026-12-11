@@ -5,13 +5,14 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator
 
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kb import observability
 from kb.common import es
 from kb.common.config import settings
 from kb.common.db import get_conn
+from kb.documents.models import Chunk, Document
 
 log = logging.getLogger(__name__)
 
@@ -38,9 +39,7 @@ async def ensure_index() -> None:
     async with get_conn() as conn:
         # 事务级锁：随连接的事务结束自动释放。会话级锁在协程被取消时
         # 可能漏掉 unlock，把锁带回池里的连接上，之后一直跳过对账
-        locked = await conn.scalar(
-            text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": es.SYNC_LOCK_KEY}
-        )
+        locked = await conn.scalar(select(func.pg_try_advisory_xact_lock(es.SYNC_LOCK_KEY)))
         if not locked:
             log.info("另一个进程正在对账 ES 索引，跳过")
             return
@@ -144,10 +143,10 @@ async def _rebuild_if_stale(conn: AsyncConnection) -> None:
     client = await es.get_client()
     es_count = (await es.request(client, "POST", f"/{settings.es_index}/_count")).json()["count"]
     pg_count = await conn.scalar(
-        text(
-            """SELECT count(*) FROM chunks c JOIN documents d ON d.id = c.doc_id
-               WHERE d.status = 'ready'"""
-        )
+        select(func.count())
+        .select_from(Chunk)
+        .join(Document, Document.id == Chunk.doc_id)
+        .where(Document.status == "ready")
     )
     if es_count == pg_count:
         return

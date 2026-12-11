@@ -6,9 +6,10 @@ import logging
 from collections.abc import AsyncIterator
 
 import httpx
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from kb.chat.models import Conversation
 from kb.common import es
 from kb.common.config import settings
 from kb.common.db import get_conn
@@ -41,9 +42,7 @@ async def ensure_index() -> None:
     await es.wait_ready(client)
     await es.ensure_index(client, settings.es_conversation_index, INDEX_BODY)
     async with get_conn() as conn:
-        locked = await conn.scalar(
-            text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": es.SYNC_LOCK_KEY}
-        )
+        locked = await conn.scalar(select(func.pg_try_advisory_xact_lock(es.SYNC_LOCK_KEY)))
         if not locked:
             log.info("另一个进程正在对账 ES 索引，跳过会话标题")
             return
@@ -148,7 +147,7 @@ async def _sync_titles(conn: AsyncConnection) -> None:
     es_count = (
         await es.request(client, "POST", f"/{settings.es_conversation_index}/_count")
     ).json()["count"]
-    pg_count = await conn.scalar(text("SELECT count(*) FROM conversations"))
+    pg_count = await conn.scalar(select(func.count()).select_from(Conversation))
     if es_count != pg_count:
         log.warning("ES 会话索引与 PG 不一致（ES %s / PG %s），按 PG 重建", es_count, pg_count)
         await _rebuild(conn)

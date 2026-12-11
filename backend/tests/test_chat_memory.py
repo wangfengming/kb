@@ -218,18 +218,18 @@ def test_memory_sync_records_ids_and_renders_current_values(monkeypatch):
         return sorted({"m1", *memory_ids} & alive)
 
     monkeypatch.setattr(service.conversations_db, "add_memory_ids", fake_add)
-    memory_map = {"m2": Memory("m2", "profile", "用户叫王风鸣老师")}
+    memory_map = {"m2": Memory("m2", "profile", "用户叫张三老师")}
 
     block = asyncio.run(
         service._sync_memory_context(
-            "conv", [Memory("m2", "profile", "用户叫王风鸣")], [], memory_map
+            "conv", [Memory("m2", "profile", "用户叫张三")], [], memory_map
         )
     )
 
     # 只把本轮新召回的 id 交给合并，旧 id 由库里那一行负责累积
     assert calls == [["m2"]]
     # 用库里的当前值，不是召回那一刻的快照值
-    assert "王风鸣老师" in block
+    assert "张三老师" in block
     # 库里已经没有的 id 渲染时直接跳过
     assert "m1" not in block
 

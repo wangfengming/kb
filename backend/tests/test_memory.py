@@ -54,7 +54,7 @@ def test_replace_id_must_be_known():
 
 
 def test_replace_id_dropped_without_known_ids():
-    raw = '{"memories": [{"kind": "profile", "content": "用户叫风鸣。", "replace_id": "made-up"}]}'
+    raw = '{"memories": [{"kind": "profile", "content": "用户叫张三。", "replace_id": "made-up"}]}'
     assert parse_drafts(raw)[0].replace_id is None
 
 
@@ -127,13 +127,13 @@ def test_extract_drafts_skips_model_in_stub(monkeypatch):
 
 def test_profile_memories_render_as_asker_identity():
     items = [
-        Memory("1", "profile", "用户的名字是风鸣。"),
+        Memory("1", "profile", "用户的名字是张三。"),
         Memory("2", "preference", "用户希望先看结论。"),
     ]
     text = render_for_prompt(items)
     assert "当前用户身份" in text
     assert "就是提问者本人的记录" in text
-    assert "用户的名字是风鸣" in text
+    assert "用户的名字是张三" in text
     # 偏好仍然只调表达，不能当文档事实
     assert "不是文档事实依据" in text
 

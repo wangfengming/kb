@@ -37,11 +37,11 @@ def test_redact_text_replaces_passport():
 
 
 def test_redact_text_replaces_configured_terms(monkeypatch):
-    monkeypatch.setattr(settings, "pii_extra_terms", "王风鸣,内部项目")
+    monkeypatch.setattr(settings, "pii_extra_terms", "张三,内部项目")
 
-    redacted = redact_text("王风鸣负责内部项目")
+    redacted = redact_text("张三负责内部项目")
 
-    assert "王风鸣" not in redacted
+    assert "张三" not in redacted
     assert "内部项目" not in redacted
     assert redacted == "[敏感词]负责[敏感词]"
 

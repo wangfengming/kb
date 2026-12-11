@@ -19,4 +19,5 @@ async def health(request: Request) -> dict:
         "rerank_provider": settings.rerank_provider,
         "llm_provider": settings.llm_provider,
         "web_search_enabled": settings.web_search_enabled,
+        "kb_web_search_enabled": settings.kb_web_search_enabled,
     }

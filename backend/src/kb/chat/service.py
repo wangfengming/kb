@@ -1,6 +1,7 @@
 """对话编排：规则短路 → LLM 意图 → 记忆召回 → agent 工具循环 → 落库。
 
-kb 不再预取：模型自己决定查不查、查几次，最多三轮工具调用，最后一步强制回答。
+kb 不再预取：模型自己决定查不查、查几次，最多三轮工具轮次（每轮可并行多个调用），
+最后一步强制回答。
 """
 
 from __future__ import annotations
@@ -254,7 +255,10 @@ def _rule_decision(message: str, web_mode: str) -> Decision | None:
     if GREETING.match(message):
         return Decision("chat", "寒暄/致谢", 1.0)
     if urltool.extract_url(message):
-        return Decision("web", "消息里给了链接", 1.0)
+        # 读链接也要出网：联网关闭时退回 chat 明示，避免 web 路由却没有工具
+        if web_allowed(web_mode):
+            return Decision("web", "消息里给了链接", 1.0)
+        return Decision("chat", "消息里给了链接，但联网未开启", 1.0)
     if web_mode != "force":
         return None
     if web_allowed(web_mode):
@@ -282,10 +286,23 @@ async def _set_rewritten(message_id: int | None, question: str) -> None:
 
 
 def _decision_from_intent(result: intent_service.IntentResult, web_mode: str) -> Decision:
-    """把结构化意图映射成路由；联网关闭时 web 回退 kb。"""
+    """把结构化意图映射成路由：非闲聊一律先走知识库，资料不足再由模型联网。
+
+    分类器的 kb / web 只说明「更像哪类问题」，不决定执行路径：公开作品、人物、
+    法规同样可能在用户上传的库里（例如公版书），先检索一次比直接联网更稳。
+    用户的链接与强制联网仍由规则层直接走 web，不经过这里。
+    """
     reason = result.reason[:200]
-    if result.intent == "web" and not web_allowed(web_mode):
-        return Decision("kb", f"{reason}；联网未开启，改为知识库", result.confidence)
+    if result.intent == "chat":
+        return Decision("chat", reason, result.confidence)
+    if not web_allowed(web_mode):
+        # 联网关闭时 kb 也没有 web 工具，web 意图直接回退知识库
+        suffix = "；联网未开启，改为知识库" if result.intent == "web" else ""
+        return Decision("kb", f"{reason}{suffix}", result.confidence)
+    if settings.kb_web_search_enabled:
+        # KB-first：允许联网时也先查库，模型判断资料不足后再调 web_search
+        suffix = "；知识库优先，不足再联网" if result.intent == "web" else ""
+        return Decision("kb", f"{reason}{suffix}", result.confidence)
     return Decision(result.intent, reason, result.confidence)
 
 

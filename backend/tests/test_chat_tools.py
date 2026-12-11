@@ -1,4 +1,5 @@
 import asyncio
+from types import SimpleNamespace
 
 from langchain_core.tools import StructuredTool
 
@@ -6,6 +7,7 @@ from kb.chat import tools
 from kb.chat.utils import tool_names
 from kb.common.config import settings
 from kb.common.errors import ProviderError
+from kb.retrieval.types import Hit, SearchOutcome
 
 
 async def _echo(query: str, top_k: int = 6) -> tuple[str, str]:
@@ -89,14 +91,62 @@ def test_run_turns_unexpected_exception_into_text():
     assert outcome.summary == "工具异常"
 
 
+def _hit(text: str) -> Hit:
+    return Hit(
+        id=1,
+        doc_id="doc-1",
+        doc_name="西游记.txt",
+        page=None,
+        heading_path=None,
+        text=text,
+        parent_text=None,
+        score=0.5,
+    )
+
+
+def test_read_document_query_returns_matching_sections(monkeypatch):
+    """长篇文档带 query 时，在单篇内检索相关段落，而不是只返回开头。"""
+    row = SimpleNamespace(id="doc-1", name="西游记.txt", markdown="开头" * 1000)
+
+    async def fake_find(name: str, doc_ids=None):
+        return row
+
+    async def fake_search(query: str, doc_ids=None, *, limit=None):
+        assert doc_ids == ["doc-1"]
+        return SearchOutcome([_hit("老君倒出两股仙气，仍化为金、银二童子。")], "命中 1 段")
+
+    monkeypatch.setattr(tools.documents_db, "find_markdown_by_name", fake_find)
+    monkeypatch.setattr(tools, "search_documents", fake_search)
+    tool = tools._document_tool(tools.Citations(), None)
+
+    text, summary = asyncio.run(tool.coroutine("西游记.txt", "老君 收回 童子"))
+
+    assert "两股仙气" in text
+    assert summary == "命中 1 段"
+
+
+def test_read_document_long_without_query_suggests_query(monkeypatch):
+    row = SimpleNamespace(id="doc-1", name="西游记.txt", markdown="x" * 10000)
+
+    async def fake_find(name: str, doc_ids=None):
+        return row
+
+    monkeypatch.setattr(tools.documents_db, "find_markdown_by_name", fake_find)
+    tool = tools._document_tool(tools.Citations(), None)
+
+    text, _ = asyncio.run(tool.coroutine("西游记.txt"))
+
+    assert "建议带 query" in text
+
+
 def _enable_web(monkeypatch, *, kb: bool) -> None:
     monkeypatch.setattr(settings, "web_search_enabled", True)
     monkeypatch.setattr(settings, "deepseek_api_key", "test")
     monkeypatch.setattr(settings, "kb_web_search_enabled", kb)
 
 
-def test_kb_tools_hide_web_by_default(monkeypatch):
-    """内部资料模式默认不联网，避免检索结果经搜索词外泄。"""
+def test_kb_tools_can_disable_web(monkeypatch):
+    """需要完全切断 kb 出网时，web_search 不暴露给模型。"""
     _enable_web(monkeypatch, kb=False)
 
     names = tool_names("kb", "auto")
@@ -104,7 +154,7 @@ def test_kb_tools_hide_web_by_default(monkeypatch):
     assert "web_search" not in names
 
 
-def test_kb_tools_include_web_only_when_explicitly_enabled(monkeypatch):
+def test_kb_tools_include_web_when_kb_first_enabled(monkeypatch):
     _enable_web(monkeypatch, kb=True)
 
     assert "web_search" in tool_names("kb", "auto")

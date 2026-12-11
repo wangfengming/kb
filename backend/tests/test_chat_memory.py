@@ -8,9 +8,13 @@ from kb.common.config import settings
 from kb.memory.service import Memory
 
 
-def test_rule_decision_short_circuits_greeting_and_url():
+def test_rule_decision_short_circuits_greeting_and_url(monkeypatch):
     assert service._rule_decision("你好", "off").intent == "chat"
-    assert service._rule_decision("看下 https://example.com", "off").intent == "web"
+    # 读链接也要出网：off 时不能留下 web 路由却没有任何工具的空转
+    assert service._rule_decision("看下 https://example.com", "off").intent == "chat"
+    monkeypatch.setattr(settings, "web_search_enabled", True)
+    monkeypatch.setattr(settings, "deepseek_api_key", "test")
+    assert service._rule_decision("看下 https://example.com", "auto").intent == "web"
     assert service._rule_decision("住宿标准", "off") is None
 
 
@@ -27,6 +31,47 @@ def test_decision_from_intent_falls_back_web_to_kb_when_offline():
     decision = service._decision_from_intent(result, "off")
     assert decision.intent == "kb"
     assert "联网未开启" in decision.reason
+
+
+def test_decision_from_intent_is_kb_first_when_web_fallback_enabled(monkeypatch):
+    """公开作品也可能在库里：联网可用时也先走 kb，由模型决定要不要补查。"""
+    monkeypatch.setattr(settings, "web_search_enabled", True)
+    monkeypatch.setattr(settings, "deepseek_api_key", "test")
+    monkeypatch.setattr(settings, "kb_web_search_enabled", True)
+    result = IntentResult(
+        intent="web",
+        confidence=0.9,
+        reason="公开文学作品人物结局",
+        is_question=True,
+        multi_hop=False,
+        memory_candidate=False,
+        standalone_question="银角大王最后结果怎么样了？",
+    )
+
+    decision = service._decision_from_intent(result, "auto")
+
+    assert decision.intent == "kb"
+    assert "知识库优先" in decision.reason
+
+
+def test_decision_from_intent_keeps_web_when_kb_cannot_search_web(monkeypatch):
+    """关掉知识库联网补查时，web 意图仍走纯联网工具。"""
+    monkeypatch.setattr(settings, "web_search_enabled", True)
+    monkeypatch.setattr(settings, "deepseek_api_key", "test")
+    monkeypatch.setattr(settings, "kb_web_search_enabled", False)
+    result = IntentResult(
+        intent="web",
+        confidence=0.9,
+        reason="实时天气",
+        is_question=True,
+        multi_hop=False,
+        memory_candidate=False,
+        standalone_question="今天北京的天气怎么样？",
+    )
+
+    decision = service._decision_from_intent(result, "auto")
+
+    assert decision.intent == "web"
 
 
 def _intent(multi_hop: bool) -> IntentResult:

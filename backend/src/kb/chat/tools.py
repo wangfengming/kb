@@ -105,6 +105,10 @@ class ReadDocumentArgs(BaseModel):
         min_length=1,
         description="文档名，可用 search_knowledge 结果里的《文件名》；只给能唯一定位的片段也行",
     )
+    query: str = Field(
+        default="",
+        description="可选：要定位的段落关键词（人物、宝物、地点、时间、收尾词）。长篇文档用它读相关段落",
+    )
 
 
 class WebSearchArgs(BaseModel):
@@ -149,9 +153,9 @@ def _knowledge_tool(citations: Citations, doc_ids: list[str] | None) -> BaseTool
 
 
 def _document_tool(citations: Citations, doc_ids: list[str] | None) -> BaseTool:
-    """整篇读取：切片级召回答不了“多久/最早/一共几次”这类跨段聚合问题。"""
+    """读单篇文档：小文档整篇返回，长篇按 query 定位相关段落。"""
 
-    async def read_document(name: str) -> tuple[str, str]:
+    async def read_document(name: str, query: str = "") -> tuple[str, str]:
         row = await documents_db.find_markdown_by_name(name, doc_ids)
         if row is None:
             available = await documents_db.list_ready_names(doc_ids)
@@ -160,9 +164,26 @@ def _document_tool(citations: Citations, doc_ids: list[str] | None) -> BaseTool:
             )
             return f"没有找到文档「{name}」{hint}", "没有匹配文档"
         markdown = row.markdown or ""
+        if query.strip():
+            # 长篇不能只给开头：用同一套混合检索在单篇文档内定位相关段落。
+            outcome = await search_documents(query, [str(row.id)], limit=6)
+            if not outcome.hits:
+                return (
+                    f"《{row.name}》里没有找到与「{query}」相关的段落；可以换人物、地点或收尾词再试。",
+                    "没有匹配段落",
+                )
+            return (
+                f"《{row.name}》中与「{query}」最相关的段落：\n"
+                f"{format_hits(outcome.hits, citations)}",
+                outcome.summary,
+            )
         body = markdown[: max(200, settings.tool_document_chars - 200)]
         # 截断必须告诉模型，否则它会拿前 5800 字断言“文档里没有”
-        note = f"，以下为前 {len(body)} 字" if len(body) < len(markdown) else ""
+        note = (
+            f"，以下为前 {len(body)} 字；文档较长，建议带 query 读取相关段落，不要据此断言全文"
+            if len(body) < len(markdown)
+            else ""
+        )
         index = citations.add(
             {
                 "source_type": "document",
@@ -183,7 +204,8 @@ def _document_tool(citations: Citations, doc_ids: list[str] | None) -> BaseTool:
         coroutine=read_document,
         name="read_document",
         description=(
-            "按文档名读取整篇已解析文档。需要通读、汇总、统计起止时间或跨多个切片找信息时用它；"
+            "按文档名读取已解析文档。需要通读、汇总、统计起止时间或跨多个切片找信息时用它；"
+            "长篇文档带 query（人物、宝物、地点、时间、收尾词）读取相关段落，不要只看开头；"
             "先用 search_knowledge 确认文档名。"
         ),
         args_schema=ReadDocumentArgs,

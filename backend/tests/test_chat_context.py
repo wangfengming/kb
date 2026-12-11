@@ -103,7 +103,7 @@ def test_kb_mode_hint_routes_facts_by_source():
     # agentic：先判断信息够不够，不足再改写查询；整篇读取给聚合类问题兜底
     assert "先判断已有信息是否足够" in MODE_HINTS["kb"]
     assert "read_document" in MODE_HINTS["kb"]
-    assert "最多三轮工具调用" in MODE_HINTS["kb"]
+    assert "最多三轮工具轮次" in MODE_HINTS["kb"]
 
 
 def test_system_prompt_declares_capability_boundary():

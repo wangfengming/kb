@@ -23,3 +23,4 @@
 {"question": "Attention Is All You Need 提出的模型架构叫什么", "route": "kb", "expect_docs": ["attention-is-all-you-need"], "must_include": ["Transformer"]}
 {"question": "Transformer 在 WMT 2014 英德翻译任务上达到多少 BLEU", "route": "kb", "expect_docs": ["attention-is-all-you-need"], "must_include": ["28.4"]}
 {"question": "西游记中孙悟空大闹天宫后被压在什么地方", "route": "kb", "expect_docs": ["西游记"], "must_include": ["五行山"]}
+{"question": "银角大王最后结果怎么样了", "route": "kb", "expect_docs": ["西游记"], "must_include": ["銀角"]}

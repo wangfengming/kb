@@ -105,7 +105,7 @@ def _turn_tool_names(turn: Turn) -> list[str]:
         and "web_search" not in names
         and web_allowed(turn.request.web_mode)
     ):
-        turn.trace.add("thinking", "工具策略", "内部资料模式不启用联网工具")
+        turn.trace.add("thinking", "工具策略", "未启用知识库联网补查，仅依据知识库回答")
     return names
 
 

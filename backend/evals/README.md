@@ -127,13 +127,17 @@ uv run python -m kb.evals.runner --dataset evals/security.jsonl --level answer \
 
 阈值先按 20 题 smoke 集定；题目扩到 50+ 后再收紧，不要拿小样本的 100% 当永久承诺。
 
-`evals/corpus.jsonl` 是真实语料回归集（法规 / Kubernetes / Vue / 论文 / 公版书，24 题）；
-文档入库后只跑检索层：
+`evals/corpus.jsonl` 是真实语料回归集（法规 / Kubernetes / Vue / 论文 / 公版书，25 题）；
+文档入库后跑检索层；改路由规则时再跑一次 route，确认「库内已有的公开作品」不会被判给联网：
 
 ```bash
 cd backend
 uv run python -m kb.evals.runner --dataset evals/corpus.jsonl --level retrieval
+uv run python -m kb.evals.runner --dataset evals/corpus.jsonl --level route
 ```
+
+公版书原文可能是繁体（例如《西游记》），`must_include` 要按原文写；corpus 只校验
+检索 / 路由层，不跑 answer，避免简繁差异把正确答案判错。
 
 ## 边界
 

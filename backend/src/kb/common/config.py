@@ -101,6 +101,8 @@ class Settings(BaseSettings):
     web_search_enabled: bool = False
     # 逗号分隔的域名白名单；留空表示不限制
     web_search_allowed_domains: str = ""
+    # 联网工具结果进程内复用秒数，0 关闭；重跑整轮时不重复打外部服务
+    web_cache_ttl_s: float = 900.0
 
     # ---- 观测（Langfuse 自托管）----
     # 两个 KEY 都配置才上报；未配置时整条链路退化为空操作

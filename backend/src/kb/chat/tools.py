@@ -7,9 +7,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from functools import partial
 
 from langchain_core.messages import BaseMessage
 from langchain_core.tools import BaseTool, StructuredTool
@@ -18,6 +21,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from kb import observability, providers
 from kb.chat import urltool
+from kb.common.cache import TTLCache
 from kb.common.config import settings
 from kb.common.utils.messages import text_of
 from kb.retrieval.retrieval import Hit
@@ -31,6 +35,66 @@ TOOL_LABELS = {
     "read_url": "读取链接",
 }
 
+# 联网结果在进程内短时复用：重跑整轮、多轮读同一链接时，不必再等外部请求。
+# 知识库检索不缓存：文档增删会让结果立刻过期，而且它本来就是本地查询。
+_search_cache: TTLCache[list[dict]] = TTLCache(settings.web_cache_ttl_s, max_items=128)
+_page_cache: TTLCache[tuple[str, str]] = TTLCache(settings.web_cache_ttl_s, max_items=64)
+
+# 同 key 并发未命中只发一次外部请求；任务完成即移除，表的大小只跟在途请求数有关
+_inflight: dict[str, asyncio.Task] = {}
+
+
+def reset_cache() -> None:
+    """清空工具结果缓存与在途合并表；测试与手动排查用。"""
+    _search_cache.clear()
+    _page_cache.clear()
+    _inflight.clear()
+
+
+async def _single_flight[T](
+    key: str,
+    cache: TTLCache[T],
+    fetch: Callable[[], Awaitable[T]],
+    *,
+    label: str,
+) -> T:
+    """缓存未命中时合并同键并发请求。
+
+    shield 让共享请求不受单个等待者取消影响：一个客户端断开，其他等待者照常拿到结果。
+    """
+    cached = cache.get(key)
+    if cached is not None:
+        log.info("%s命中缓存：%s", label, _log_key(key))
+        return cached
+    task = _inflight.get(key)
+    if task is not None:
+        log.info("%s合并同键并发请求：%s", label, _log_key(key))
+        return await asyncio.shield(task)
+    task = asyncio.ensure_future(_fetch_and_store(key, cache, fetch))
+    _inflight[key] = task
+    task.add_done_callback(lambda done: _finish_flight(key, done))
+    return await asyncio.shield(task)
+
+
+async def _fetch_and_store[T](key: str, cache: TTLCache[T], fetch: Callable[[], Awaitable[T]]) -> T:
+    value = await fetch()
+    cache.set(key, value)
+    return value
+
+
+def _finish_flight(key: str, task: asyncio.Task) -> None:
+    # 只清理自己那条：reset_cache 之后同 key 可能已有新的在途任务
+    if _inflight.get(key) is task:
+        del _inflight[key]
+    if not task.cancelled():
+        # 所有等待者都已断开时没人取异常，这里读一次避免 "never retrieved" 告警
+        task.exception()
+
+
+def _log_key(key: str) -> str:
+    """缓存键用 NUL 分隔搜索词与条数，日志里换成可读分隔符。"""
+    return key.replace("\x00", " · ")
+
 
 @dataclass
 class Citations:
@@ -39,6 +103,11 @@ class Citations:
     items: list[dict] = field(default_factory=list)
     # 同一页被多次搜到很常见：同 URL / 同切片复用编号，避免引用面板被重复项灌满
     _keys: dict[tuple, int] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        # 续写沿用上一条回答的引用：编号按 items 顺序保持，去重表按原顺序重建
+        for index, item in enumerate(self.items, start=1):
+            self._keys.setdefault(_source_key(item), index)
 
     def add(self, source: dict) -> int:
         key = _source_key(source)
@@ -119,7 +188,13 @@ def _web_tool(citations: Citations) -> BaseTool:
     """联网搜索：结果按 URL 去重后统一编号。"""
 
     async def web_search(query: str, count: int = 5) -> tuple[str, str]:
-        results = await providers.web_search(query, count)
+        # 失败直接抛给上层，不进缓存；空结果也要缓存，短时内重查同样不会有结果
+        results = await _single_flight(
+            f"search:{query}\x00{count}",
+            _search_cache,
+            partial(providers.web_search, query, count),
+            label="联网搜索",
+        )
         if not results:
             return "搜索没有返回结果", "没有结果"
         lines: list[str] = []
@@ -144,7 +219,10 @@ def _url_tool(citations: Citations) -> BaseTool:
     """读取单个网页正文；正文截断到工具预算内。"""
 
     async def read_url(url: str) -> tuple[str, str]:
-        title, text = await urltool.fetch_page(url)
+        page = await _single_flight(
+            f"page:{url}", _page_cache, partial(urltool.fetch_page, url), label="读取链接"
+        )
+        title, text = page
         index = citations.add(
             {"source_type": "web", "title": title, "url": url, "snippet": text[:300]}
         )

@@ -9,9 +9,49 @@
 [docs/架构/问答检索与成本优化.md](docs/架构/问答检索与成本优化.md)，编码与评审规则见
 [docs/规范/编码规范.md](docs/规范/编码规范.md)。**当前只面向本地调试，不做部署。**
 
+## 产品介绍
+
+把散落在本地的 PDF、Word、PPT、Excel、Markdown、TXT、CSV、HTML 收进一个知识库，用自然语言提问；系统从原文里找回证据、
+标出引用，并把跨会话仍然成立的身份、偏好和背景记下来。适合个人资料库、小范围制度 / 文档查询，
+以及需要「答案可回溯到原文」的问答场景。
+
+- **文档入库**：上传后异步解析、分块、向量化，列表实时显示排队、解析、向量化进度；扫描页自动尝试 OCR（需 `uv sync --extra ocr`）。
+- **混合检索**：Elasticsearch 关键词（IK 分词）与 pgvector 向量并行召回，RRF 融合；候选多于最终条数就 rerank（默认取 4 条，最多 30 条参与重排），兼顾词面命中与语义召回。
+- **带引用的回答**：先判断问题该查内部资料、公开网页还是直接聊；回答流式输出，思考 / 检索 / 工具步骤可展开，引用能回到文档、页码与标题路径。
+- **长期记忆**：从对话中抽取画像、偏好与背景，也可以人工增删改和置顶；下一轮对话自动注入。
+- **直接检索**：不经过对话，直接查看切片级命中、相似度与关键词高亮。
+- **本地优先**：文档、切片、会话与记忆落在本机 Postgres 和 `var/` 目录；模型调用可接百炼 / DeepSeek，也可全部切 stub 离线跑通链路。
+
+### 界面
+
+<table>
+  <tr>
+    <td width="50%"><a href="docs/assets/chat.png"><img src="docs/assets/chat.png" width="100%" alt="问答页：流式回答、思考轨迹与引用" /></a></td>
+    <td width="50%"><a href="docs/assets/search.png"><img src="docs/assets/search.png" width="100%" alt="检索页：切片级命中与关键词高亮" /></a></td>
+  </tr>
+  <tr>
+    <td><sub><b>问答</b>：流式回答，思考 / 检索步骤可展开，引用回到原文</sub></td>
+    <td><sub><b>检索</b>：不经过对话，直接看切片命中与关键词高亮</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><a href="docs/assets/documents.png"><img src="docs/assets/documents.png" width="100%" alt="文档页：上传与解析进度" /></a></td>
+    <td width="50%"><a href="docs/assets/doc.png"><img src="docs/assets/doc.png" width="100%" alt="文档详情：按原结构还原正文" /></a></td>
+  </tr>
+  <tr>
+    <td><sub><b>文档</b>：拖拽上传，排队 / 解析 / 向量化进度实时更新</sub></td>
+    <td><sub><b>文档详情</b>：按解析出的 markdown 展示正文与元信息</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <a href="docs/assets/memories.png"><img src="docs/assets/memories.png" width="50%" alt="记忆页：画像、偏好与背景" /></a>
+      <br /><sub><b>记忆</b>：自动抽取 + 人工维护，跨会话注入</sub>
+    </td>
+  </tr>
+</table>
+
 ## 目录
 
-按领域分目录，每个领域内部再分 api / db / service / utils；跨领域能力放 `common`。
+按领域分目录，每个领域内部再分 api / db / service；跨领域基础设施放 `common/`，检索单独放 `retrieval/`。
 
 ```
 backend/
@@ -19,49 +59,69 @@ backend/
     main.py             应用装配、异常映射
     worker.py           arq worker 入口
     schema.sql
+    models.py           对话模型工厂（LangChain ChatDeepSeek）
+    providers.py        embedding / rerank / 联网 / 流式事件适配
+    observability.py    Langfuse 观测
     common/
       api.py            健康检查
       config.py
       db.py             连接池与建表
       es.py             ES 客户端与通用请求（建索引、批量写、按查询删）
+      redis.py          Redis 连接池
       errors.py
-      service/          外部协议适配（providers）、混合检索（retrieval）
-      utils/            解析、分块、存储
+      models.py         ORM 基类
+      utils/            解析、分块、IR、存储与消息工具
+    retrieval/
+      api.py            检索页接口（/api/search）
+      retrieval.py      关键词 + 向量召回、RRF、rerank
+      es_index.py       切片索引、写路径与启动对账
     documents/
-      api.py            上传 / 列表 / 删除 / 重试 / 切片
+      api.py            上传 / 列表 / 删除 / 重试 / 切片 / 正文
       db.py             documents + chunks
       service.py        上传登记与异步入库
-      utils.py
+      models.py
     chat/
-      api.py            SSE 对话、历史消息
-      db.py             messages 与用量记账
+      api.py            SSE 对话、会话列表、历史与用量
+      db.py             messages 读写（含摘要边界）
       conversations_db.py
                         会话行、记忆与摘要状态
       conversations.py
-                        会话列表与标题检索（ES）、改名、删除
+                        会话列表与标题检索（ES）、改名、删除、起名
       conversation_index.py
-                        会话标题的 ES 索引、写路径与启动对账
+                        标题与首条提问的 ES 索引、写路径与启动对账
       service.py        路由、生成编排
-      utils.py          提示词与引用拼装
+      agent.py          模型调用与工具循环
+      context.py        长对话摘要与历史预算
+      intent.py         意图分类与追问补全
+      title.py          会话起名
+      persist.py        正常结束与停止的落库
+      usage.py          用量记账与上下文水位
+      utils.py          提示词、事件与 token 估算
     memory/
       api.py            记忆的列表 / 新增 / 修改 / 删除
       db.py             memories + 向量召回
       service.py        召回注入、轮次抽取、上限淘汰
       guard.py          写入守卫：区分用户事实与对助手的指令
-      utils.py          抽取提示词与解析
+      extract.py        抽取链（LangChain + Pydantic）
+      utils.py          抽取提示词、渲染与校验
+    evals/              离线评测 runner（kb.evals）
+  evals/               评测数据集、公开语料（fixtures/）与说明
   tests/
 web/
   src/
-    api/                client 与类型（types.ts）
-    components/         公共组件
-    utils/              公共工具
+    App.tsx / AppNav.tsx
+    api/                client.ts、types.ts
+    components/         Dialog / Markdown / Tooltip / icons
+    utils/              emitter、format、streamMarkdown
     pages/
-      Chat/{Screen.tsx, components/, utils/, store.ts, stream.ts}
-      Documents/{Screen.tsx, components/, utils/, store.ts}
-      Search/{Screen.tsx, components/, utils/, store.ts}
-      Memories/{Screen.tsx, components/, utils/, store.ts}
+      Chat/{Screen.tsx, components/, conversations.ts, stream.ts, store.ts, utils.ts}
+      Documents/{Screen.tsx, Detail.tsx, components/, store.ts, utils.ts}
+      Search/{Screen.tsx, components/, store.ts, utils.ts}
+      Memories/{Screen.tsx, components/, store.ts, utils.ts}
+    styles/             tokens.css
 docs/                   架构与规范
 scripts/                本地环境脚本
+docker/                 Elasticsearch 与 Langfuse 的镜像 / compose
 ```
 
 ## 一、环境
@@ -118,7 +178,7 @@ open http://127.0.0.1:5601           # Dev Tools 里可直接跑 _sql、DSL
 ```bash
 # 1. API（首次自动建表）
 cd backend
-cp .env.example .env      # 没有 key 时保持 stub，见下文
+cp .env.example .env      # 没有 key 时把 embedding / rerank 改回 stub，见下文
 uv sync
 uv run uvicorn kb.main:app --reload --port 8000
 
@@ -134,19 +194,23 @@ pnpm --dir web dev
 
 前端页面：`/chat` 问答（左侧会话边栏可收起，会话写回 URL，可刷新恢复）、`/search` 直接检索文档切片
 （结果按文档合并、关键词高亮）、
-`/documents` 文档管理、`/memories` 长期记忆。旧的 `/conversations` 会跳到问答页，会话列表已并入侧栏。
+`/documents` 文档管理（`/documents/:docId` 详情）、`/memories` 长期记忆。旧的 `/conversations`
+会跳到问答页，会话列表已并入侧栏。
 
 消息里直接贴链接时会读取该页面（不走搜索）；内网地址会被拒绝。
 
 ## 三、没有 API key 也能跑通
 
-`.env` 默认是 stub 模式：
+三个 provider 都可以切到 stub：
 
 - `EMBEDDING_PROVIDER=stub`：字符 bigram 哈希向量，有词面相似性，够验证链路。
 - `RERANK_PROVIDER=stub`：字符 bigram 重合度排序。
 - `LLM_PROVIDER=stub`：返回固定提示，用于验证 SSE 与引用面板。
 
-拿到 key 后改三个 provider 并填 key 即可，不用改代码。
+`config.py` 的默认值是三个 stub，不复制 `.env.example` 也能启动。复制 `.env.example` 后，
+embedding / rerank 默认指向百炼（`bailian`）；没有 `DASHSCOPE_API_KEY` 时把这两个改成 `stub`，
+否则会在首次检索或入库时报错。拿到 key 后把对应 provider 改成 `bailian` / `deepseek` 并填 key，
+不用改代码。
 
 ## 四、接口
 
@@ -154,26 +218,36 @@ pnpm --dir web dev
 |---|---|---|
 | POST | /api/documents | 上传（multipart），立即返回 202 并入队 |
 | GET | /api/documents | 列表（含解析进度） |
+| GET | /api/documents/{id} | 单个文档状态 |
 | DELETE | /api/documents/{id} | 删除文档与切片 |
 | POST | /api/documents/{id}/reprocess | 失败重试 |
 | GET | /api/documents/{id}/chunks | 查看切片（调试） |
-| POST | /api/chat | SSE：session → meta → token… → done |
+| GET | /api/documents/{id}/content | 文档正文（markdown），详情页优先用它 |
+| POST | /api/chat | SSE：session → trace/meta → user → token… → done；另有 title / usage / error / retract |
 | GET | /api/search | 直接检索切片（ES + pgvector + RRF + rerank），返回高亮词、rerank 标记与降级说明 |
-| GET | /api/conversations | 会话列表（消息数、最后活动时间），q 参数只检索标题（ES） |
+| GET | /api/conversations | 会话列表（消息数、最后活动时间），q 参数匹配标题与首条提问（ES，标题权重更高） |
 | PATCH | /api/conversations/{id} | 改会话标题 |
 | DELETE | /api/conversations/{id} | 删除会话及其消息 |
+| GET | /api/conversations/{id}/usage | 上下文水位与本会话累计 token |
 | GET | /api/conversations/{id}/messages | 历史消息，`limit` / `before` 向上翻页 |
 | GET | /api/memories | 长期记忆列表 |
 | POST | /api/memories | 新增记忆 |
 | PATCH | /api/memories/{id} | 改内容 / 类型 / 置顶 |
 | DELETE | /api/memories/{id} | 删除记忆 |
-| GET | /api/health | 依赖与 provider 状态 |
+| GET | /api/health | 数据库 / Redis 与 provider 状态 |
 
 ## 五、校验
 
 ```bash
-cd backend && uv run ruff format --check . && uv run ruff check . && uv run pytest
+cd backend && uv run ruff format --check . && uv run ruff check . && uv run mypy && uv run pytest
 cd web && pnpm lint && pnpm format && pnpm typecheck && pnpm test
+```
+
+后端还有一条严格版：装在临时 venv 里装齐 ocr / heavy 再跑上面四条（含 OCR / docling 冒烟），
+用来暴露「extra 在锁里已经装不起来」这类默认路径碰不到的问题：
+
+```bash
+./scripts/check-backend.sh
 ```
 
 提交时根目录 Husky + lint-staged 会先修复暂存文件：前端 Prettier / ESLint，后端 Ruff；
@@ -182,8 +256,10 @@ cd web && pnpm lint && pnpm format && pnpm typecheck && pnpm test
 改动检索、分块或提示词后，先跑一次离线评测并附前后对比（详见 `backend/evals/README.md`）：
 
 ```bash
-cd backend && uv run python -m kb.evals.runner --level all
+cd backend && uv run python -m kb.evals.seed && uv run python -m kb.evals.runner --level all
 ```
+
+新 clone 先跑 `kb.evals.seed` 导入 `evals/fixtures/` 里的公开语料；脚本按内容 hash 去重，可重复执行。
 
 ## 六、待补的外部配置
 
@@ -193,4 +269,7 @@ cd backend && uv run python -m kb.evals.runner --level all
   部署与排障见 `docs/运维/langfuse.md`）
 - 扫描件 / 图片型 PDF：`uv sync --extra ocr`，无文字层的页会自动逐页 OCR（约 15MB 模型）
 - 版面与表格结构：`uv sync --extra heavy` + `PDF_PARSER=docling`（需能下载约 600MB 版面模型）
+
+API 与 worker 启动时会打一行 `可选依赖：OCR …；PDF 解析 …`：缺 extra 时是 warning，
+扫描件按无文字处理，不会等第一份上传才报错。
 

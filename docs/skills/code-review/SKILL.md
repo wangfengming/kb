@@ -153,9 +153,9 @@ disable-model-invocation: false
 
 | 改动范围 | 必读 |
 |---|---|
-| 含 backend | references/backend.md（检索与路由、数据一致性，6 条后端案例） |
+| 含 backend | references/backend.md（检索与路由、数据一致性，7 条后端案例） |
 | 含 web | references/frontend.md（组件边界、流式渲染，6 条前端案例） |
-| 两边都有 | 上面两份 + references/cases.md（3 条跨端案例） |
+| 两边都有 | 上面两份 + references/cases.md（5 条跨端案例） |
 | 用户要求修复 | 再加 references/fix-mode.md |
 | 纯文档 | 都不读，直接按本节的共享检查表过 |
 | 改了跨进程契约（jsonb 字段读写、SSE 事件、首个事件之前的慢调用） | 无论改的是哪一端，追加 references/cases.md |
@@ -215,7 +215,7 @@ references 末尾各有一节实例库（真实缺陷 + 已设的防线）。它
 ### 交付校验
 
 ```bash
-cd backend && uv run ruff format --check . && uv run ruff check . && uv run pytest
+cd backend && uv run ruff format --check . && uv run ruff check . && uv run mypy && uv run pytest
 cd web && pnpm lint && pnpm format && pnpm typecheck && pnpm test
 ```
 

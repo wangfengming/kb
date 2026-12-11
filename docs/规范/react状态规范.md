@@ -47,8 +47,9 @@ memo 生效
 | 情况 | 放哪 |
 |---|---|
 | 服务端数据（文档列表、消息历史） | **模块级 store** + `useSyncExternalStore`，见 §三 |
-| 需要定时刷新的数据（解析进度） | 同上，**定时器归 store**，随订阅者数起停 |
-| 流式 token | 组件内 `ref` 累积 + 定时 flush，**不进 store**，见 §五 |
+| 需要定时刷新的列表数据（文档列表解析进度） | 同上，**定时器归 store**，随订阅者数起停 |
+| 单条资源轮询（文档详情解析进度） | 组件 `useEffect` + 递归 `setTimeout`，终态后停止 |
+| 流式 token | 独立 `stream.ts` store：模块级 buffer + 40ms 批量 flush，**不进会话 store**，见 §五 |
 | 只在组件内使用的表单草稿、输入框内容 | 组件 `useState` |
 | 只用于判断分支的标志（是否在拖拽、是否已发过请求） | `useRef`（变化不产生可见输出，用 state 就是白重渲染） |
 | 父要控制但不依赖其值（滚动到引用、聚焦输入框） | `ref` + `useImperativeHandle`；React 19 直接 `ref` 进 props |
@@ -87,8 +88,9 @@ function commit(next: DocumentsState): void {
 
 ### 3.2 定时器归 store，随订阅者数起停
 
-`createEmitter().size` 是生命周期信号：第一个订阅者出现时启动轮询，最后一个退订时停止。
-页面不需要写任何 `useEffect` 起停代码；多个订阅者共享同一个定时器。
+`createEmitter().size` 是生命周期信号：第一个订阅者出现且还有非终态数据时启动轮询，
+最后一个退订时停止。
+页面不需要写任何 `useEffect` 起停定时器；多个订阅者共享同一个定时器。
 
 ```ts
 const hasInFlight = () =>
@@ -116,27 +118,34 @@ function schedule(): void {
 
 ## 四、轮询
 
-- 用递归 `setTimeout`，不用 `setInterval`：后者在上一次请求未返回时会堆积。
-- 页面不可见（`document.visibilityState === "hidden"`）时跳过本次；恢复可见后立刻补一次。
-- 单次失败不弹错、不特殊处理：下一 tick 自然重试；连续失败才在 UI 上提示“连接异常”。
-- 轮询与手动刷新会并发，`api` 层的请求序号必须丢弃过期响应，否则旧数据覆盖新数据。
+- 文档列表用 `setInterval`（2s）随 store 订阅者起停；单条资源（文档详情）用组件内递归
+  `setTimeout`，状态进入终态后停止。
+- 列表单次请求可能超过间隔时，应改成递归 `setTimeout`：`setInterval` 会让未返回的请求堆积。
+- 后台标签页由浏览器节流；文档列表在 `visibilitychange` 恢复可见时补一次刷新。
+- 单次失败不弹错，下一 tick 自然重试；当前不单独累计连续失败。
+- 轮询与手动刷新会并发，请求序号必须丢弃过期响应，否则旧数据覆盖新数据。
 
 ## 五、流式 token 的处理
 
-- **token 不进 store / emitter。** 每秒几十次 `emit` 会让所有订阅者逐 token 重渲染。
-- 组件内 `ref` 累积已收文本，16ms 一次的 `setInterval` 或 `rAF` 批量 flush 到本地 state；
+- **token 不进会话 store。** 它走独立的 `stream.ts` store；放进消息列表 store 会让整条消息树
+  逐 token 重渲染。
+- `stream.ts` 用模块级 `buffer` 累积已收文本，`setTimeout` 每 40ms 批量 flush 到流式 state；
   视觉上是匀速打字机，也不会因 token 到达抖动。
-- 收到 `done` 时把完整内容提交给 store（并落库），清空 ref 与 flush 定时器。
-- abort（用户点“停止”或组件卸载）时：abort 请求、停 flush、把已收内容定稿并标记为“已停止”，
+- 收到 `done` 时用完整内容 `endStream`，再把回答追加到会话 store；落库由服务端完成。
+- 用户点“停止”时：abort 请求、停 flush，把已收内容定稿并标记为“已停止”，
   与服务端补写的 `stopped` 消息一致（架构文档 §3.8）。
-- 流式期间不渲染 Markdown 表格与未闭合代码块（会抖动）；`done` 后用完整 markdown 整体重渲染一次。
+- 切换会话或新建会话时：先递增序号再 abort，迟到的事件与收尾不得写进新会话；旧流不再补回答。
+- 流式期间只把最后一个换行前的稳定前缀交给 markdown，最后一行按纯文本追加；
+  `done` 后整段重渲染一次。未闭合的强调、表格、代码块不会在 DOM 里来回抖。
 
 ## 六、memo
 
 ### 6.1 该包哪些
 
-- **贵的叶子**：消息气泡、文档行、来源卡片。父级每次输入、每次轮询都会重渲染，而它们的数据大多没变。
-- **多数时候是空的层**：上传抽屉、来源面板——只在特定状态出现，却挂在常重渲染的父下。
+- **贵的叶子**：消息气泡、文档行、检索结果、记忆行、Markdown 正文。父级每次输入、每次轮询
+  都会重渲染，而它们的数据大多没变。
+- **列表项**：整份 state 换引用时所有行都会重渲染；行组件 `memo` + props 稳定，才能把没变的行挡住
+  （当前 `DocumentRow` / `SearchResult` / `MemoryItem` 走这条）。
 - **顶层页面不包**：没有会重渲染它的父，浅比较是白付。
 
 ### 6.2 memo 生效的三个前提
@@ -203,10 +212,10 @@ const onMessage = useCallback((m: Msg) => latest.current.receive(m), []); // 引
 |---|---|---|
 | prop 是另一个 prop 的函数 | §1.1 | 消费处就近推导；多处重复提成 hook |
 | `getSnapshot` 每次返回新对象 | §3.1 | 只在 `commit` 里换引用 |
-| 页面里用 `useEffect` 起停轮询 | §3.2 | 定时器移进 store，按 `size` 起停 |
+| 列表页里用 `useEffect` 起停轮询 | §3.2 | 定时器移进 store，按 `size` 起停 |
 | 事件回调里原地改 store 对象 | §3.3 | 构造新 state 后 `commit` |
-| 每个 token 都 `emit` 一次 | §五 | ref 累积 + 16ms 批量 flush |
-| 流结束/卸载后没停 flush、没 abort | §五 | cleanup 里 abort、清定时器、定稿文本 |
+| 每个 token 都 `emit` 一次 | §五 | 独立 stream store + 40ms 批量 flush |
+| 流结束/停止后没停 flush、没 abort | §五 | `endStream` / `stopStreaming` 里 abort、清定时器、定稿文本 |
 | `memo` 子组件的回调在 `map` 里现包 | §7.2 | 回调签名带 id |
 | `useCallback` 包了只在本组件用的函数 | §7.1 | 去掉 |
 | 只用于判断分支的标志位用了 `useState` | §二 | 换 `useRef` |

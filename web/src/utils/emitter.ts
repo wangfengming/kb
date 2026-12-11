@@ -1,8 +1,10 @@
 export interface Emitter<T = void> {
   /** 通知全部订阅者，可携带载荷 */
   emit(payload: T): void;
+
   /** 订阅变化；返回值即退订 */
   subscribe(listener: (payload: T) => void): () => void;
+
   /** 订阅者数：惰性定时器靠它判断"还有没有人在看" */
   readonly size: number;
 }

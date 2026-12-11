@@ -10,7 +10,9 @@ from sqlalchemy.engine import Row
 from kb.chat.models import ConversationUsage, Message
 from kb.common.db import begin_conn, get_conn
 
-HISTORY_LIMIT = 100
+# 单次加载的消息条数上限。按"300 条 × 约 200 字 ≈ 硬上限"取值：
+# 让 token 预算先于条数生效，否则会出现「预算还没用完，更早的消息已经读不到」的盲区
+HISTORY_LIMIT = 300
 
 
 async def add_user_message(conv_id: str, content: str, rewritten_query: str | None) -> int:

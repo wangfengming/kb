@@ -24,6 +24,7 @@ from kb.chat.utils import (
     elapsed_ms,
     estimate_tokens,
     history_turns_by_tokens,
+    mode_hint,
     system_prompt,
     tool_names,
 )
@@ -190,7 +191,7 @@ def _assistant_turn(content: str, calls: list[dict]) -> dict:
 
 async def _seed_messages(turn: Turn, available: dict[str, BaseTool]) -> list[dict]:
     """system + 历史 + 本轮问题；链接预读由 `_prefetch_url` 追加。"""
-    system = system_prompt(turn.decision.intent)
+    system = system_prompt()
     messages = [{"role": "system", "content": system}]
     if turn.conversation_summary:
         messages.append(
@@ -205,6 +206,8 @@ async def _seed_messages(turn: Turn, available: dict[str, BaseTool]) -> list[dic
     # 记忆块放在历史之后、当前提问之前：记忆变化只让这一小段失效，不动前面的历史前缀
     if turn.memory_block:
         messages.append({"role": "system", "content": turn.memory_block})
+    # 模式提示同理放在尾部：换意图只改这一句，系统提示与历史照常命中缓存
+    messages.append({"role": "system", "content": mode_hint(turn.decision.intent)})
     content = turn.question
     if turn.evidence:
         content = f"资料：\n{turn.evidence}\n\n问题：{turn.question}"

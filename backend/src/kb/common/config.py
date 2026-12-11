@@ -40,9 +40,10 @@ class Settings(BaseSettings):
     agent_max_steps: int = 3
     tool_max_chars: int = 2800
     tool_hit_chars: int = 600
-    # 长对话滚动摘要：token 高水位触发，最近 raw_tail_turns 轮保留原文
-    context_high_watermark_tokens: int = 12000
-    context_hard_ceiling_tokens: int = 24000
+    # 长对话滚动摘要：token 高水位触发，最近 raw_tail_turns 轮保留原文。
+    # 这两个数是「每轮愿意付多少 prefill」的预算，不是模型窗口，别按窗口上限设
+    context_high_watermark_tokens: int = 32000
+    context_hard_ceiling_tokens: int = 64000
     context_target_tokens: int = 3000
     summary_raw_tail_turns: int = 2
     summary_min_new_turns: int = 4

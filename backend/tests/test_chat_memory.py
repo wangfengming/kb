@@ -149,6 +149,41 @@ def test_maybe_summarize_ignores_many_short_turns(monkeypatch):
     assert saved == {}
 
 
+def test_maybe_summarize_fires_when_retained_window_is_saturated(monkeypatch):
+    """消息窗口读满时必须压：窗口外的更早消息已经看不到，只按 token 判断会永远漏掉它们。"""
+    rows = [
+        SimpleNamespace(id=index, role="user" if index % 2 else "assistant", content="短")
+        for index in range(1, context.db.HISTORY_LIMIT + 1)
+    ]
+    saved: dict[str, object] = {}
+
+    async def fake_load(conv_id: str, upto: int):
+        return rows
+
+    async def fake_save(conv_id: str, summary: str, upto: int) -> None:
+        saved.update({"summary": summary, "upto": upto})
+
+    async def fake_text(prompt: str, model: str | None = None, max_tokens: int = 128) -> str:
+        return "较早对话的摘要"
+
+    monkeypatch.setattr(context.db, "load_retained_messages", fake_load)
+    monkeypatch.setattr(context.conversations_db, "save_summary_state", fake_save)
+    monkeypatch.setattr(context.providers, "complete_text", fake_text)
+    monkeypatch.setattr(settings, "summary_raw_tail_turns", 2)
+    monkeypatch.setattr(settings, "summary_min_new_turns", 99)
+    monkeypatch.setattr(settings, "summary_source_messages", 20)
+    monkeypatch.setattr(settings, "summary_max_chars", 100)
+    # token 远低于水位：不靠"窗口读满"这条规则就不会触发
+    monkeypatch.setattr(settings, "context_high_watermark_tokens", 10**9)
+    monkeypatch.setattr(settings, "context_hard_ceiling_tokens", 10**9)
+
+    result, upto = asyncio.run(context.maybe_summarize("conv", "", 0, ""))
+
+    assert result == "较早对话的摘要"
+    # 压掉的是窗口最前面的 20 条
+    assert upto == 20
+
+
 def test_maybe_summarize_counts_memory_block(monkeypatch):
     """记忆块压缩不掉但常驻上下文：它单独把水位顶过去时也必须触发压缩。"""
     rows = [

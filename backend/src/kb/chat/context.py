@@ -39,10 +39,16 @@ async def maybe_summarize(
         + sum(estimate_tokens(str(row.content)) for row in rows)
     )
     turns = sum(1 for row in source if row.role == "user")
-    if projected < settings.context_hard_ceiling_tokens and turns < settings.summary_min_new_turns:
+    # 窗口读满说明更早的消息已经进不了上下文，这时再按 token 判断就永远压不动了
+    saturated = len(rows) >= db.HISTORY_LIMIT
+    if (
+        not saturated
+        and projected < settings.context_hard_ceiling_tokens
+        and turns < settings.summary_min_new_turns
+    ):
         return summary, upto
     # 只按 token 触发：短对话攒满消息条数也不值得多花一次摘要调用
-    if projected < settings.context_high_watermark_tokens:
+    if not saturated and projected < settings.context_high_watermark_tokens:
         return summary, upto
     source = source[: settings.summary_source_messages]
     text = await _summarize(summary, source)

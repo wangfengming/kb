@@ -20,7 +20,7 @@ from pathlib import Path
 from kb import observability, providers
 from kb.chat import intent as intent_service
 from kb.chat.tools import Citations, format_hits
-from kb.chat.utils import system_prompt
+from kb.chat.utils import mode_hint, system_prompt
 from kb.common.config import settings
 from kb.evals.metrics import (
     CaseResult,
@@ -137,12 +137,16 @@ async def _eval_answer(case: EvalCase) -> CaseResult:
     )
     citations = Citations()
     evidence = format_hits(outcome.hits, citations)
-    system = system_prompt("kb")
+    system = system_prompt()
     content = f"资料：\n{evidence}\n\n问题：{case.question}" if evidence else case.question
     parts: list[str] = []
     usage: dict = {}
     async for kind, payload in providers.stream_chat_with_tools(
-        [{"role": "system", "content": system}, {"role": "user", "content": content}]
+        [
+            {"role": "system", "content": system},
+            {"role": "system", "content": mode_hint("kb")},
+            {"role": "user", "content": content},
+        ]
     ):
         if kind == "content":
             parts.append(str(payload))

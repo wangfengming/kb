@@ -5,7 +5,7 @@ from langchain_core.tools import StructuredTool
 
 from kb.chat import agent
 from kb.chat.tools import Citations
-from kb.chat.utils import ChatRequest, Decision, Trace
+from kb.chat.utils import MODE_HINTS, ChatRequest, Decision, Trace
 from kb.common.config import settings
 
 
@@ -53,7 +53,9 @@ def test_seed_messages_prefetches_url_through_tool(monkeypatch):
 
     messages = asyncio.run(agent._seed_messages(turn, {"read_url": _read_tool()}))
 
-    assert [item["role"] for item in messages] == ["system", "user", "assistant", "tool"]
+    assert [item["role"] for item in messages] == ["system", "system", "user", "assistant", "tool"]
+    # 第二段是模式提示：换意图只改这一句，前面的 system prompt 与历史仍能命中缓存
+    assert messages[1]["content"] == MODE_HINTS["web"]
     assert messages[-1]["tool_call_id"] == "seed-read-url"
     assert "example.com/a" in messages[-1]["content"]
     assert turn.trace.steps[-1].title == "读取链接"

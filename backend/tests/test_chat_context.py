@@ -8,12 +8,13 @@ from kb.chat.intent import FEW_SHOT, IntentResult, _history_text, classify_inten
 from kb.chat.utils import (
     GREETING,
     MAX_HISTORY_CHARS,
-    SYSTEM_CHAT,
-    SYSTEM_KB,
+    MODE_HINTS,
+    SYSTEM_PROMPT,
     estimate_tokens,
     format_history,
     history_turns,
     history_turns_by_tokens,
+    mode_hint,
     system_prompt,
 )
 from kb.common.config import settings
@@ -69,38 +70,49 @@ def test_format_history_keeps_recent_lines():
     assert text.index("用户：第一问") < text.index("助手：第一答")
 
 
-def test_tool_prompts_do_not_assume_asker_identity():
-    for intent in ("kb", "web"):
-        prompt = system_prompt(intent)
-        assert "你不知道提问者是谁" in prompt
-        assert "系统已提供当前用户身份" in prompt
-        assert "不能推断那就是提问者" in prompt
+def test_system_prompt_does_not_assume_asker_identity():
+    assert "你不知道提问者是谁" in SYSTEM_PROMPT
+    assert "系统已提供当前用户身份" in SYSTEM_PROMPT
+    assert "不能推断那就是提问者" in SYSTEM_PROMPT
 
 
-def test_kb_prompt_requires_parallel_statement_on_conflicting_fields():
-    assert "字段之间互相矛盾时并列陈述" in SYSTEM_KB
+def test_kb_mode_hint_requires_parallel_statement_on_conflicting_fields():
+    assert "字段之间互相矛盾时并列陈述" in MODE_HINTS["kb"]
 
 
-def test_chat_prompt_forbids_unverified_facts():
-    assert "可核实事实" in SYSTEM_CHAT
-    assert "不要编造" in SYSTEM_CHAT
-    assert "不确定" in SYSTEM_CHAT
-    assert "数学计算" in SYSTEM_CHAT
+def test_system_prompt_forbids_unverified_facts():
+    assert "可核实事实" in SYSTEM_PROMPT
+    assert "不要编造" in SYSTEM_PROMPT
+    assert "不确定" in SYSTEM_PROMPT
+    assert "数学计算" in SYSTEM_PROMPT
 
 
-def test_kb_prompt_routes_facts_by_source():
-    assert "公开作品" in SYSTEM_KB
-    assert "个人人事记录" in SYSTEM_KB
-    assert "已经附了资料" in SYSTEM_KB
+def test_shared_prompt_leaves_no_material_turns_to_the_mode_hint():
+    """共同规则不能对闲聊轮下“没资料就拒答”的死命令：有资料才严格按资料。"""
+    assert "有资料时只依据资料回答" in SYSTEM_PROMPT
+    assert "没有资料时按本轮模式处理" in SYSTEM_PROMPT
+    assert "直接回答" in MODE_HINTS["chat"]
 
 
-def test_prompts_declare_capability_boundary():
-    """三套提示词都声明信息来源，避免模型编造文件读取能力。"""
-    for prompt in (SYSTEM_CHAT, SYSTEM_KB, system_prompt("web")):
-        assert "信息来源" in prompt
-        assert "知识库文档片段" in prompt
-        assert "文件还没上传时" in prompt
-        assert "不是能操作电脑的通用 Agent" not in prompt
+def test_kb_mode_hint_routes_facts_by_source():
+    assert "公开作品" in MODE_HINTS["kb"]
+    assert "个人人事记录" in MODE_HINTS["kb"]
+    assert "已经附了资料" in MODE_HINTS["kb"]
+
+
+def test_system_prompt_declares_capability_boundary():
+    """所有意图共用一段前缀，信息来源的边界必须写在里面，避免模型编造文件读取能力。"""
+    assert "信息来源" in SYSTEM_PROMPT
+    assert "知识库文档片段" in SYSTEM_PROMPT
+    assert "文件还没上传时" in SYSTEM_PROMPT
+    assert "不是能操作电脑的通用 Agent" not in SYSTEM_PROMPT
+
+
+def test_modes_share_one_prefix_and_differ_only_in_the_hint():
+    """换意图不能动前缀：system prompt 与意图无关，差异只落在尾部那句提示。"""
+    assert system_prompt() == SYSTEM_PROMPT
+    assert {mode_hint(name) for name in ("kb", "web", "chat")} == set(MODE_HINTS.values())
+    assert mode_hint("unknown") == MODE_HINTS["chat"]
 
 
 def test_intent_result_rejects_unknown_intent():

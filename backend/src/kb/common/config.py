@@ -142,6 +142,10 @@ class Settings(BaseSettings):
     langfuse_timeout_s: int = 5
     # 单字段上报长度上限；0 表示不截断
     langfuse_max_chars: int = 2000
+
+    # ---- PII 脱敏 ----
+    # 逗号分隔的额外敏感词（姓名/项目名）；日志与观测统一替换为 [敏感词]
+    pii_extra_terms: str = ""
     # pdf_parser: pypdf（默认，无模型依赖）| docling（版面/表格/OCR，需安装 heavy 依赖）
     pdf_parser: str = "pypdf"
     ocr_enabled: bool = True

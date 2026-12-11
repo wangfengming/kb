@@ -95,6 +95,31 @@ def test_mask_can_be_disabled(monkeypatch):
     assert observability._truncate(text, 0) == text
 
 
+def test_mask_redacts_common_pii(monkeypatch):
+    monkeypatch.setattr(settings, "langfuse_max_chars", 0)
+    text = (
+        "电话 13800138000，身份证 110101199001011234，邮箱 user@example.com，IP 10.0.0.1，金额 800"
+    )
+
+    masked = observability._mask(data={"text": text, "nested": [text]})
+
+    assert "13800138000" not in masked["text"]
+    assert "110101199001011234" not in masked["text"]
+    assert "user@example.com" not in masked["text"]
+    assert "10.0.0.1" not in masked["text"]
+    assert "800" in masked["text"]
+    assert "[手机号]" in masked["nested"][0]
+
+
+def test_mask_redacts_bank_card(monkeypatch):
+    monkeypatch.setattr(settings, "langfuse_max_chars", 0)
+
+    masked = observability._mask(data="卡号 6222021234567890123")
+
+    assert "6222021234567890123" not in masked
+    assert "[银行卡]" in masked
+
+
 def test_trace_yields_real_span_and_closes(monkeypatch):
     """钉住 ExitStack 不能直接当 span 用：根 span 必须支持 update。"""
 

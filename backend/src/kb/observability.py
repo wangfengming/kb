@@ -22,6 +22,7 @@ from typing import Any, Literal, ParamSpec, TypeVar, cast
 from langchain_core.runnables import RunnableConfig
 
 from kb.common.config import settings
+from kb.common.pii import redact_value
 
 log = logging.getLogger(__name__)
 P = ParamSpec("P")
@@ -56,8 +57,8 @@ def enabled() -> bool:
 
 
 def _mask(*, data: Any, **_: Any) -> Any:
-    """导出前统一截断，限制单字段体积，也减少长文档外泄。"""
-    return _truncate(data, max(0, settings.langfuse_max_chars))
+    """导出前先脱敏再截断，限制单字段体积，也避免把手机号/身份证写进观测库。"""
+    return _truncate(redact_value(data), max(0, settings.langfuse_max_chars))
 
 
 def _truncate(value: Any, limit: int) -> Any:

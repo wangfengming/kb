@@ -17,6 +17,7 @@ from kb.chat import tools, urltool
 from kb.chat.tools import Citations
 from kb.chat.utils import (
     MAX_HISTORY_TOKENS,
+    MULTI_HOP_PROMPT,
     ChatEvent,
     ChatRequest,
     Decision,
@@ -76,7 +77,7 @@ async def stream(turn: Turn) -> AsyncIterator[ChatEvent]:
     if turn.trace.steps:
         yield ChatEvent("trace", turn.trace.payload())
     specs = tools.specs(available, names)
-    max_steps = max(1, settings.agent_max_steps)
+    max_steps = _max_steps(turn)
 
     for step in range(max_steps):
         can_call = bool(specs) and step < max_steps - 1
@@ -107,6 +108,14 @@ def _turn_tool_names(turn: Turn) -> list[str]:
     ):
         turn.trace.add("thinking", "工具策略", "未启用知识库联网补查，仅依据知识库回答")
     return names
+
+
+def _max_steps(turn: Turn) -> int:
+    """多跳多给一轮工具轮次：子问题至少要各自查一次。"""
+    limit = (
+        settings.agent_multi_hop_steps if turn.decision.sub_questions else settings.agent_max_steps
+    )
+    return max(1, limit)
 
 
 async def stream_continuation(turn: Turn, prior: str) -> AsyncIterator[ChatEvent]:
@@ -245,6 +254,12 @@ async def _seed_messages(turn: Turn, available: dict[str, BaseTool]) -> list[dic
         messages.append({"role": "system", "content": turn.memory_block})
     # 模式提示同理放在尾部：换意图只改这一句，系统提示与历史照常命中缓存
     messages.append({"role": "system", "content": mode_hint(turn.decision.intent)})
+    if turn.decision.sub_questions:
+        plan = "\n".join(
+            f"{index}. {question}"
+            for index, question in enumerate(turn.decision.sub_questions, start=1)
+        )
+        messages.append({"role": "system", "content": MULTI_HOP_PROMPT.format(sub_questions=plan)})
     messages.extend(evidence_messages(turn.question, turn.evidence))
     await _prefetch_url(turn, messages, available)
     return messages

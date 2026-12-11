@@ -133,6 +133,8 @@ async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
                 f"判为 {decision.intent}（{result.confidence:.2f}）：{decision.reason}"
             )
             intent_step.duration_ms = timings["intent_ms"]
+            if decision.sub_questions:
+                trace.add("thinking", "拆解问题", "；".join(decision.sub_questions))
         # 先把默认路由记到根 span：即使后面生成失败，也能按 route 找到这一轮
         span.update(metadata=_span_metadata(request, decision.intent))
 
@@ -293,16 +295,17 @@ def _decision_from_intent(result: intent_service.IntentResult, web_mode: str) ->
     用户的链接与强制联网仍由规则层直接走 web，不经过这里。
     """
     reason = result.reason[:200]
+    plan = result.sub_questions
     if result.intent == "chat":
         return Decision("chat", reason, result.confidence)
     if not web_allowed(web_mode):
         # 联网关闭时 kb 也没有 web 工具，web 意图直接回退知识库
         suffix = "；联网未开启，改为知识库" if result.intent == "web" else ""
-        return Decision("kb", f"{reason}{suffix}", result.confidence)
+        return Decision("kb", f"{reason}{suffix}", result.confidence, sub_questions=plan)
     if settings.kb_web_search_enabled:
         # KB-first：允许联网时也先查库，模型判断资料不足后再调 web_search
         suffix = "；知识库优先，不足再联网" if result.intent == "web" else ""
-        return Decision("kb", f"{reason}{suffix}", result.confidence)
+        return Decision("kb", f"{reason}{suffix}", result.confidence, sub_questions=plan)
     return Decision(result.intent, reason, result.confidence)
 
 

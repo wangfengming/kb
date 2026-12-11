@@ -20,6 +20,10 @@ log = logging.getLogger(__name__)
 HISTORY_CHARS = 600
 # 摘要只用来让分类器知道早先聊过什么，太长会把 few-shot 的收益吃掉
 SUMMARY_CHARS = 300
+MAX_SUB_QUESTIONS = 3
+MAX_SUB_QUESTION_CHARS = 120
+# 子问题会被拼进 system 提示；不能让其中的标记提前闭合数据边界
+PLAN_MARKERS = ("[会话检查点", "[用户记忆", "[/用户记忆")
 
 
 class IntentResult(BaseModel):
@@ -31,6 +35,10 @@ class IntentResult(BaseModel):
     is_question: bool
     multi_hop: bool = Field(
         description="回答是否需要多份资料：多实体、对比、流程多步；同一件事的追问为 false"
+    )
+    sub_questions: list[str] = Field(
+        default_factory=list,
+        description="multi_hop=true 时给出 2-3 个可独立检索的子问题；否则为空",
     )
     memory_candidate: bool = Field(
         description="是否包含值得跨会话保留的自我披露：身份、职责、偏好、长期约束"
@@ -60,6 +68,9 @@ SYSTEM_PROMPT = """你是企业问答系统的意图分类器。只输出结构�
 - is_question 表示这句话是否在询问信息或要求查询，而不是陈述/寒暄；
 - multi_hop 表示回答是否需要多份资料（多实体、对比、流程多步）；
   只是换种说法追问同一件事时为 false；
+- multi_hop=true 时，sub_questions 给出 2-3 个可独立检索的子问题，按依赖顺序排列；
+  每个子问题只包含一个检索目标，不要写“然后/根据上文”，不要给出答案；
+- multi_hop=false 时，sub_questions 返回空数组；不要为了凑数拆同一件事；
 - memory_candidate 表示这句话里是否包含值得跨会话保留的自我披露
   （身份、职责、对回答方式的偏好、长期约束）；一次性问题、临时情绪为 false；
 - standalone_question 只在 is_question 且依赖上下文时补全；陈述句、完整问句原样返回；
@@ -213,6 +224,10 @@ FEW_SHOT = (
                 "reason": "对比两地的内部标准",
                 "is_question": True,
                 "multi_hop": True,
+                "sub_questions": [
+                    "北京的住宿标准是多少？",
+                    "上海的住宿标准是多少？",
+                ],
                 "memory_candidate": False,
                 "standalone_question": "北京和上海的住宿标准分别是多少",
             }
@@ -275,6 +290,37 @@ def _history_text(history: list[dict], summary: str) -> str:
     return text
 
 
+def _clean_sub_questions(result: IntentResult) -> IntentResult:
+    """子问题只做检索计划：去空、去重、限长限量；没有有效子问题就不算多跳。"""
+    if not result.multi_hop:
+        result.sub_questions = []
+        return result
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in result.sub_questions:
+        text = raw.strip().strip('"“”「」').strip()
+        if not text:
+            continue
+        text = " ".join(text.split())
+        text = text.replace("<", "＜").replace(">", "＞")
+        for marker in PLAN_MARKERS:
+            text = text.replace(marker, marker.replace("[", "［"))
+        text = text[:MAX_SUB_QUESTION_CHARS]
+        key = "".join(text.split())
+        if key in seen:
+            continue
+        seen.add(key)
+        cleaned.append(text)
+        if len(cleaned) >= MAX_SUB_QUESTIONS:
+            break
+    if len(cleaned) < 2:
+        result.multi_hop = False
+        result.sub_questions = []
+        return result
+    result.sub_questions = cleaned
+    return result
+
+
 @observability.observed("intent.classify", capture_input=False)
 async def classify_intent(
     message: str, history: list[dict], summary: str = ""
@@ -302,7 +348,7 @@ async def classify_intent(
         return None, {}
 
     if not isinstance(result, dict):
-        return result if isinstance(result, IntentResult) else None, {}
+        return (_clean_sub_questions(result) if isinstance(result, IntentResult) else None), {}
     raw = result.get("raw")
     parsed = result.get("parsed")
     if isinstance(parsed, dict):
@@ -313,7 +359,7 @@ async def classify_intent(
     if not isinstance(parsed, IntentResult):
         log.warning("意图结构化输出解析失败：%s", result.get("parsing_error"))
         return None, models.token_usage(raw)
-    return parsed, models.token_usage(raw)
+    return _clean_sub_questions(parsed), models.token_usage(raw)
 
 
 def fallback_intent(message: str) -> IntentResult:

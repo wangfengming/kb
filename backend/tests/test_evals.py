@@ -15,6 +15,7 @@ from kb.evals.metrics import (
 from kb.evals.runner import load_cases
 
 DATASET = Path(__file__).resolve().parents[1] / "evals" / "dataset.jsonl"
+MULTIHOP = Path(__file__).resolve().parents[1] / "evals" / "multihop.jsonl"
 
 
 def test_doc_recall_matches_names_with_wrappers():
@@ -61,11 +62,31 @@ def test_aggregate_keeps_coverage_without_recall():
     }
 
 
+def test_aggregate_counts_plan_and_hops():
+    summary = aggregate(
+        [
+            CaseResult("q1", plan_ok=True, hops=2),
+            CaseResult("q2", plan_ok=False, hops=1),
+        ]
+    )
+
+    assert summary["plan"]["correct"] == 1
+    assert summary["plan"]["total"] == 2
+    assert summary["plan"]["mean_hops"] == 2.0
+
+
 def test_shipped_dataset_is_valid():
     cases = load_cases(DATASET)
 
     assert len(cases) >= 10
     assert all(case.route in {"chat", "kb", "web"} for case in cases)
+
+
+def test_multihop_dataset_is_valid():
+    cases = load_cases(MULTIHOP)
+
+    assert len(cases) >= 3
+    assert all(case.must_include for case in cases)
 
 
 def test_load_cases_reports_line_number(tmp_path):

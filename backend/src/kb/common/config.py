@@ -45,8 +45,10 @@ class Settings(BaseSettings):
     # 读超时决定一次问答最多等多久；写超时要覆盖 refresh=wait_for，入库在后台重试，可以给宽
     es_search_timeout_s: float = 5.0
     es_write_timeout_s: float = 30.0
-    # agentic：最多三轮工具调用，最后一步强制回答
+    # agentic：最多三轮工具轮次，最后一步强制回答
     agent_max_steps: int = 4
+    # 多跳：每个子问题至少要有一轮检索，4 轮工具 + 最后回答
+    agent_multi_hop_steps: int = 5
     # 单条证据要能放下一个完整切片，不能再截掉尾部
     tool_max_chars: int = 4000
     tool_hit_chars: int = 1000
@@ -110,7 +112,8 @@ class Settings(BaseSettings):
     # 生成用温度；分类/抽取固定 0，不跟随这个值
     llm_temperature: float = 0.2
     # 结构化输出要容纳 standalone_question，给太小会在长问题上截断 JSON
-    llm_intent_max_tokens: int = 300
+    # 多跳计划最多 3 个子问题，300 容易截断 JSON
+    llm_intent_max_tokens: int = 500
     # 意图分类是首字前的同步等待，超时要短；供应商挂起时宁可降级也不卡住 SSE
     llm_intent_timeout_s: float = 15.0
     # 生成与摘要的整次请求超时；流式下也用来兜住长时间无分片
@@ -152,11 +155,15 @@ class Settings(BaseSettings):
     ocr_enabled: bool = True
 
     @model_validator(mode="after")
-    def _check_retrieval_window(self) -> "Settings":
-        """单路召回必须长于 RRF 常数，否则融合会退化成交集优先。"""
+    def _check_settings(self) -> "Settings":
+        """启动期挡住会让检索/多跳直接失效的配置。"""
         shortest = min(self.embed_top_k, self.keyword_top_k)
         if shortest <= self.rrf_k + 1:
             raise ValueError("embed_top_k / keyword_top_k 必须大于 rrf_k + 1")
+        if self.agent_max_steps < 2:
+            raise ValueError("agent_max_steps 至少为 2（一轮工具 + 最后回答）")
+        if self.agent_multi_hop_steps < 2:
+            raise ValueError("agent_multi_hop_steps 至少为 2（至少执行一次子问题检索）")
         return self
 
 

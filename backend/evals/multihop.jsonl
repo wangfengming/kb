@@ -1,0 +1,4 @@
+# 多跳计划 + 子问题检索覆盖；依赖 dataset 的 4 篇 smoke 语料与真实 LLM。
+{"question": "一线城市和其他城市的住宿标准分别是多少，相差多少", "expect_docs": ["kb-smoke2.docx", "kb-smoke3.docx"], "must_include": ["800", "500"]}
+{"question": "北京住宿上限是多少，报销时限是多久", "expect_docs": ["kb-smoke3.docx", "kb-smoke2.docx"], "must_include": ["800", "15"]}
+{"question": "报销时限是多久，出差前需要做什么", "expect_docs": ["kb-smoke2.docx"], "must_include": ["15", "申请"]}

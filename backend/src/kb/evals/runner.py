@@ -1,4 +1,4 @@
-"""离线评测入口：路由、检索、回答三层，规则判定。
+"""离线评测入口：路由、检索、回答、多跳计划四层，规则判定。
 
 用法：
     cd backend && uv run python -m kb.evals.runner --level all
@@ -33,7 +33,7 @@ from kb.evals.metrics import (
 from kb.retrieval.retrieval import search_knowledge
 
 ROUTES = {"chat", "kb", "web"}
-LEVELS = ("route", "retrieval", "answer", "all")
+LEVELS = ("route", "retrieval", "answer", "multihop", "all")
 DEFAULT_DATASET = Path(__file__).resolve().parents[3] / "evals" / "dataset.jsonl"
 
 
@@ -146,6 +146,38 @@ async def _eval_answer(case: EvalCase) -> CaseResult:
     )
 
 
+async def _eval_multihop(case: EvalCase) -> CaseResult:
+    """检查分类器是否给出可执行计划，并逐个验证子问题的检索覆盖。"""
+    started = time.perf_counter()
+    result, usage = await intent_service.classify_intent(case.question, [])
+    plan = result.sub_questions if result is not None and result.multi_hop else []
+    if len(plan) < 2:
+        return CaseResult(
+            question=case.question,
+            plan_ok=False,
+            hops=len(plan),
+            latency_ms=int((time.perf_counter() - started) * 1000),
+            tokens=int(usage.get("total_tokens") or 0),
+        )
+    texts: list[str] = []
+    found: list[str] = []
+    for sub_question in plan:
+        outcome = await search_knowledge(
+            sub_question, case.doc_ids, limit=settings.retrieval_context_k
+        )
+        texts.append(format_hits(outcome.hits, Citations()))
+        found.extend(hit.doc_name for hit in outcome.hits)
+    return CaseResult(
+        question=case.question,
+        plan_ok=True,
+        hops=len(plan),
+        recall=doc_recall(case.expect_docs, found),
+        coverage=keyword_coverage(case.must_include, texts),
+        latency_ms=int((time.perf_counter() - started) * 1000),
+        tokens=int(usage.get("total_tokens") or 0),
+    )
+
+
 async def _case_evidence(case: EvalCase) -> str:
     if case.evidence is not None:
         return "\n\n".join(case.evidence)
@@ -179,14 +211,20 @@ async def _run_case(case: EvalCase, level: str) -> CaseResult:
         "route": lambda: _eval_route(case),
         "retrieval": lambda: _eval_retrieval(case),
         "answer": lambda: _eval_answer(case),
+        "multihop": lambda: _eval_multihop(case),
     }
     for name, step in steps.items():
+        # 多跳计划只在显式 --level multihop 跑；all 保持原来的三层语义
+        if name == "multihop" and level != "multihop":
+            continue
         if level not in (name, "all"):
             continue
         # 没有期望的层不跑；stub 模型下路由与回答没有评测意义，跳过而不是算成失败
         if name == "route" and (case.route is None or not llm_ready()):
             continue
         if name == "answer" and not llm_ready():
+            continue
+        if name == "multihop" and not llm_ready():
             continue
         try:
             part = await step()
@@ -198,7 +236,16 @@ async def _run_case(case: EvalCase, level: str) -> CaseResult:
 
 
 def _merge(target: CaseResult, part: CaseResult) -> None:
-    for name in ("route_expected", "route_actual", "route_ok", "recall", "coverage", "answer_ok"):
+    for name in (
+        "route_expected",
+        "route_actual",
+        "route_ok",
+        "recall",
+        "coverage",
+        "plan_ok",
+        "hops",
+        "answer_ok",
+    ):
         value = getattr(part, name)
         if value is not None:
             setattr(target, name, value)
@@ -248,6 +295,9 @@ def _summary_section(summary: dict) -> list[str]:
     lines.extend(_summary_line("路由准确率", summary["route"], "accuracy"))
     lines.extend(_summary_line("检索 recall", summary["retrieval"], "mean_recall"))
     lines.extend(_summary_line("检索 coverage", summary["retrieval"], "mean_coverage"))
+    lines.extend(_summary_line("多跳计划", summary["plan"], "accuracy"))
+    if summary["plan"] and summary["plan"].get("mean_hops") is not None:
+        lines.append(f"- 平均子问题数：{summary['plan']['mean_hops']}")
     lines.extend(_summary_line("回答正确率", summary["answer"], "accuracy"))
     if summary["latency_ms"]:
         lines.append(f"- 延迟 p50：{summary['latency_ms']['p50']} ms")
@@ -259,8 +309,8 @@ def _detail_section(results: list[CaseResult], *, redact: bool = False) -> list[
         "",
         "## 明细",
         "",
-        "| 问题 | 路由 | recall | coverage | 回答 | 耗时 ms | 错误 |",
-        "|---|---|---|---|---|---|---|",
+        "| 问题 | 路由 | 多跳 | recall | coverage | 回答 | 耗时 ms | 错误 |",
+        "|---|---|---|---|---|---|---|---|",
     ]
     lines.extend(_row(item, redact=redact) for item in results)
     return lines
@@ -270,10 +320,11 @@ def _row(item: CaseResult, *, redact: bool = False) -> str:
     question = redact_text(item.question) if redact else item.question
     error = redact_text(item.error) if redact and item.error else item.error
     return (
-        "| {question} | {route} | {recall} | {coverage} | {answer} | {latency} | {error} |"
+        "| {question} | {route} | {plan} | {recall} | {coverage} | {answer} | {latency} | {error} |"
     ).format(
         question=question,
         route=_show(item.route_actual, item.route_ok),
+        plan=_show_plan(item.plan_ok, item.hops),
         recall=_ratio(item.recall),
         coverage=_ratio(item.coverage),
         answer=_show_bool(item.answer_ok),
@@ -305,6 +356,12 @@ def _show_bool(value: bool | None) -> str:
     return "—" if value is None else ("✓" if value else "✗")
 
 
+def _show_plan(ok: bool | None, hops: int | None) -> str:
+    if ok is None:
+        return "—"
+    return f"{hops or 0}跳{'✓' if ok else '✗'}"
+
+
 def write_report(text: str, payload: dict, out_dir: Path) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -319,6 +376,7 @@ def write_report(text: str, payload: dict, out_dir: Path) -> Path:
 def _threshold_failed(summary: dict, args: argparse.Namespace) -> bool:
     checks = (
         (args.min_route, summary["route"], "accuracy"),
+        (args.min_plan, summary["plan"], "accuracy"),
         (args.min_recall, summary["retrieval"], "mean_recall"),
         (args.min_answer, summary["answer"], "accuracy"),
     )
@@ -335,6 +393,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--limit", type=int, default=0, help="只跑前 N 题，0 表示全部")
     parser.add_argument("--out-dir", type=Path, default=Path("var/eval"))
     parser.add_argument("--min-route", type=float, default=None, help="路由准确率下限")
+    parser.add_argument("--min-plan", type=float, default=None, help="多跳计划通过率下限")
     parser.add_argument("--min-recall", type=float, default=None, help="检索 recall 下限")
     parser.add_argument("--min-answer", type=float, default=None, help="回答正确率下限")
     parser.add_argument("--redact", action="store_true", help="报告中的题目/错误做 PII 脱敏")

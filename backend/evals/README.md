@@ -139,6 +139,15 @@ uv run python -m kb.evals.runner --dataset evals/corpus.jsonl --level route
 公版书原文可能是繁体（例如《西游记》），`must_include` 要按原文写；corpus 只校验
 检索 / 路由层，不跑 answer，避免简繁差异把正确答案判错。
 
+`evals/multihop.jsonl` 是多跳回归集：只检查分类器是否给出子问题计划，以及逐个检索后
+期望文档与关键事实是否覆盖；不跑最终生成，避免把生成质量混进计划指标。
+
+```bash
+cd backend
+uv run python -m kb.evals.runner --dataset evals/multihop.jsonl --level multihop \
+  --min-plan 1.0 --min-recall 0.9
+```
+
 ## 边界
 
 - 这是回归门槛，不是开放域质量评估。开放式问题需要 LLM judge 时再加一层，不能替代这里的规则断言。

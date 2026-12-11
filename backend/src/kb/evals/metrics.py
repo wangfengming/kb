@@ -19,6 +19,8 @@ class CaseResult:
     route_ok: bool | None = None
     recall: float | None = None
     coverage: float | None = None
+    plan_ok: bool | None = None
+    hops: int | None = None
     answer_ok: bool | None = None
     latency_ms: int = 0
     tokens: int = 0
@@ -68,6 +70,7 @@ def aggregate(results: list[CaseResult]) -> dict:
         "errors": sum(1 for item in results if item.error),
         "route": _route_block(results),
         "retrieval": _retrieval_block(results),
+        "plan": _plan_block(results),
         "answer": _answer_block(results),
         "latency_ms": _latency_block(results),
         "tokens": sum(item.tokens for item in results),
@@ -104,6 +107,20 @@ def _answer_block(results: list[CaseResult]) -> dict | None:
         "total": len(answers),
         "correct": correct,
         "accuracy": round(correct / len(answers), 4),
+    }
+
+
+def _plan_block(results: list[CaseResult]) -> dict | None:
+    plans = [item for item in results if item.plan_ok is not None]
+    if not plans:
+        return None
+    correct = sum(1 for item in plans if item.plan_ok)
+    hops = [item.hops for item in plans if item.plan_ok and item.hops is not None]
+    return {
+        "total": len(plans),
+        "correct": correct,
+        "accuracy": round(correct / len(plans), 4),
+        "mean_hops": round(statistics.fmean(hops), 2) if hops else None,
     }
 
 

@@ -5,8 +5,12 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from typing import Literal
 
 KIND_LABELS = {"profile": "画像", "preference": "偏好", "context": "背景"}
+
+# 与来源会话 id 无关：会话删了，来源仍是 extracted
+MemoryOrigin = Literal["manual", "extracted"]
 
 MIN_CONTENT_CHARS = 4
 MAX_CONTENT_CHARS = 120

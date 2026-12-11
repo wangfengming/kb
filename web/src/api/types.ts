@@ -88,10 +88,13 @@ export interface Source {
 
 export type MemoryKind = "profile" | "preference" | "context";
 
+export type MemoryOrigin = "manual" | "extracted";
+
 export interface MemoryRow {
   id: string;
   kind: MemoryKind;
   content: string;
+  origin: MemoryOrigin;
   is_pinned: boolean;
   use_count: number;
   source_conversation_id: string | null;

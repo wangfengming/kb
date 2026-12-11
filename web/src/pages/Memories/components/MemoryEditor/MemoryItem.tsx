@@ -6,7 +6,7 @@ import type { MemoryRow } from "@/api/types";
 import { showDialog } from "@/components/Dialog";
 
 import { removeMemory, saveMemory, setPinned } from "../../store";
-import { formatMoment, KIND_LABELS } from "../../utils";
+import { formatMoment, KIND_LABELS, ORIGIN_LABELS } from "../../utils";
 import styles from "./MemoryItem.module.scss";
 
 interface Props {
@@ -76,6 +76,7 @@ export const MemoryItem = memo(function MemoryItem({ memory }: Props) {
         <p className={styles.content}>{memory.content}</p>
         <p className={styles.meta}>
           <span>{KIND_LABELS[memory.kind]}</span>
+          <span>{ORIGIN_LABELS[memory.origin]}</span>
           <span>使用 {memory.use_count} 次</span>
           {memory.last_used_at && <span>最近 {formatMoment(memory.last_used_at)}</span>}
           {memory.source_conversation_id && (

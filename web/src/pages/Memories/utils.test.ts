@@ -9,6 +9,7 @@ function memory(overrides: Partial<MemoryRow>): MemoryRow {
     id: "memory-1",
     kind: "preference",
     content: "回答要简洁",
+    origin: "manual",
     is_pinned: false,
     use_count: 1,
     source_conversation_id: null,

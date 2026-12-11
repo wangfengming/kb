@@ -142,14 +142,24 @@ async def main() -> None:
     assert stale is None, "过期版本必须整体拒绝"
 
     # --- memory（向量写读） ---
-    mem = await memory_db.insert("preference", "喜欢简洁", _vec(0.5), None)
+    mem = await memory_db.insert(
+        kind="preference", content="喜欢简洁", vector=_vec(0.5), origin="manual"
+    )
     assert mem.kind == "preference"
+    assert mem.origin == "manual"
     rows = await memory_db.list_by_ids([mem.id])
     assert len(rows) == 1 and rows[0].content == "喜欢简洁"
     assert await memory_db.list_by_ids([]) == []
     similar = await memory_db.similar(_vec(0.5), 5)
     assert any(row.id == mem.id for row in similar)
-    updated = await memory_db.update(mem.id, "喜欢极简", _vec(0.6), True, None)
+    updated = await memory_db.update(
+        memory_id=mem.id,
+        content="喜欢极简",
+        vector=_vec(0.6),
+        is_pinned=True,
+        kind=None,
+        origin="manual",
+    )
     assert updated.content == "喜欢极简" and updated.is_pinned
     assert await memory_db.delete(mem.id)
 

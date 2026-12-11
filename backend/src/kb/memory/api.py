@@ -33,6 +33,7 @@ def _payload(row: Row) -> dict:
         "id": row.id,
         "kind": row.kind,
         "content": row.content,
+        "origin": row.origin,
         "is_pinned": row.is_pinned,
         "use_count": row.use_count,
         "source_conversation_id": row.source_conversation_id,

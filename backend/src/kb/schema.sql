@@ -81,9 +81,14 @@ CREATE TABLE IF NOT EXISTS memories (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   kind text NOT NULL,
   content text NOT NULL,
+  -- 最近一次写入正文的来源：manual 人工添加/编辑，extracted 对话抽取覆盖。
+  -- 与 source_conversation_id 分开（那是最初来源会话，会话删除会置空，不要用它倒推来源）
+  origin text NOT NULL DEFAULT 'manual'
+    CHECK (origin IN ('manual', 'extracted')),
   -- 向量服务不可用时允许为空，召回退回按最近使用排序
   embedding halfvec(1024),
   is_pinned boolean NOT NULL DEFAULT false,
+  -- 最初的来源会话，可能已被删除（ON DELETE SET NULL）；最近写入来源看 origin
   source_conversation_id uuid REFERENCES conversations(id) ON DELETE SET NULL,
   use_count int NOT NULL DEFAULT 0,
   last_used_at timestamptz,

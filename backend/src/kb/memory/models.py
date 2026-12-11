@@ -22,6 +22,7 @@ class Memory(Base):
     )
     kind: Mapped[str]
     content: Mapped[str]
+    origin: Mapped[str]
     embedding: Mapped[list[float] | None] = mapped_column(HALFVEC(1024))
     is_pinned: Mapped[bool]
     source_conversation_id: Mapped[str | None] = mapped_column(UUID(as_uuid=False))

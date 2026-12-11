@@ -11,12 +11,14 @@ from sqlalchemy.engine import Row
 from kb.common.db import begin_conn, get_conn
 from kb.common.utils.pgvector import vector_literal
 from kb.memory.models import Memory
+from kb.memory.utils import MemoryOrigin
 
 # id 用 UUID(as_uuid=False) 映射，Python 侧直接是 str
 RETURNING = (
     Memory.id,
     Memory.kind,
     Memory.content,
+    Memory.origin,
     Memory.is_pinned,
     Memory.use_count,
     Memory.last_used_at,
@@ -57,7 +59,7 @@ async def recall(vector: list[float] | None, limit: int) -> list[Row]:
         result = await conn.execute(
             text(
                 # uuid 列在 text() 结果里是 UUID 对象，CAST 对齐 ORM 的 str 口径
-                """SELECT CAST(id AS text) AS id, kind, content, is_pinned, use_count,
+                """SELECT CAST(id AS text) AS id, kind, content, origin, is_pinned, use_count,
                           last_used_at, CAST(source_conversation_id AS text)
                             AS source_conversation_id, created_at, updated_at
                    FROM memories
@@ -79,7 +81,7 @@ async def similar(vector: list[float], limit: int) -> list[Row]:
     async with get_conn() as conn:
         result = await conn.execute(
             text(
-                """SELECT CAST(id AS text) AS id, kind, content, is_pinned, use_count,
+                """SELECT CAST(id AS text) AS id, kind, content, origin, is_pinned, use_count,
                           last_used_at, CAST(source_conversation_id AS text)
                             AS source_conversation_id, created_at, updated_at
                    FROM memories
@@ -114,13 +116,15 @@ async def list_unembedded(limit: int) -> list[Row]:
 
 
 async def insert(
+    *,
     kind: str,
     content: str,
     vector: list[float] | None,
-    source_conversation_id: str | None,
+    origin: MemoryOrigin,
+    source_conversation_id: str | None = None,
     is_pinned: bool = False,
 ) -> Row:
-    """写入一条记忆并返回它。"""
+    """写入一条记忆并返回它。来源与来源会话分开传：会话删除只影响后者。"""
     async with begin_conn() as conn:
         result = await conn.execute(
             sa_insert(Memory)
@@ -129,6 +133,7 @@ async def insert(
                 content=content,
                 # 对齐原语义：向量缺失（None）时写 NULL，靠时间排序兜底
                 embedding=vector or None,
+                origin=origin,
                 source_conversation_id=source_conversation_id,
                 is_pinned=is_pinned,
             )
@@ -138,13 +143,18 @@ async def insert(
 
 
 async def update(
+    *,
     memory_id: str,
     content: str | None,
     vector: list[float] | None,
     is_pinned: bool | None,
     kind: str | None = None,
+    origin: MemoryOrigin | None = None,
 ) -> Row | None:
-    """局部更新；content 与 vector 必须同时给，保证正文与向量一致。"""
+    """局部更新；content 与 vector 必须同时给，保证正文与向量一致。
+
+    origin 跟着正文一起写：标识记的是最近一次写入来源，只改置顶/类型时不传。
+    """
     values: dict = {"updated_at": func.now()}
     if content is not None:
         values["content"] = content
@@ -154,6 +164,8 @@ async def update(
         values["is_pinned"] = is_pinned
     if kind is not None:
         values["kind"] = kind
+    if origin is not None:
+        values["origin"] = origin
     async with begin_conn() as conn:
         result = await conn.execute(
             sa_update(Memory).where(Memory.id == memory_id).values(**values).returning(*RETURNING)

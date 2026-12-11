@@ -1,9 +1,14 @@
-import type { MemoryKind, MemoryRow } from "@/api/types";
+import type { MemoryKind, MemoryOrigin, MemoryRow } from "@/api/types";
 
 export const KIND_LABELS: Record<MemoryKind, string> = {
   preference: "偏好",
   profile: "画像",
   context: "背景",
+};
+
+export const ORIGIN_LABELS: Record<MemoryOrigin, string> = {
+  manual: "手动维护",
+  extracted: "自动提取",
 };
 
 /** 顺序即页面分组顺序：先看得见“怎么回答”，再看得见“我是谁” */

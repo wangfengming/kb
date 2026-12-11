@@ -88,10 +88,23 @@ async def remember_turn(question: str, conversation_id: str, context: str = "") 
     added = updated = 0
     for draft, vector in zip(drafts, vectors, strict=True):
         if draft.replace_id:
-            await db.update(draft.replace_id, draft.content, vector, None, draft.kind)
+            await db.update(
+                memory_id=draft.replace_id,
+                content=draft.content,
+                vector=vector,
+                is_pinned=None,
+                kind=draft.kind,
+                origin="extracted",
+            )
             updated += 1
             continue
-        await db.insert(draft.kind, draft.content, vector, conversation_id)
+        await db.insert(
+            kind=draft.kind,
+            content=draft.content,
+            vector=vector,
+            origin="extracted",
+            source_conversation_id=conversation_id,
+        )
         added += 1
     await db.prune(settings.memory_max_items)
     return added, updated
@@ -102,7 +115,9 @@ async def create(content: str, kind: str, is_pinned: bool) -> Row:
     text = _require_content(content)
     _require_kind(kind)
     vector = await _embed_or_reject(text)
-    row = await db.insert(kind, text, vector, None, is_pinned)
+    row = await db.insert(
+        kind=kind, content=text, vector=vector, origin="manual", is_pinned=is_pinned
+    )
     await db.prune(settings.memory_max_items)
     return row
 
@@ -118,7 +133,15 @@ async def update(
     if kind is not None:
         _require_kind(kind)
     vector = await _embed_or_reject(text) if text is not None else None
-    return await db.update(memory_id, text, vector, is_pinned, kind)
+    return await db.update(
+        memory_id=memory_id,
+        content=text,
+        vector=vector,
+        is_pinned=is_pinned,
+        kind=kind,
+        # 正文被用户改写后，来源随之变为人工；只改置顶/类型时不带
+        origin="manual" if text is not None else None,
+    )
 
 
 async def delete(memory_id: str) -> bool:

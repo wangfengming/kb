@@ -87,7 +87,8 @@ def render_for_prompt(items: list) -> str:
         lines = "\n".join(f"- {item.content}" for item in profiles)
         blocks.append(
             f"## 当前用户身份\n{IDENTITY_NOTE}\n{lines}"
-            "\n身份里包含姓名或工号时，用户用「我」询问个人记录就直接用它检索，不要反问用户是谁。"
+            "\n身份里包含姓名、账号等可定位本人的信息时，用户用「我」询问个人记录就直接用它检索，"
+            "不要反问用户是谁。"
             '\n不要把"记忆"这个词说出来，直接当作已知身份使用。'
         )
     if others:

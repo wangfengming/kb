@@ -74,6 +74,8 @@ def test_system_prompt_does_not_assume_asker_identity():
     assert "你不知道提问者是谁" in SYSTEM_PROMPT
     assert "系统已提供当前用户身份" in SYSTEM_PROMPT
     assert "不能推断那就是提问者" in SYSTEM_PROMPT
+    # 知识库不限领域：身份边界不能假设提问者一定有工号等雇佣关系标识
+    assert "工号" not in SYSTEM_PROMPT
 
 
 def test_kb_mode_hint_requires_parallel_statement_on_conflicting_fields():
@@ -96,7 +98,8 @@ def test_shared_prompt_leaves_no_material_turns_to_the_mode_hint():
 
 def test_kb_mode_hint_routes_facts_by_source():
     assert "公开作品" in MODE_HINTS["kb"]
-    assert "个人人事记录" in MODE_HINTS["kb"]
+    assert "内部资料" in MODE_HINTS["kb"]
+    assert "只依据知识库回答" in MODE_HINTS["kb"]
     assert "已经附了资料" in MODE_HINTS["kb"]
 
 
@@ -151,6 +154,7 @@ def test_intent_prompt_contains_few_shot_boundaries():
     assert "那华东呢" in text
     assert "大乘期才有逆袭系统" in text
     assert "我转正了吗" in text
+    assert "销售复盘会议纪要" in text
     assert "我喜欢吃板栗" in text
     assert "以后回答都用表格" in text
     # 读取整份文档的工具不存在时不能保留对应示例，否则等于教模型一个假能力

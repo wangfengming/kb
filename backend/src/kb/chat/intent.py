@@ -44,11 +44,12 @@ SYSTEM_PROMPT = """你是企业问答系统的意图分类器。只输出结构�
 
 分类：
 - chat：闲聊、寒暄、主观感受、改写、翻译、计算、稳定常识，不需要资料；
-- kb：组织内部资料、制度、流程、合同、手册、人事/个人记录；
+- kb：答案取决于内部资料、私有记录或用户上传文档的事实性问题
+  （公开渠道查不到、也不属于稳定常识），不限行业与主题；
 - web：公开作品、人物、事件、新闻、价格、法规更新、公开技术文档。
 
 判断规则：
-- 公开可核实事实 -> web；内部资料/个人记录 -> kb；
+- 公开可核实事实 -> web；需要查内部资料、私有记录或上传文档才能回答 -> kb；
 - 不确定内部还是公开 -> kb；kb 分支在资料不足时仍可联网；
 - 要求读取、通读、总结已上传的文档 / 文件 -> kb；
 - 寒暄和纯粹主观感受 -> chat；
@@ -116,11 +117,29 @@ FEW_SHOT = (
             {
                 "intent": "kb",
                 "confidence": 0.95,
-                "reason": "个人人事记录",
+                "reason": "个人记录",
                 "is_question": True,
                 "multi_hop": False,
                 "memory_candidate": False,
                 "standalone_question": "我转正了吗",
+            }
+        ),
+    ),
+    (
+        "human",
+        "最近对话：无\n\n用户消息：上季度销售复盘会议纪要说了什么",
+    ),
+    (
+        "ai",
+        _shot(
+            {
+                "intent": "kb",
+                "confidence": 0.93,
+                "reason": "内部会议纪要",
+                "is_question": True,
+                "multi_hop": False,
+                "memory_candidate": False,
+                "standalone_question": "上季度销售复盘会议纪要说了什么",
             }
         ),
     ),

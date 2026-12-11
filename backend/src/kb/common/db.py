@@ -45,7 +45,7 @@ async def get_engine() -> AsyncEngine:
 
 @asynccontextmanager
 async def get_conn() -> AsyncIterator[AsyncConnection]:
-    """从引擎取一条连接；只读查询直接用，写操作自行包 begin() 提交。"""
+    """从引擎取一条连接；只读查询用，写操作走 begin_conn。"""
     engine = await get_engine()
     async with engine.connect() as conn:
         yield conn

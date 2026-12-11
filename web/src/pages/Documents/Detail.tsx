@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
 
 import cx from "classnames";
 import { getDocument, getDocumentContent, listChunks } from "@/api/client";
@@ -17,9 +17,16 @@ import styles from "./Detail.module.scss";
 const PAGE_SIZE = 50;
 const TERMINAL = new Set(["ready", "failed"]);
 
+interface DetailLocationState {
+  /** 从检索结果打开时回到带 query 的检索页 */
+  returnTo?: string;
+}
+
 export function DocumentDetailScreen() {
   const { docId = "" } = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
+  const returnTo = (location.state as DetailLocationState | null)?.returnTo;
   const [doc, setDoc] = useState<Doc | null>(null);
   const [content, setContent] = useState<DocumentContent | null>(null);
   const [chunks, setChunks] = useState<Chunk[]>([]);
@@ -119,8 +126,8 @@ export function DocumentDetailScreen() {
   return (
     <section className={styles.root}>
       <div className={styles.toolbar}>
-        <button className={styles.back} onClick={() => navigate("/documents")}>
-          <span aria-hidden="true">←</span> 返回文档
+        <button className={styles.back} onClick={() => navigate(returnTo ?? "/documents")}>
+          <span aria-hidden="true">←</span> {returnTo ? "返回检索" : "返回文档"}
         </button>
         <div className={styles.actions}>
           <button className={styles.button} onClick={() => void confirmReprocess()}>

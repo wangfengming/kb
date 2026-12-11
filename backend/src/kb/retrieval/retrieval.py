@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from dataclasses import dataclass
 
 from sqlalchemy import text
@@ -89,6 +90,17 @@ class SearchOutcome:
 
     hits: list[Hit]
     summary: str
+    reranked: bool = False
+
+
+@dataclass
+class SearchResults:
+    """检索页要用的结果：命中切片、降级说明与高亮词。"""
+
+    hits: list[Hit]
+    summary: str
+    terms: list[str]
+    reranked: bool = False
 
 
 async def keyword_search(
@@ -144,8 +156,12 @@ async def search_knowledge(
     query_vector: list[float] | None = None,
     reuse_vector: bool = False,
     limit: int | None = None,
+    union_k: int | None = None,
 ) -> SearchOutcome:
-    """关键词与向量并行召回，按 RRF + 向量并集选证据；候选多时才 rerank。"""
+    """关键词与向量并行召回，按 RRF + 向量并集选证据；候选多时才 rerank。
+
+    union_k 是并集每路取的条数：问答沿用默认配置，检索页传 limit 才能拿满一页。
+    """
     observability.set_input({"query": query, "doc_ids": doc_ids, "limit": limit})
     engine = await get_engine()
     context_limit = max(1, limit or settings.retrieval_context_k)
@@ -170,17 +186,63 @@ async def search_knowledge(
         reranked = True
         fallback = rerank_note or fallback
 
-    selected = (
-        candidates[:context_limit] if reranked else _union(candidates, vector_hits)[:context_limit]
-    )
-    selected = _diversify(selected, context_limit)
+    union_size = max(1, union_k or settings.retrieval_union_k)
+    selected = _select_hits(candidates, vector_hits, context_limit, union_size, reranked=reranked)
     if not selected:
         return SearchOutcome([], "证据相关性不足")
     note = "rerank" if reranked else "本地融合"
-    summary = f"命中 {len(selected)} 段（{note}）"
-    if fallback:
-        summary += f"；{fallback}"
-    return SearchOutcome(selected, summary)
+    return SearchOutcome(selected, _summary(selected, note, fallback), reranked=reranked)
+
+
+def _select_hits(
+    candidates: list[Hit],
+    vector_hits: list[Hit],
+    context_limit: int,
+    union_k: int,
+    *,
+    reranked: bool,
+) -> list[Hit]:
+    """按是否 rerank 选候选，再做同文档上限。"""
+    hits = (
+        candidates[:context_limit]
+        if reranked
+        else _union(candidates, vector_hits, union_k)[:context_limit]
+    )
+    return _diversify(hits, context_limit)
+
+
+def _summary(hits: list[Hit], note: str, fallback: str) -> str:
+    """命中条数与降级说明合成一句给用户看的话。"""
+    summary = f"命中 {len(hits)} 段（{note}）"
+    return f"{summary}；{fallback}" if fallback else summary
+
+
+async def search_for_display(query: str, limit: int) -> SearchResults:
+    """检索页复用同一召回链路，并补上前端高亮用的查询词。"""
+    outcome, terms = await asyncio.gather(
+        search_knowledge(query, limit=limit, union_k=limit), query_terms(query)
+    )
+    return SearchResults(outcome.hits, outcome.summary, terms, outcome.reranked)
+
+
+async def query_terms(query: str) -> list[str]:
+    """取用于高亮的查询词；ES 分词不可用时退回按空白与标点切分。"""
+    terms = await es_index.analyze_query(query)
+    if terms:
+        # 单字词命中率高但噪音大，只保留查询本身就是单字的情况
+        stripped = query.strip()
+        kept = [term for term in terms if len(term) > 1 or term == stripped]
+        if kept:
+            return kept
+    return _split_terms(query)
+
+
+_TERM_SPLIT = re.compile(r"[\s\W_]+", re.UNICODE)
+
+
+def _split_terms(query: str) -> list[str]:
+    """ES 不可用时的兜底切词：按空白与标点分段，中文整段保留。"""
+    return [part for part in _TERM_SPLIT.split(query) if part]
 
 
 async def _recall(
@@ -281,11 +343,11 @@ def _fuse(keyword_hits: list[Hit], vector_hits: list[Hit]) -> list[Hit]:
     return fused
 
 
-def _union(fused: list[Hit], vector_hits: list[Hit]) -> list[Hit]:
+def _union(fused: list[Hit], vector_hits: list[Hit], union_k: int) -> list[Hit]:
     """RRF 前几条 + 向量前几条：补上词面不匹配但语义命中的切片。"""
     out: list[Hit] = []
     seen: set[int] = set()
-    for hit in fused[: settings.retrieval_union_k] + vector_hits[: settings.retrieval_union_k]:
+    for hit in fused[:union_k] + vector_hits[:union_k]:
         if hit.id in seen:
             continue
         seen.add(hit.id)

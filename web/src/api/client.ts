@@ -8,6 +8,7 @@ import type {
   MemoryKind,
   MemoryRow,
   MessagePage,
+  SearchResponse,
   StreamEvent,
 } from "./types";
 
@@ -98,6 +99,16 @@ export async function reprocessDocument(id: string): Promise<void> {
     const payload = (await res.json().catch(() => ({}))) as { detail?: string };
     throw new Error(payload.detail ?? "重新处理失败");
   }
+}
+
+export async function searchChunks(query: string, limit = 10): Promise<SearchResponse> {
+  const params = new URLSearchParams({ q: query, limit: String(limit) });
+  const res = await fetch(`/api/search?${params}`);
+  if (!res.ok) {
+    const payload = (await res.json().catch(() => ({}))) as { detail?: string };
+    throw new Error(payload.detail ?? "检索失败");
+  }
+  return (await res.json()) as SearchResponse;
 }
 
 export async function listMemories(): Promise<MemoryRow[]> {

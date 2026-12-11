@@ -101,6 +101,28 @@ async def search(query: str, doc_ids: list[str] | None, limit: int) -> list[tupl
     return [(int(hit["_id"]), float(hit["_score"])) for hit in resp.json()["hits"]["hits"]]
 
 
+async def analyze_query(query: str) -> list[str]:
+    """按索引的查询分词器切词，供前端高亮；ES 不可用时返回空列表由调用方降级。"""
+    client = await es.get_client()
+    try:
+        resp = await es.request(
+            client,
+            "POST",
+            f"/{settings.es_index}/_analyze",
+            json={"field": "text", "text": query},
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+        raw_tokens = payload.get("tokens", []) if isinstance(payload, dict) else []
+        tokens = [
+            str(token.get("token", "")).strip() for token in raw_tokens if isinstance(token, dict)
+        ]
+    except Exception as exc:  # noqa: BLE001 - 高亮是增强项，失败不能拖垮检索
+        log.warning("查询分词不可用，高亮退回原词切分：%s", exc)
+        return []
+    return [token for token in dict.fromkeys(tokens) if token]
+
+
 async def rebuild() -> None:
     """按 PG 全量重建：ES 是派生数据，删掉可直接从切片重放。"""
     client = await es.get_client()

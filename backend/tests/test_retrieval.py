@@ -143,6 +143,82 @@ def test_es_search_skips_request_when_doc_ids_is_empty(monkeypatch):
     assert called == []
 
 
+def test_es_analyze_query_uses_field_and_dedupes_tokens(monkeypatch):
+    """高亮词必须走索引的查询分词器，不能拿原始 query 直接切字。"""
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["path"] = request.url.path
+        seen["body"] = json.loads(request.content)
+        tokens = [{"token": "住宿"}, {"token": "标准"}, {"token": "住宿"}]
+        return httpx.Response(200, json={"tokens": tokens})
+
+    terms = _run_with_es(monkeypatch, handler, lambda: es_index.analyze_query("住宿标准"))
+
+    assert terms == ["住宿", "标准"]
+    assert seen["path"] == f"/{settings.es_index}/_analyze"
+    assert seen["body"] == {"field": "text", "text": "住宿标准"}
+
+
+def test_es_analyze_query_failure_returns_empty(monkeypatch):
+    """高亮是增强项：分词接口挂了不能把整次检索带失败。"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500)
+
+    assert _run_with_es(monkeypatch, handler, lambda: es_index.analyze_query("住宿")) == []
+
+
+def test_es_analyze_query_malformed_response_returns_empty(monkeypatch):
+    """ES 返回 200 但结构不对时也按不可用降级，不能抛到接口层。"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=[])
+
+    assert _run_with_es(monkeypatch, handler, lambda: es_index.analyze_query("住宿")) == []
+
+
+def test_query_terms_drops_single_char_noise(monkeypatch):
+    async def fake_analyze(query: str) -> list[str]:
+        return ["差旅", "是", "什么"]
+
+    monkeypatch.setattr(es_index, "analyze_query", fake_analyze)
+
+    assert asyncio.run(retrieval.query_terms("差旅是什么")) == ["差旅", "什么"]
+
+
+def test_query_terms_falls_back_to_punctuation_split(monkeypatch):
+    async def fake_analyze(query: str) -> list[str]:
+        return []
+
+    monkeypatch.setattr(es_index, "analyze_query", fake_analyze)
+
+    assert asyncio.run(retrieval.query_terms("住宿标准，差旅/报销")) == ["住宿标准", "差旅", "报销"]
+
+
+def test_search_for_display_keeps_hits_and_terms(monkeypatch):
+    seen: dict = {}
+
+    async def fake_search(query: str, limit: int | None = None, **kwargs):
+        seen["limit"] = limit
+        seen.update(kwargs)
+        return retrieval.SearchOutcome([_hit(1, "a")], "命中 1 段（rerank）", reranked=True)
+
+    async def fake_terms(query: str) -> list[str]:
+        return ["住宿"]
+
+    monkeypatch.setattr(retrieval, "search_knowledge", fake_search)
+    monkeypatch.setattr(retrieval, "query_terms", fake_terms)
+
+    result = asyncio.run(retrieval.search_for_display("住宿", 5))
+
+    assert [hit.id for hit in result.hits] == [1]
+    assert result.summary == "命中 1 段（rerank）"
+    assert result.terms == ["住宿"]
+    assert result.reranked is True
+    assert seen == {"limit": 5, "union_k": 5}
+
+
 def test_es_bulk_raises_when_any_item_fails(monkeypatch):
     def handler(request: httpx.Request) -> httpx.Response:
         payload = {"errors": True, "items": [{"index": {"error": {"type": "mapper"}}}]}
@@ -274,8 +350,16 @@ def test_vector_sql_switches_on_doc_scope():
 def test_union_keeps_rrf_and_vector_hits_without_duplicates():
     fused = [_hit(1, "a"), _hit(2, "a"), _hit(3, "a")]
     vector = [_hit(2, "a"), _hit(4, "b")]
-    hits = _union(fused, vector)
+    hits = _union(fused, vector, 3)
     assert [hit.id for hit in hits] == [1, 2, 3, 4]
+
+
+def test_union_uses_the_requested_size_for_display_search():
+    """检索页要 10 条时不能仍被默认的 3+3 并集截住。"""
+    fused = [_hit(i, "a") for i in range(1, 8)]
+    vector = [_hit(i, "b") for i in range(8, 15)]
+
+    assert len(_union(fused, vector, 6)) == 12
 
 
 def test_diversify_caps_chunks_per_document():

@@ -29,6 +29,27 @@ export interface DocumentContent {
   status: string;
 }
 
+export interface SearchHit {
+  chunk_id: number;
+  doc_id: string;
+  doc_name: string;
+  page: number | null;
+  heading_path: string | null;
+  text: string;
+  score: number;
+  similarity: number;
+}
+
+export interface SearchResponse {
+  query: string;
+  /** ES 查询分词器的切词结果，前端据此高亮；ES 不可用时是原词切分 */
+  terms: string[];
+  summary: string;
+  /** true 时排序依据是 rerank 分，score 才是可展示的相关度 */
+  reranked: boolean;
+  hits: SearchHit[];
+}
+
 export interface Health {
   ok: boolean;
   embedding_provider: string;

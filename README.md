@@ -57,6 +57,7 @@ web/
     pages/
       Chat/{Screen.tsx, components/, utils/, store.ts, stream.ts}
       Documents/{Screen.tsx, components/, utils/, store.ts}
+      Search/{Screen.tsx, components/, utils/, store.ts}
       Memories/{Screen.tsx, components/, utils/, store.ts}
 docs/                   架构与规范
 scripts/                本地环境脚本
@@ -130,7 +131,9 @@ pnpm install
 pnpm --dir web dev
 ```
 
-前端页面：`/chat` 问答（左侧会话边栏可收起，会话写回 URL，可刷新恢复）、`/documents` 文档管理、`/memories` 长期记忆。旧的 `/conversations` 会跳到问答页，会话列表已并入侧栏。
+前端页面：`/chat` 问答（左侧会话边栏可收起，会话写回 URL，可刷新恢复）、`/search` 直接检索文档切片
+（结果按文档合并、关键词高亮）、
+`/documents` 文档管理、`/memories` 长期记忆。旧的 `/conversations` 会跳到问答页，会话列表已并入侧栏。
 
 消息里直接贴链接时会读取该页面（不走搜索）；内网地址会被拒绝。
 
@@ -154,6 +157,7 @@ pnpm --dir web dev
 | POST | /api/documents/{id}/reprocess | 失败重试 |
 | GET | /api/documents/{id}/chunks | 查看切片（调试） |
 | POST | /api/chat | SSE：session → meta → token… → done |
+| GET | /api/search | 直接检索切片（ES + pgvector + RRF + rerank），返回高亮词、rerank 标记与降级说明 |
 | GET | /api/conversations | 会话列表（消息数、最后活动时间），q 参数只检索标题（ES） |
 | PATCH | /api/conversations/{id} | 改会话标题 |
 | DELETE | /api/conversations/{id} | 删除会话及其消息 |

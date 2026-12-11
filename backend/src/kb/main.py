@@ -19,6 +19,7 @@ from kb.common.redis import create_redis
 from kb.documents.api import router as documents_router
 from kb.memory.api import router as memory_router
 from kb.retrieval import es_index
+from kb.retrieval.api import router as search_router
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +54,7 @@ app.add_middleware(
 app.include_router(documents_router)
 app.include_router(chat_router)
 app.include_router(memory_router)
+app.include_router(search_router)
 app.include_router(common_api.router)
 
 

@@ -45,6 +45,7 @@ def _summary_section(summary: dict) -> list[str]:
     if summary["plan"] and summary["plan"].get("mean_hops") is not None:
         lines.append(f"- 平均子问题数：{summary['plan']['mean_hops']}")
     lines.extend(_summary_line("回答正确率", summary["answer"], "accuracy"))
+    lines.extend(_summary_line("引用合规率", summary["citations"], "accuracy"))
     if summary["latency_ms"]:
         lines.append(f"- 延迟 p50：{summary['latency_ms']['p50']} ms")
     return lines
@@ -55,8 +56,8 @@ def _detail_section(results: list[CaseResult], *, redact: bool = False) -> list[
         "",
         "## 明细",
         "",
-        "| 问题 | 路由 | 多跳 | recall | coverage | 回答 | 耗时 ms | 错误 |",
-        "|---|---|---|---|---|---|---|---|",
+        "| 问题 | 路由 | 多跳 | recall | coverage | 回答 | 引用 | 耗时 ms | 错误 |",
+        "|---|---|---|---|---|---|---|---|---|",
     ]
     lines.extend(_row(item, redact=redact) for item in results)
     return lines
@@ -65,15 +66,18 @@ def _detail_section(results: list[CaseResult], *, redact: bool = False) -> list[
 def _row(item: CaseResult, *, redact: bool = False) -> str:
     question = redact_text(item.question) if redact else item.question
     error = redact_text(item.error) if redact and item.error else item.error
-    return (
-        "| {question} | {route} | {plan} | {recall} | {coverage} | {answer} | {latency} | {error} |"
-    ).format(
+    row = (
+        "| {question} | {route} | {plan} | {recall} | {coverage} "
+        "| {answer} | {citations} | {latency} | {error} |"
+    )
+    return row.format(
         question=question,
         route=_show(item.route_actual, item.route_ok),
         plan=_show_plan(item.plan_ok, item.hops),
         recall=_ratio(item.recall),
         coverage=_ratio(item.coverage),
         answer=_show_bool(item.answer_ok),
+        citations=_show_bool(item.citations_ok),
         latency=item.latency_ms or "—",
         error=error or "—",
     )

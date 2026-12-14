@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from langchain_core.tools import StructuredTool
 
 from kb.chat.generation import agent, tools
+from kb.chat.generation.sufficiency import RetrievalFact
 from kb.chat.generation.tools import Citations
 from kb.chat.utils import MODE_HINTS, ChatRequest, Decision, Trace
 from kb.common.config import settings
@@ -143,3 +144,48 @@ def test_turn_tool_names_notes_kb_web_policy(monkeypatch):
     assert "search_knowledge" in names
     assert "web_search" not in names
     assert any(step.title == "工具策略" for step in turn.trace.steps)
+
+
+def test_sufficiency_hint_goes_after_tool_results():
+    """检索 0 命中时，代码追加尾部提示并留下轨迹，不再只靠提示词叮嘱。"""
+    turn = _turn("kb", "住宿标准是多少")
+    turn.decision.sub_questions = ["住宿标准", "报销时限"]
+    turn.ledger.add(RetrievalFact(query="住宿标准", hits=0))
+    messages: list[dict] = [{"role": "tool", "tool_call_id": "call_1", "content": "没有命中"}]
+
+    assert agent._note_sufficiency(turn, messages, 0, is_final=False) is True
+    assert messages[-1]["role"] == "system"
+    assert "换实体" in messages[-1]["content"]
+    assert turn.trace.steps[-1].title == "检索充分性"
+
+
+def test_last_round_asks_model_to_name_the_gap():
+    turn = _turn("kb", "住宿标准是多少")
+    turn.ledger.add(RetrievalFact(query="住宿标准", hits=0))
+    messages: list[dict] = []
+
+    assert agent._note_sufficiency(turn, messages, 0, is_final=True) is True
+    assert turn.trace.steps[-1].title == "证据不足"
+    assert "明确说明缺哪一部分" in messages[-1]["content"]
+
+
+def test_same_gap_is_noted_once():
+    """同一个原因只提示一次：重复的尾部消息不改变判断，只占上下文。"""
+    turn = _turn("kb", "住宿标准是多少")
+    turn.ledger.add(RetrievalFact(query="住宿标准", hits=0))
+    messages: list[dict] = []
+
+    assert agent._note_sufficiency(turn, messages, 0, is_final=False) is True
+    assert agent._note_sufficiency(turn, messages, 0, is_final=False) is False
+    assert len(messages) == 1
+
+
+def test_final_hint_fires_after_retry_hint():
+    """同一条原因在最后一步换成「说明缺口」：标题不同，仍要提示一次。"""
+    turn = _turn("kb", "住宿标准是多少")
+    turn.ledger.add(RetrievalFact(query="住宿标准", hits=0))
+    messages: list[dict] = []
+
+    assert agent._note_sufficiency(turn, messages, 0, is_final=False) is True
+    assert agent._note_sufficiency(turn, messages, 0, is_final=True) is True
+    assert turn.trace.steps[-1].title == "证据不足"

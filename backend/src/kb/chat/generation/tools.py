@@ -18,7 +18,7 @@ from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import BaseModel, Field, ValidationError
 
 from kb import providers
-from kb.chat.generation import urltool
+from kb.chat.generation import sufficiency, urltool
 from kb.common import observability
 from kb.common.cache import TTLCache
 from kb.common.config import settings
@@ -125,23 +125,33 @@ class ReadUrlArgs(BaseModel):
     url: str = Field(description="要读取的网页地址")
 
 
-def build(citations: Citations, doc_ids: list[str] | None) -> dict[str, BaseTool]:
-    """按本轮请求构造工具：引用编号与文档过滤是请求级状态，不能做成全局单例。"""
+def build(
+    citations: Citations,
+    doc_ids: list[str] | None,
+    ledger: sufficiency.RetrievalLedger | None = None,
+) -> dict[str, BaseTool]:
+    """按本轮请求构造工具：引用编号、文档过滤与检索流水都是请求级状态。"""
     return {
-        "search_knowledge": _knowledge_tool(citations, doc_ids),
-        "read_document": _document_tool(citations, doc_ids),
+        "search_knowledge": _knowledge_tool(citations, doc_ids, ledger),
+        "read_document": _document_tool(citations, doc_ids, ledger),
         "web_search": _web_tool(citations),
         "read_url": _url_tool(citations),
     }
 
 
-def _knowledge_tool(citations: Citations, doc_ids: list[str] | None) -> BaseTool:
-    """知识库检索：命中切片带引用编号，未命中返回可读说明。"""
+def _knowledge_tool(
+    citations: Citations,
+    doc_ids: list[str] | None,
+    ledger: sufficiency.RetrievalLedger | None = None,
+) -> BaseTool:
+    """知识库检索：命中切片带引用编号，未命中返回可读说明，并记下结果事实。"""
 
     async def search_knowledge(query: str, top_k: int = 6) -> tuple[str, str]:
         outcome = await search_documents(
             query, doc_ids, limit=max(1, min(top_k, 6)), follow_up=True
         )
+        if ledger is not None:
+            ledger.add(sufficiency.RetrievalFact(query=query, hits=len(outcome.hits)))
         if not outcome.hits:
             return "没有命中任何切片", outcome.summary
         return format_hits(outcome.hits, citations), outcome.summary
@@ -155,8 +165,12 @@ def _knowledge_tool(citations: Citations, doc_ids: list[str] | None) -> BaseTool
     )
 
 
-def _document_tool(citations: Citations, doc_ids: list[str] | None) -> BaseTool:
-    """读单篇文档：小文档整篇返回，长篇按 query 定位相关段落。"""
+def _document_tool(
+    citations: Citations,
+    doc_ids: list[str] | None,
+    ledger: sufficiency.RetrievalLedger | None = None,
+) -> BaseTool:
+    """读单篇文档：小文档整篇返回，长篇按 query 定位相关段落，并记下结果事实。"""
 
     async def read_document(name: str, query: str = "") -> tuple[str, str]:
         row = await documents_db.find_markdown_by_name(name, doc_ids)
@@ -170,6 +184,12 @@ def _document_tool(citations: Citations, doc_ids: list[str] | None) -> BaseTool:
         if query.strip():
             # 长篇不能只给开头：用同一套混合检索在单篇文档内定位相关段落。
             outcome = await search_documents(query, [str(row.id)], limit=6, follow_up=True)
+            if ledger is not None:
+                ledger.add(
+                    sufficiency.RetrievalFact(
+                        query=query, hits=len(outcome.hits), is_document_read=True
+                    )
+                )
             if not outcome.hits:
                 return (
                     f"《{row.name}》里没有找到与「{query}」相关的段落；可以换实体名、关键术语或收尾词再试。",
@@ -198,6 +218,9 @@ def _document_tool(citations: Citations, doc_ids: list[str] | None) -> BaseTool:
                 "score": 1.0,
             }
         )
+        if ledger is not None:
+            # 不带 query 的整篇读取算一次动作，但没有「命中几条」这个概念
+            ledger.add(sufficiency.RetrievalFact(query="", hits=1, is_document_read=True))
         return (
             f"[{index}] 《{row.name}》（共 {len(markdown)} 字{note}）\n{body}",
             f"《{row.name}》（{len(markdown)} 字）",

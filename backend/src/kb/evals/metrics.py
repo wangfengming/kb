@@ -22,6 +22,7 @@ class CaseResult:
     plan_ok: bool | None = None
     hops: int | None = None
     answer_ok: bool | None = None
+    citations_ok: bool | None = None
     latency_ms: int = 0
     tokens: int = 0
     error: str | None = None
@@ -72,6 +73,7 @@ def aggregate(results: list[CaseResult]) -> dict:
         "retrieval": _retrieval_block(results),
         "plan": _plan_block(results),
         "answer": _answer_block(results),
+        "citations": _citations_block(results),
         "latency_ms": _latency_block(results),
         "tokens": sum(item.tokens for item in results),
     }
@@ -107,6 +109,19 @@ def _answer_block(results: list[CaseResult]) -> dict | None:
         "total": len(answers),
         "correct": correct,
         "accuracy": round(correct / len(answers), 4),
+    }
+
+
+def _citations_block(results: list[CaseResult]) -> dict | None:
+    """引用合规率：编号必须来自本轮证据，有证据就要标注。"""
+    judged = [item for item in results if item.citations_ok is not None]
+    if not judged:
+        return None
+    correct = sum(1 for item in judged if item.citations_ok)
+    return {
+        "total": len(judged),
+        "correct": correct,
+        "accuracy": round(correct / len(judged), 4),
     }
 
 

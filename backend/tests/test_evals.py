@@ -75,6 +75,12 @@ def test_aggregate_counts_plan_and_hops():
     assert summary["plan"]["mean_hops"] == 2.0
 
 
+def test_aggregate_counts_citation_compliance():
+    summary = aggregate([CaseResult("q1", citations_ok=True), CaseResult("q2", citations_ok=False)])
+
+    assert summary["citations"] == {"total": 2, "correct": 1, "accuracy": 0.5}
+
+
 def test_shipped_dataset_is_valid():
     cases = load_cases(DATASET)
 

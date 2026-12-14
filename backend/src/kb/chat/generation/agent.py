@@ -13,7 +13,8 @@ from dataclasses import dataclass, field
 from langchain_core.tools import BaseTool
 
 from kb import providers
-from kb.chat.generation import tools, urltool
+from kb.chat.generation import sufficiency, tools, urltool
+from kb.chat.generation.sufficiency import RetrievalLedger
 from kb.chat.generation.tools import Citations
 from kb.chat.utils import (
     MAX_HISTORY_TOKENS,
@@ -38,6 +39,10 @@ CONTINUE_PROMPT = (
     "上一条回答在生成中途被用户中止。请从断开处接着写完："
     "不要重复已经写过的句子，不要重新开头，也不要总结前文；直接输出续写的部分。"
 )
+RETRY_HINT = "检索还不充分：{reason}。换实体、时间或指标再查一次；确实没有就直说资料里缺什么。"
+FINAL_HINT = (
+    "检索仍不充分：{reason}，且已到工具步数上限。作答时明确说明缺哪一部分，不要用常识补全。"
+)
 
 
 @dataclass
@@ -57,6 +62,8 @@ class Turn:
     request: ChatRequest
     trace: Trace
     citations: Citations
+    # 本轮检索流水：工具往里追加事实，循环据此判断证据够不够
+    ledger: RetrievalLedger = field(default_factory=RetrievalLedger)
     evidence: str = ""
     allow_tools: bool = True
     history_tokens: int = MAX_HISTORY_TOKENS
@@ -71,7 +78,7 @@ class Turn:
 
 async def stream(turn: Turn) -> AsyncIterator[ChatEvent]:
     """循环到模型给出回答或达到步数上限；最后一步强制不带工具，保证收敛。"""
-    available = tools.build(turn.citations, turn.request.doc_ids)
+    available = tools.build(turn.citations, turn.request.doc_ids, turn.ledger)
     messages = await _seed_messages(turn, available)
     names = _turn_tool_names(turn)
     if turn.trace.steps:
@@ -93,8 +100,39 @@ async def stream(turn: Turn) -> AsyncIterator[ChatEvent]:
 
         if not calls:
             break
+        before = len(turn.ledger.facts)
         async for event in _handoff_to_tools(turn, messages, available, calls, round_start):
             yield event
+        # 下一轮还有工具可用就催它补查，只能用最后一步作答就让它把缺口说清楚
+        if _note_sufficiency(turn, messages, before, is_final=step >= max_steps - 2):
+            yield ChatEvent("trace", turn.trace.payload())
+
+
+def _note_sufficiency(turn: Turn, messages: list[dict], before: int, *, is_final: bool) -> bool:
+    """把「证据够不够」写进轨迹和尾部提示；返回是否新增了轨迹步。
+
+    提示追加在工具结果之后，只动尾部：system 提示与历史前缀仍然命中缓存。
+    """
+    facts = turn.ledger.facts
+    reason = sufficiency.check(facts[before:], facts[:before], turn.decision.sub_questions)
+    title = "证据不足" if is_final else "检索充分性"
+    if reason is None or _already_noted(turn.trace, title, reason):
+        return False
+    turn.trace.add("thinking", title, reason)
+    hint = FINAL_HINT if is_final else RETRY_HINT
+    messages.append({"role": "system", "content": hint.format(reason=reason)})
+    return True
+
+
+def _already_noted(trace: Trace, title: str, reason: str) -> bool:
+    """同一个原因只说一次：重复同样的提示既不改变模型判断，又占上下文。
+
+    最后一次作答换成「说明缺口」时标题不同，仍然要提示。
+    """
+    for step in reversed(trace.steps):
+        if step.title in {"检索充分性", "证据不足"}:
+            return step.title == title and step.detail == reason
+    return False
 
 
 def _turn_tool_names(turn: Turn) -> list[str]:

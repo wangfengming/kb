@@ -14,7 +14,7 @@ from collections.abc import AsyncIterator
 from kb import providers
 from kb.chat.db import conversations as conversations_db
 from kb.chat.db import messages as db
-from kb.chat.generation import agent
+from kb.chat.generation import agent, citation_check
 from kb.chat.generation import context as context_service
 from kb.chat.generation import intent as intent_service
 from kb.chat.generation.tools import Citations
@@ -193,6 +193,7 @@ async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
             # 工具结果在生成过程中才确定，收尾时再补一次 meta，前端引用面板才是全的
             yield ChatEvent("meta", meta_payload(decision, citations))
             content = "".join(turn.reply.parts)
+            citation_check.note(turn.trace, content, len(turn.citations.items))
             _settle_memory(memory_task, trace)
             turn_usage = usage_service.merge_usage(intent_usage, turn.usage)
             settled = True

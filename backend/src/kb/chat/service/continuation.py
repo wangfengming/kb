@@ -11,7 +11,7 @@ from kb import providers
 from kb.chat.db import continuation as continuation_db
 from kb.chat.db import conversations as conversations_db
 from kb.chat.db import messages as db
-from kb.chat.generation import agent
+from kb.chat.generation import agent, citation_check
 from kb.chat.generation import context as context_service
 from kb.chat.generation.tools import Citations
 from kb.chat.service import usage as usage_service
@@ -71,7 +71,9 @@ async def stream(request: ChatRequest) -> AsyncIterator[ChatEvent]:
         if not delta.strip():
             yield ChatEvent("error", {"message": "没有生成新内容，请重试"})
             return
+        content = str(answer["content"]) + delta
         turn.trace.add("thinking", "续写回答", None, turn.llm_ms)
+        citation_check.note(turn.trace, content, len(citations.items))
         merged_trace = turn.trace.payload()
         settled = True
         written = await continuation_db.append_answer(
@@ -85,7 +87,6 @@ async def stream(request: ChatRequest) -> AsyncIterator[ChatEvent]:
         if not written:
             yield ChatEvent("error", {"message": "这条回答已经被继续过，请刷新后查看"})
             return
-        content = str(answer["content"]) + delta
         span.update(output={"answer": content[:2000]})
         # 工具没重跑，引用还是原来那份；再推一次 meta 让前端引用面板保持完整
         yield ChatEvent("meta", meta_payload(decision, citations))

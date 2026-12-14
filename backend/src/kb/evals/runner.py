@@ -17,6 +17,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from kb import providers
+from kb.chat.generation import citation_check
 from kb.chat.generation import intent as intent_service
 from kb.chat.generation.tools import Citations, format_hits
 from kb.chat.utils import evidence_messages, mode_hint, system_prompt
@@ -137,11 +138,12 @@ async def _eval_answer(case: EvalCase) -> CaseResult:
     if not case.must_include and not case.must_not_include:
         return CaseResult(question=case.question)
     started = time.perf_counter()
-    evidence = await _case_evidence(case)
+    evidence, citations = await _case_evidence(case)
     answer, usage = await _answer_once(case.question, evidence)
     return CaseResult(
         question=case.question,
         answer_ok=answer_check(case.must_include, case.must_not_include, answer),
+        citations_ok=_citations_ok(answer, len(citations.items)),
         latency_ms=int((time.perf_counter() - started) * 1000),
         tokens=int(usage.get("total_tokens") or 0),
     )
@@ -179,13 +181,23 @@ async def _eval_multihop(case: EvalCase) -> CaseResult:
     )
 
 
-async def _case_evidence(case: EvalCase) -> str:
+async def _case_evidence(case: EvalCase) -> tuple[str, Citations]:
+    """构造评测用证据；同时返回引用容器，供回答的引用校验使用。"""
     if case.evidence is not None:
-        return "\n\n".join(case.evidence)
+        return "\n\n".join(case.evidence), Citations()
     outcome = await search_knowledge(
         case.question, case.doc_ids, limit=settings.retrieval_context_k
     )
-    return format_hits(outcome.hits, Citations())
+    citations = Citations()
+    return format_hits(outcome.hits, citations), citations
+
+
+def _citations_ok(answer: str, total: int) -> bool | None:
+    """没有证据时无从判断是否该标注，返回 None 让汇总跳过这一题。"""
+    if not total:
+        return None
+    report = citation_check.check_answer(answer, total)
+    return not report.unknown and not report.is_missing
 
 
 async def _answer_once(question: str, evidence: str) -> tuple[str, dict]:
@@ -246,6 +258,7 @@ def _merge(target: CaseResult, part: CaseResult) -> None:
         "plan_ok",
         "hops",
         "answer_ok",
+        "citations_ok",
     ):
         value = getattr(part, name)
         if value is not None:

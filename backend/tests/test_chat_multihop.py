@@ -4,8 +4,8 @@ import pytest
 from pydantic import ValidationError
 
 from kb.chat.generation import agent, intent
+from kb.chat.generation.evidence import Citations
 from kb.chat.generation.intent import IntentResult
-from kb.chat.generation.tools import Citations
 from kb.chat.service import chat as service
 from kb.chat.utils import ChatRequest, Decision, Trace
 from kb.common.config import Settings, settings

@@ -3,14 +3,22 @@ import json
 from types import SimpleNamespace
 
 import httpx
+import pytest
+from pydantic import ValidationError
 
-from kb.chat.generation.tools import Citations, format_hits
+from kb.chat.generation.evidence import Citations, format_hits
 from kb.common import es
-from kb.common.config import settings
+from kb.common.config import Settings, settings
 from kb.retrieval import es_index, retrieval
 from kb.retrieval.fusion import diversify, union
 from kb.retrieval.retrieval import search_knowledge
 from kb.retrieval.types import Hit
+
+
+def test_settings_rejects_weak_score_below_floor():
+    """弱证据线低于丢弃线时，“证据偏弱”永远不出现，提示等于静默失效。"""
+    with pytest.raises(ValidationError):
+        Settings(rerank_score_floor=0.30, rerank_weak_score=0.20)
 
 
 def _hit(chunk_id: int, doc_id: str, text: str = "正文", similarity: float = 0.0) -> Hit:

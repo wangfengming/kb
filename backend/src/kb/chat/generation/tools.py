@@ -16,9 +16,11 @@ from langchain_core.messages import BaseMessage
 from langchain_core.tools import BaseTool, StructuredTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import BaseModel, Field, ValidationError
+from sqlalchemy.engine import Row
 
 from kb import providers
 from kb.chat.generation import sufficiency, urltool
+from kb.chat.generation.evidence import Citations, format_hits, quality_note
 from kb.common import observability
 from kb.common.cache import TTLCache
 from kb.common.config import settings
@@ -26,7 +28,6 @@ from kb.common.singleflight import SingleFlight
 from kb.common.utils.messages import text_of
 from kb.documents import db as documents_db
 from kb.retrieval.retrieval import search_knowledge as search_documents
-from kb.retrieval.types import Hit
 
 log = logging.getLogger(__name__)
 
@@ -38,7 +39,8 @@ TOOL_LABELS = {
 }
 
 # 联网结果在进程内短时复用：重跑整轮、多轮读同一链接时，不必再等外部请求。
-# 知识库检索不缓存：文档增删会让结果立刻过期，而且它本来就是本地查询。
+# 知识库检索不做进程级缓存：文档增删会让结果立刻过期；只在同一轮内复用，
+# 见 RetrievalMemo。
 _search_cache: TTLCache[list[dict]] = TTLCache(settings.web_cache_ttl_s, max_items=128)
 _page_cache: TTLCache[tuple[str, str]] = TTLCache(settings.web_cache_ttl_s, max_items=64)
 _search_flight = SingleFlight(_search_cache)
@@ -52,44 +54,36 @@ def reset_cache() -> None:
 
 
 @dataclass
-class Citations:
-    """本轮所有引用，编号与工具结果里的 [n] 一一对应。"""
-
-    items: list[dict] = field(default_factory=list)
-    # 同一页被多次搜到很常见：同 URL / 同切片复用编号，避免引用面板被重复项灌满
-    _keys: dict[tuple, int] = field(default_factory=dict)
-
-    def __post_init__(self) -> None:
-        # 续写沿用上一条回答的引用：编号按 items 顺序保持，去重表按原顺序重建
-        for index, item in enumerate(self.items, start=1):
-            self._keys.setdefault(_source_key(item), index)
-
-    def add(self, source: dict) -> int:
-        key = _source_key(source)
-        existing = self._keys.get(key)
-        if existing is not None:
-            return existing
-        self.items.append(source)
-        self._keys[key] = len(self.items)
-        return len(self.items)
-
-    def payload(self) -> list[dict]:
-        """补上 1 起的编号：模型用 [n]，前端按同一套编号展示。"""
-        return [{"index": index, **item} for index, item in enumerate(self.items, start=1)]
-
-
-def _source_key(source: dict) -> tuple:
-    if source.get("source_type") == "web":
-        return ("web", source.get("url") or source.get("title"))
-    return ("doc", source.get("doc_id"), (source.get("snippet") or "")[:120])
-
-
-@dataclass
 class ToolOutcome:
     """工具执行结果：给模型看的文本 + 给轨迹看的一句话摘要。"""
 
     text: str
     summary: str
+
+
+@dataclass
+class RetrievalMemo:
+    """同一轮内的检索复用表。
+
+    一轮里文档集合不变（上传、删除是分钟级动作），同一查询重跑只是白花一次
+    embedding + ES + pgvector + rerank；跨轮不缓存，文档增删立即生效。
+    """
+
+    # 键由工具名、文档范围与归一化查询组成；值是上次给模型的正文与命中条数
+    results: dict[tuple[str, ...], tuple[str, int]] = field(default_factory=dict)
+
+    def reuse(self, key: tuple[str, ...]) -> tuple[str, int] | None:
+        return self.results.get(key)
+
+    def remember(self, key: tuple[str, ...], text: str, hits: int) -> None:
+        self.results.setdefault(key, (text, hits))
+
+
+def _reused(cached: tuple[str, int]) -> tuple[str, str]:
+    """重复调用直接返回上次结果：模型要的是证据，不是再等一次检索。"""
+    text, hits = cached
+    note = "这次调用与之前完全相同，结果没有变化，已省略重复检索；换检索词或换文档才能拿到新证据"
+    return f"{text}\n\n（{note}）", f"重复调用，复用上次 {hits} 段"
 
 
 class SearchKnowledgeArgs(BaseModel):
@@ -129,32 +123,33 @@ def build(
     citations: Citations,
     doc_ids: list[str] | None,
     ledger: sufficiency.RetrievalLedger | None = None,
+    memo: RetrievalMemo | None = None,
 ) -> dict[str, BaseTool]:
     """按本轮请求构造工具：引用编号、文档过滤与检索流水都是请求级状态。"""
+    scope = _ToolScope(citations, doc_ids, ledger, memo)
     return {
-        "search_knowledge": _knowledge_tool(citations, doc_ids, ledger),
-        "read_document": _document_tool(citations, doc_ids, ledger),
+        "search_knowledge": _knowledge_tool(scope),
+        "read_document": _document_tool(scope),
         "web_search": _web_tool(citations),
         "read_url": _url_tool(citations),
     }
 
 
-def _knowledge_tool(
-    citations: Citations,
-    doc_ids: list[str] | None,
-    ledger: sufficiency.RetrievalLedger | None = None,
-) -> BaseTool:
+@dataclass(frozen=True)
+class _ToolScope:
+    """一次请求内检索类工具共享的请求级状态：引用编号、文档过滤、检索流水与复用表。"""
+
+    citations: Citations
+    doc_ids: list[str] | None
+    ledger: sufficiency.RetrievalLedger | None = None
+    memo: RetrievalMemo | None = None
+
+
+def _knowledge_tool(scope: _ToolScope) -> BaseTool:
     """知识库检索：命中切片带引用编号，未命中返回可读说明，并记下结果事实。"""
 
     async def search_knowledge(query: str, top_k: int = 6) -> tuple[str, str]:
-        outcome = await search_documents(
-            query, doc_ids, limit=max(1, min(top_k, 6)), follow_up=True
-        )
-        if ledger is not None:
-            ledger.add(sufficiency.RetrievalFact(query=query, hits=len(outcome.hits)))
-        if not outcome.hits:
-            return "没有命中任何切片", outcome.summary
-        return format_hits(outcome.hits, citations), outcome.summary
+        return await _search_knowledge(scope, query, max(1, min(top_k, 6)))
 
     return StructuredTool.from_function(
         coroutine=search_knowledge,
@@ -165,66 +160,35 @@ def _knowledge_tool(
     )
 
 
-def _document_tool(
-    citations: Citations,
-    doc_ids: list[str] | None,
-    ledger: sufficiency.RetrievalLedger | None = None,
-) -> BaseTool:
+async def _search_knowledge(scope: _ToolScope, query: str, limit: int) -> tuple[str, str]:
+    """同一查询在一轮内复用上次结果；首次查询才真的跑检索并记录事实。"""
+    key = ("knowledge", sufficiency.normalize(query), str(limit))
+    cached = scope.memo.reuse(key) if scope.memo is not None else None
+    if cached is not None:
+        return _reused(cached)
+    outcome = await search_documents(query, scope.doc_ids, limit=limit, follow_up=True)
+    if scope.ledger is not None:
+        scope.ledger.add(sufficiency.RetrievalFact(query=query, hits=len(outcome.hits)))
+    text = (
+        format_hits(outcome.hits, scope.citations, quality=quality_note(outcome))
+        if outcome.hits
+        else "没有命中任何切片"
+    )
+    if scope.memo is not None:
+        scope.memo.remember(key, text, len(outcome.hits))
+    return text, outcome.summary
+
+
+def _document_tool(scope: _ToolScope) -> BaseTool:
     """读单篇文档：小文档整篇返回，长篇按 query 定位相关段落，并记下结果事实。"""
 
     async def read_document(name: str, query: str = "") -> tuple[str, str]:
-        row = await documents_db.find_markdown_by_name(name, doc_ids)
+        row = await documents_db.find_markdown_by_name(name, scope.doc_ids)
         if row is None:
-            available = await documents_db.list_ready_names(doc_ids)
-            hint = (
-                "；可用文档：" + "、".join(f"《{item}》" for item in available) if available else ""
-            )
-            return f"没有找到文档「{name}」{hint}", "没有匹配文档"
-        markdown = row.markdown or ""
+            return await _missing_document(name, scope.doc_ids)
         if query.strip():
-            # 长篇不能只给开头：用同一套混合检索在单篇文档内定位相关段落。
-            outcome = await search_documents(query, [str(row.id)], limit=6, follow_up=True)
-            if ledger is not None:
-                ledger.add(
-                    sufficiency.RetrievalFact(
-                        query=query, hits=len(outcome.hits), is_document_read=True
-                    )
-                )
-            if not outcome.hits:
-                return (
-                    f"《{row.name}》里没有找到与「{query}」相关的段落；可以换实体名、关键术语或收尾词再试。",
-                    "没有匹配段落",
-                )
-            return (
-                f"《{row.name}》中与「{query}」最相关的段落：\n"
-                f"{format_hits(outcome.hits, citations)}",
-                outcome.summary,
-            )
-        body = markdown[: max(200, settings.tool_document_chars - 200)]
-        # 截断必须告诉模型，否则它会拿前 5800 字断言“文档里没有”
-        note = (
-            f"，以下为前 {len(body)} 字；文档较长，建议带 query 读取相关段落，不要据此断言全文"
-            if len(body) < len(markdown)
-            else ""
-        )
-        index = citations.add(
-            {
-                "source_type": "document",
-                "doc_id": str(row.id),
-                "doc_name": row.name,
-                "page": None,
-                "heading_path": "",
-                "snippet": markdown[:300],
-                "score": 1.0,
-            }
-        )
-        if ledger is not None:
-            # 不带 query 的整篇读取算一次动作，但没有「命中几条」这个概念
-            ledger.add(sufficiency.RetrievalFact(query="", hits=1, is_document_read=True))
-        return (
-            f"[{index}] 《{row.name}》（共 {len(markdown)} 字{note}）\n{body}",
-            f"《{row.name}》（{len(markdown)} 字）",
-        )
+            return await _search_in_document(scope, row, query)
+        return _whole_document(scope, row, row.markdown or "")
 
     return StructuredTool.from_function(
         coroutine=read_document,
@@ -236,6 +200,66 @@ def _document_tool(
         ),
         args_schema=ReadDocumentArgs,
         response_format="content_and_artifact",
+    )
+
+
+async def _missing_document(name: str, doc_ids: list[str] | None) -> tuple[str, str]:
+    """没找到文档时把可用文档名带回去，免得模型继续猜。"""
+    available = await documents_db.list_ready_names(doc_ids)
+    hint = "；可用文档：" + "、".join(f"《{item}》" for item in available) if available else ""
+    return f"没有找到文档「{name}」{hint}", "没有匹配文档"
+
+
+async def _search_in_document(scope: _ToolScope, row: Row, query: str) -> tuple[str, str]:
+    """长篇不能只给开头：用同一套混合检索在单篇文档内定位相关段落。"""
+    key = ("document", str(row.id), sufficiency.normalize(query))
+    cached = scope.memo.reuse(key) if scope.memo is not None else None
+    if cached is not None:
+        return _reused(cached)
+    outcome = await search_documents(query, [str(row.id)], limit=6, follow_up=True)
+    if scope.ledger is not None:
+        scope.ledger.add(
+            sufficiency.RetrievalFact(query=query, hits=len(outcome.hits), is_document_read=True)
+        )
+    if outcome.hits:
+        text = (
+            f"《{row.name}》中与「{query}」最相关的段落：\n"
+            f"{format_hits(outcome.hits, scope.citations, quality=quality_note(outcome))}"
+        )
+    else:
+        text = (
+            f"《{row.name}》里没有找到与「{query}」相关的段落；可以换实体名、关键术语或收尾词再试。"
+        )
+    if scope.memo is not None:
+        scope.memo.remember(key, text, len(outcome.hits))
+    return text, outcome.summary if outcome.hits else "没有匹配段落"
+
+
+def _whole_document(scope: _ToolScope, row: Row, markdown: str) -> tuple[str, str]:
+    """整篇返回一小段正文；截断必须说清，否则模型会拿开头断言全文。"""
+    body = markdown[: max(200, settings.tool_document_chars - 200)]
+    note = (
+        f"，以下为前 {len(body)} 字；文档较长，建议带 query 读取相关段落，不要据此断言全文"
+        if len(body) < len(markdown)
+        else ""
+    )
+    index = scope.citations.add(
+        {
+            "source_type": "document",
+            "doc_id": str(row.id),
+            "doc_name": row.name,
+            "page": None,
+            "heading_path": "",
+            "snippet": markdown[:300],
+            "score": 1.0,
+        }
+    )
+    if scope.ledger is not None:
+        # 不带 query 的整篇读取算一次动作，但没有「命中几条」这个概念
+        scope.ledger.add(sufficiency.RetrievalFact(query="", hits=1, is_document_read=True))
+    return (
+        f"[{index}] 《{row.name}》（共 {len(markdown)} 字{note}）\n{body}",
+        f"《{row.name}》（{len(markdown)} 字）",
     )
 
 
@@ -335,53 +359,3 @@ def _validation_text(exc: ValidationError) -> str:
     location = ".".join(str(part) for part in first.get("loc", ()))
     reason = first.get("msg") or "参数校验失败"
     return f"参数不合法：{location} {reason}".strip()
-
-
-def format_hits(hits: list[Hit], citations: Citations) -> str:
-    """把命中切片格式化成带引用编号的证据块；预取与工具调用共用。
-
-    按条累加而不是最后整体截断：整体截断会把最后一段切在半句上，
-    模型看不到后半段，容易把“没读到”当成“原文到这里就结束”。
-    """
-    blocks: list[str] = []
-    used = 0
-    skipped = 0
-    for hit in hits:
-        label = _hit_label(hit)
-        body = hit.text[: settings.tool_hit_chars]
-        # 编号最多三位再加上方括号与换行，先按固定开销估算
-        cost = len(label) + len(body) + 10
-        if blocks and used + cost > settings.tool_max_chars:
-            skipped += 1
-            continue
-        index = citations.add(_hit_source(hit))
-        blocks.append(f"[{index}] {label}\n{body}")
-        used += cost
-    text = "\n\n".join(blocks)
-    if skipped:
-        text += f"\n\n（另有 {skipped} 条命中因长度未展示，需要更多证据时请缩小检索词后重查）"
-    return text
-
-
-def _hit_source(hit: Hit) -> dict:
-    source: dict[str, object] = {
-        "source_type": "document",
-        "doc_id": hit.doc_id,
-        "doc_name": hit.doc_name,
-        "page": hit.page,
-        "heading_path": hit.heading_path,
-        "snippet": hit.text[:300],
-    }
-    # 后文补读的切片没有 rerank 分：不带这个字段，前端才不会显示“相关度 0”
-    if hit.score > 0:
-        source["score"] = round(hit.score, 4)
-    return source
-
-
-def _hit_label(hit: Hit) -> str:
-    label = f"《{hit.doc_name}》"
-    if hit.heading_path:
-        label += f" > {hit.heading_path}"
-    if hit.page:
-        label += f"（第 {hit.page} 页）"
-    return label

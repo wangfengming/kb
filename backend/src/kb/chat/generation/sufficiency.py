@@ -41,17 +41,17 @@ def check(
     if current and all(fact.hits == 0 for fact in current):
         return "本轮没有命中任何切片"
 
-    seen = {_normalize(fact.query) for fact in earlier if _is_search(fact)}
+    seen = {normalize(fact.query) for fact in earlier if _is_search(fact)}
     for fact in current:
         if not _is_search(fact):
             continue
-        key = _normalize(fact.query)
+        key = normalize(fact.query)
         if key in seen:
             return "同一条查询已经查过"
         seen.add(key)
 
     facts = earlier + current
-    issued = len({_normalize(fact.query) for fact in facts if _is_search(fact)}) + sum(
+    issued = len({normalize(fact.query) for fact in facts if _is_search(fact)}) + sum(
         1 for fact in facts if fact.is_document_read
     )
     hits = sum(fact.hits for fact in facts)
@@ -68,6 +68,6 @@ def _is_search(fact: RetrievalFact) -> bool:
     return not fact.is_document_read and bool(fact.query)
 
 
-def _normalize(query: str) -> str:
+def normalize(query: str) -> str:
     """「北京 住宿」与「北京住宿」算同一条，避免只靠空格规避重复检测。"""
     return "".join(query.split()).lower()

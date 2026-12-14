@@ -8,7 +8,7 @@ from pydantic import ValidationError
 
 from kb.chat.api import ChatIn
 from kb.chat.generation import agent
-from kb.chat.generation.tools import Citations
+from kb.chat.generation.evidence import Citations
 from kb.chat.service import chat as service
 from kb.chat.service import continuation
 from kb.chat.utils import ChatEvent, ChatRequest, Decision, Trace

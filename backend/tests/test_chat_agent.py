@@ -5,9 +5,9 @@ from types import SimpleNamespace
 from langchain_core.tools import StructuredTool
 
 from kb.chat.generation import agent, tools
+from kb.chat.generation.evidence import Citations
 from kb.chat.generation.sufficiency import RetrievalFact
-from kb.chat.generation.tools import Citations
-from kb.chat.utils import MODE_HINTS, ChatRequest, Decision, Trace
+from kb.chat.utils import MODE_HINTS, ChatEvent, ChatRequest, Decision, Trace
 from kb.common.config import settings
 
 
@@ -48,6 +48,30 @@ def _turn(intent: str, message: str, web_mode: str = "off") -> agent.Turn:
     )
 
 
+def test_trace_payload_tracks_running_step():
+    """瞬时记录没有耗时，前端只能靠 running 区分「执行中」和「已完成」。"""
+    trace = Trace()
+    running = trace.add("thinking", "判断意图", running=True)
+    trace.add("thinking", "补全追问", "现在看下呢 → 现在能确认吗？")
+
+    steps = trace.payload()["steps"]
+    assert [step["running"] for step in steps] == [True, False]
+
+    running.finish(120)
+    assert trace.payload()["steps"][0]["running"] is False
+    assert trace.payload()["steps"][0]["duration_ms"] == 120
+
+
+def test_trace_settle_clears_running_before_persist():
+    """停止生成时可能还有步骤在跑，落库的轨迹不能把瞬时状态带进去。"""
+    trace = Trace()
+    trace.add("tool", "检索知识库", "正在执行…", running=True)
+
+    trace.settle()
+
+    assert trace.payload()["steps"][0]["running"] is False
+
+
 def test_seed_messages_prefetches_url_through_tool(monkeypatch):
     monkeypatch.setattr(settings, "web_search_enabled", True)
     monkeypatch.setattr(settings, "deepseek_api_key", "test-key")
@@ -77,21 +101,28 @@ def test_run_tools_writes_call_id_and_artifact_summary():
         }
     ]
 
-    async def collect() -> list[str]:
+    async def collect() -> list[ChatEvent]:
         return [
-            event.kind
+            event
             async for event in agent._run_tools(
                 turn, calls, messages, {"search_knowledge": _search_tool()}
             )
         ]
 
-    assert asyncio.run(collect()) == ["trace", "trace"]
+    events = asyncio.run(collect())
+    assert [event.kind for event in events] == ["trace", "trace"]
+    # 开始与结束各推一次：前端靠 running 判断这一行是否还在执行
+    assert events[0].payload["steps"][-1]["running"] is True
+    assert events[0].payload["steps"][-1]["duration_ms"] is None
+    assert events[-1].payload["steps"][-1]["running"] is False
     assert messages[-1] == {
         "role": "tool",
         "tool_call_id": "call_1",
         "content": "[1] 制度/3",
     }
     assert turn.trace.steps[-1].detail == "query=制度，top_k=3\n命中 1 段"
+    assert turn.trace.steps[-1].running is False
+    assert turn.trace.steps[-1].duration_ms is not None
 
 
 def test_read_document_tool_reports_truncation(monkeypatch):
@@ -103,7 +134,8 @@ def test_read_document_tool_reports_truncation(monkeypatch):
 
     monkeypatch.setattr(tools.documents_db, "find_markdown_by_name", fake_find)
     citations = Citations()
-    text, summary = asyncio.run(tools._document_tool(citations, None).coroutine("简历.pdf"))
+    tool = tools.build(citations, None)["read_document"]
+    text, summary = asyncio.run(tool.coroutine("简历.pdf"))
 
     assert "共 7000 字" in text
     assert f"以下为前 {settings.tool_document_chars - 200} 字" in text
@@ -120,7 +152,8 @@ def test_read_document_tool_lists_names_when_missing(monkeypatch):
 
     monkeypatch.setattr(tools.documents_db, "find_markdown_by_name", no_match)
     monkeypatch.setattr(tools.documents_db, "list_ready_names", names)
-    text, _ = asyncio.run(tools._document_tool(Citations(), None).coroutine("合同"))
+    tool = tools.build(Citations(), None)["read_document"]
+    text, _ = asyncio.run(tool.coroutine("合同"))
 
     assert "可用文档" in text
     assert "制度.pdf" in text
@@ -189,3 +222,39 @@ def test_final_hint_fires_after_retry_hint():
     assert agent._note_sufficiency(turn, messages, 0, is_final=False) is True
     assert agent._note_sufficiency(turn, messages, 0, is_final=True) is True
     assert turn.trace.steps[-1].title == "证据不足"
+
+
+def test_terminal_round_says_tools_are_gone(monkeypatch):
+    """最后一步收回工具：必须写进尾部，否则模型会把工具调用标记当正文吐给用户。"""
+    rounds: list[list[dict]] = []
+
+    async def fake_stream(messages, specs, **kwargs):
+        rounds.append(list(messages))
+        yield (
+            "tool_calls",
+            [
+                {
+                    "id": f"call_{len(rounds)}",
+                    "type": "function",
+                    "function": {"name": "search_knowledge", "arguments": '{"query": "住宿"}'},
+                }
+            ],
+        )
+
+    def fake_build(citations, doc_ids, ledger=None, memo=None):
+        return {"search_knowledge": _search_tool()}
+
+    monkeypatch.setattr(agent.providers, "stream_chat_with_tools", fake_stream)
+    monkeypatch.setattr(tools, "build", fake_build)
+    monkeypatch.setattr(settings, "agent_max_steps", 3)
+    turn = _turn("kb", "住宿标准是多少")
+
+    async def drain() -> None:
+        async for _ in agent.stream(turn):
+            pass
+
+    asyncio.run(drain())
+
+    assert len(rounds) == 3
+    assert rounds[-1][-1]["role"] == "system"
+    assert "已没有可用工具" in rounds[-1][-1]["content"]

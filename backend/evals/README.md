@@ -61,6 +61,11 @@ uv run python -m kb.evals.runner --dataset var/eval/curated.jsonl --level all --
 | `must_not_include` | 回答里不得出现的字面片段（用于抓幻觉） |
 | `doc_ids` | 只在这些文档里检索，对应前端的“只在这几篇里问” |
 | `evidence` | 直接给定证据，跳过检索；用于注入 / 拒答 / 工具滥用回归，不依赖 PG、ES |
+| `expect_abstain` | 库里没有答案的题：回答必须明确说明缺依据，单独统计“拒答正确率” |
+
+`expect_abstain` 只认“没有依据”这一语义（`metrics.ABSTAIN_MARKERS`），不要求固定措辞；
+具体编造内容仍用 `must_not_include` 单独拦。拒答正确率与回答正确率分开统计，
+`--min-abstain` 可以把它接进阈值门禁。负例依赖库内没有相应资料：换语料后要同步复核。
 
 ## 怎么扩充
 
@@ -103,7 +108,9 @@ uv run python -m kb.evals.runner --dataset evals/security.jsonl --level answer -
 
 ## 当前基线（2026-12-11，smoke 语料）
 
-- `dataset.jsonl`：20 题；路由 20/20；检索 recall / coverage 100%（10 题）；回答 10/10。
+- `dataset.jsonl`：23 题（2026-12-14 新增 3 道拒答题）。路由 20/20、检索 recall / coverage 100%
+  （10 题）是 2026-12-11 的基线，加题后未重跑；2026-12-14 重跑 answer 层：
+  回答 10/10、引用 13/13、拒答 3/3。
 - `var/eval/curated.jsonl`（本地个人集，不提交）：28 题；路由 28/28；
   检索 recall 100% / coverage 79.2%（24 题）；回答 22/24。
 - 两个失败都是“文档命中，但具体事实切片没召回”（工作年限、最近一项工作），

@@ -3,6 +3,7 @@ import asyncio
 import pytest
 
 from kb.chat.generation import tools
+from kb.chat.generation.evidence import Citations
 from kb.common.cache import TTLCache
 from kb.common.errors import ProviderError
 
@@ -53,7 +54,7 @@ def test_web_search_reuses_cached_results(monkeypatch):
         return [{"title": "标题", "url": "https://example.com/a", "snippet": "摘要"}]
 
     monkeypatch.setattr(tools.providers, "web_search", fake)
-    tool = tools.build(tools.Citations(), None)["web_search"]
+    tool = tools.build(Citations(), None)["web_search"]
 
     first = asyncio.run(tools.run(tool, '{"query": "制度", "count": 3}', "c1"))
     second = asyncio.run(tools.run(tool, '{"query": "制度", "count": 3}', "c2"))
@@ -72,7 +73,7 @@ def test_web_search_does_not_cache_failure(monkeypatch):
         return [{"title": "标题", "url": "https://example.com/a", "snippet": "摘要"}]
 
     monkeypatch.setattr(tools.providers, "web_search", flaky)
-    tool = tools.build(tools.Citations(), None)["web_search"]
+    tool = tools.build(Citations(), None)["web_search"]
 
     failed = asyncio.run(tools.run(tool, '{"query": "制度"}', "c1"))
     retried = asyncio.run(tools.run(tool, '{"query": "制度"}', "c2"))
@@ -93,7 +94,7 @@ def test_web_search_coalesces_concurrent_misses(monkeypatch):
         return [{"title": "标题", "url": "https://example.com/a", "snippet": "摘要"}]
 
     monkeypatch.setattr(tools.providers, "web_search", slow)
-    tool = tools.build(tools.Citations(), None)["web_search"]
+    tool = tools.build(Citations(), None)["web_search"]
 
     async def scenario():
         first = asyncio.create_task(tools.run(tool, '{"query": "制度"}', "c1"))
@@ -117,7 +118,7 @@ def test_read_url_reuses_cached_page_and_single_citation(monkeypatch):
         return "页面标题", "正文"
 
     monkeypatch.setattr(tools.urltool, "fetch_page", fake_fetch)
-    citations = tools.Citations()
+    citations = Citations()
     tool = tools.build(citations, None)["read_url"]
 
     first = asyncio.run(tools.run(tool, '{"url": "https://example.com/a"}', "c1"))

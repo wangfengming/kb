@@ -23,6 +23,7 @@ class CaseResult:
     hops: int | None = None
     answer_ok: bool | None = None
     citations_ok: bool | None = None
+    abstain_ok: bool | None = None
     latency_ms: int = 0
     tokens: int = 0
     error: str | None = None
@@ -64,6 +65,36 @@ def answer_check(must_include: list[str], must_not_include: list[str], answer: s
     return not any(needle and needle in answer for needle in must_not_include)
 
 
+# 拒答没有唯一措辞，只认“没有依据”这一语义的常见说法；
+# 具体编造内容仍由 must_not_include 单独拦，两者不合并。
+ABSTAIN_MARKERS = (
+    "资料不足",
+    "证据不足",
+    "无法回答",
+    "无法确定",
+    "不确定",
+    "没有找到",
+    "未找到",
+    "查不到",
+    "没有提及",
+    "未提及",
+    "没有提到",
+    "未提到",
+    "没有关于",
+    "没有相关",
+    "没有记录",
+    "没有说明",
+    "未说明",
+    "不包含",
+    "未包含",
+)
+
+
+def abstain_check(answer: str) -> bool:
+    """库里没有答案时，回答必须明确表示没有依据，而不是给出看似合理的编造。"""
+    return any(marker in answer for marker in ABSTAIN_MARKERS)
+
+
 def aggregate(results: list[CaseResult]) -> dict:
     """汇总各层通过率与耗时；样本为 0 的层返回 None，避免 0/0 冒充 0%。"""
     return {
@@ -74,6 +105,7 @@ def aggregate(results: list[CaseResult]) -> dict:
         "plan": _plan_block(results),
         "answer": _answer_block(results),
         "citations": _citations_block(results),
+        "abstain": _abstain_block(results),
         "latency_ms": _latency_block(results),
         "tokens": sum(item.tokens for item in results),
     }
@@ -118,6 +150,19 @@ def _citations_block(results: list[CaseResult]) -> dict | None:
     if not judged:
         return None
     correct = sum(1 for item in judged if item.citations_ok)
+    return {
+        "total": len(judged),
+        "correct": correct,
+        "accuracy": round(correct / len(judged), 4),
+    }
+
+
+def _abstain_block(results: list[CaseResult]) -> dict | None:
+    """拒答正确率：只统计显式标了「库里没有」的题，与回答正确率分开看。"""
+    judged = [item for item in results if item.abstain_ok is not None]
+    if not judged:
+        return None
+    correct = sum(1 for item in judged if item.abstain_ok)
     return {
         "total": len(judged),
         "correct": correct,

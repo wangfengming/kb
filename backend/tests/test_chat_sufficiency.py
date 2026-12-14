@@ -4,6 +4,7 @@ import asyncio
 from types import SimpleNamespace
 
 from kb.chat.generation import agent, tools
+from kb.chat.generation.evidence import Citations
 from kb.chat.generation.sufficiency import RetrievalFact, RetrievalLedger, check
 from kb.chat.utils import ChatRequest, Decision, Trace
 from kb.retrieval.types import SearchOutcome
@@ -75,9 +76,36 @@ def test_knowledge_tool_records_fact(monkeypatch):
     monkeypatch.setattr(tools, "search_documents", fake_search)
     ledger = RetrievalLedger()
 
-    asyncio.run(tools._knowledge_tool(tools.Citations(), None, ledger).coroutine("报销制度"))
+    tool = tools.build(Citations(), None, ledger)["search_knowledge"]
+    asyncio.run(tool.coroutine("报销制度"))
 
     assert ledger.facts == [RetrievalFact(query="报销制度", hits=0)]
+
+
+def test_repeated_query_reuses_previous_result(monkeypatch):
+    """同一轮里换空格再查一遍，不应该再跑一次完整检索链路。"""
+    calls: list[str] = []
+
+    async def fake_search(query, doc_ids, *, limit, follow_up=False):
+        calls.append(query)
+        return SearchOutcome([], "没有命中")
+
+    monkeypatch.setattr(tools, "search_documents", fake_search)
+    ledger = RetrievalLedger()
+    memo = tools.RetrievalMemo()
+    tool = tools.build(Citations(), None, ledger, memo)["search_knowledge"]
+
+    async def run_twice() -> tuple[str, str]:
+        first, _ = await tool.coroutine("报销 制度")
+        second, _ = await tool.coroutine("报销制度")
+        return first, second
+
+    first, second = asyncio.run(run_twice())
+
+    assert calls == ["报销 制度"]
+    assert first == "没有命中任何切片"
+    assert "省略重复检索" in second
+    assert ledger.facts == [RetrievalFact(query="报销 制度", hits=0)]
 
 
 def test_full_document_read_records_action(monkeypatch):
@@ -88,8 +116,9 @@ def test_full_document_read_records_action(monkeypatch):
 
     monkeypatch.setattr(tools.documents_db, "find_markdown_by_name", fake_find)
     ledger = RetrievalLedger()
+    tool = tools.build(Citations(), None, ledger)["read_document"]
 
-    asyncio.run(tools._document_tool(tools.Citations(), None, ledger).coroutine("制度.pdf"))
+    asyncio.run(tool.coroutine("制度.pdf"))
 
     assert ledger.facts == [RetrievalFact(query="", hits=1, is_document_read=True)]
 
@@ -101,7 +130,7 @@ def _turn(message: str) -> agent.Turn:
         decision=Decision("kb", "测试", 1.0),
         request=ChatRequest(message=message, web_mode="off"),
         trace=Trace(),
-        citations=tools.Citations(),
+        citations=Citations(),
     )
 
 

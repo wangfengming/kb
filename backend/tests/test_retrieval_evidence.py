@@ -3,12 +3,12 @@
 import asyncio
 from types import SimpleNamespace
 
-from kb.chat.generation.tools import Citations, format_hits
+from kb.chat.generation.evidence import Citations, format_hits, quality_note
 from kb.common.config import settings
 from kb.retrieval import retrieval
 from kb.retrieval.fusion import diversify
 from kb.retrieval.retrieval import _pick_follow_up, search_knowledge
-from kb.retrieval.types import Hit
+from kb.retrieval.types import Hit, SearchOutcome
 
 
 def _hit(chunk_id: int, doc_id: str, text: str = "正文", score: float = 0.0) -> Hit:
@@ -43,6 +43,32 @@ def test_format_hits_keeps_score_only_for_ranked_blocks():
     format_hits([_hit(1, "a", "正文", score=0.6), _hit(2, "a", "补读", score=0.0)], citations)
     assert citations.items[0]["score"] == 0.6
     assert "score" not in citations.items[1]
+
+
+def test_quality_note_reports_weak_and_strong_scores():
+    """重排分是唯一可比的置信度：刚过门槛要提示偏弱，高分不额外制造犹豫。"""
+    weak = quality_note(SearchOutcome([_hit(1, "a", score=0.32)], "命中 1 段", reranked=True))
+    strong = quality_note(SearchOutcome([_hit(1, "a", score=0.82)], "命中 1 段", reranked=True))
+
+    assert "0.32" in weak
+    assert "偏弱" in weak
+    assert "0.82" in strong
+    assert "偏弱" not in strong
+
+
+def test_quality_note_explains_missing_rerank():
+    """rerank 失败后分数还是 RRF 量纲，不能当成“相关度 0.02”报给模型。"""
+    note = quality_note(SearchOutcome([_hit(1, "a", score=0.016)], "命中 1 段", reranked=True))
+
+    assert "未重排" in note
+    assert "0.02" not in note
+
+
+def test_format_hits_puts_quality_before_evidence():
+    text = format_hits([_hit(1, "a")], Citations(), quality="相关度：最高 0.31/1.00。")
+
+    assert text.startswith("相关度：")
+    assert "[1]" in text
 
 
 def test_pick_follow_up_takes_latest_in_window():

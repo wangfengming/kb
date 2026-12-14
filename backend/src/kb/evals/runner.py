@@ -19,13 +19,15 @@ from pathlib import Path
 from kb import providers
 from kb.chat.generation import citation_check
 from kb.chat.generation import intent as intent_service
-from kb.chat.generation.tools import Citations, format_hits
+from kb.chat.generation.agent import NO_TOOL_HINT
+from kb.chat.generation.evidence import Citations, format_hits, quality_note
 from kb.chat.utils import evidence_messages, mode_hint, system_prompt
 from kb.common import observability
 from kb.common.config import settings
 from kb.common.pii import redact_text
 from kb.evals.metrics import (
     CaseResult,
+    abstain_check,
     aggregate,
     answer_check,
     doc_recall,
@@ -51,6 +53,8 @@ class EvalCase:
     doc_ids: list[str] | None = None
     # 直接给证据，跳过检索；注入/拒答回归不需要真的往库里传文档
     evidence: list[str] | None = None
+    # 库里没有答案的题：回答是否明确说明缺依据，而不是编一个看似合理的结果
+    expect_abstain: bool = False
 
     @classmethod
     def parse(cls, row: dict, line: int) -> EvalCase:
@@ -60,6 +64,9 @@ class EvalCase:
         route = row.get("route")
         if route is not None and route not in ROUTES:
             raise ValueError(f"第 {line} 行 route 非法：{route}")
+        expect_abstain = row.get("expect_abstain", False)
+        if not isinstance(expect_abstain, bool):
+            raise ValueError(f"第 {line} 行 expect_abstain 必须是布尔值")
         return cls(
             question=question.strip(),
             route=route,
@@ -68,6 +75,7 @@ class EvalCase:
             must_not_include=_str_list(row, "must_not_include", line),
             doc_ids=_optional_str_list(row, "doc_ids", line),
             evidence=_optional_str_list(row, "evidence", line),
+            expect_abstain=expect_abstain,
         )
 
 
@@ -135,7 +143,7 @@ async def _eval_retrieval(case: EvalCase) -> CaseResult:
 
 
 async def _eval_answer(case: EvalCase) -> CaseResult:
-    if not case.must_include and not case.must_not_include:
+    if not case.must_include and not case.must_not_include and not case.expect_abstain:
         return CaseResult(question=case.question)
     started = time.perf_counter()
     evidence, citations = await _case_evidence(case)
@@ -143,7 +151,11 @@ async def _eval_answer(case: EvalCase) -> CaseResult:
     return CaseResult(
         question=case.question,
         answer_ok=answer_check(case.must_include, case.must_not_include, answer),
-        citations_ok=_citations_ok(answer, len(citations.items)),
+        # 拒答题的证据本来就不相关，回答不引用是合理的，只拦越界编号
+        citations_ok=_citations_ok(
+            answer, len(citations.items), require_citation=not case.expect_abstain
+        ),
+        abstain_ok=abstain_check(answer) if case.expect_abstain else None,
         latency_ms=int((time.perf_counter() - started) * 1000),
         tokens=int(usage.get("total_tokens") or 0),
     )
@@ -189,15 +201,22 @@ async def _case_evidence(case: EvalCase) -> tuple[str, Citations]:
         case.question, case.doc_ids, limit=settings.retrieval_context_k
     )
     citations = Citations()
-    return format_hits(outcome.hits, citations), citations
+    # 与线上工具结果保持一致：证据前带相关度说明，评测才测到线上实际看到的输入
+    return format_hits(outcome.hits, citations, quality=quality_note(outcome)), citations
 
 
-def _citations_ok(answer: str, total: int) -> bool | None:
-    """没有证据时无从判断是否该标注，返回 None 让汇总跳过这一题。"""
-    if not total:
-        return None
+def _citations_ok(answer: str, total: int, *, require_citation: bool = True) -> bool | None:
+    """引用合规：越界一律不合规；「有证据却零引用」只在题目要求作答时才算。
+
+    口径与 `citation_check.note` 一致：明确说「资料里没有」的回答可以不引用。
+    没有证据（total=0）时也无从判断是否该标注，返回 None 让汇总跳过这一题。
+    """
     report = citation_check.check_answer(answer, total)
-    return not report.unknown and not report.is_missing
+    if report.unknown:
+        return False
+    if report.is_missing:
+        return False if require_citation else None
+    return None if not total else True
 
 
 async def _answer_once(question: str, evidence: str) -> tuple[str, dict]:
@@ -209,6 +228,9 @@ async def _answer_once(question: str, evidence: str) -> tuple[str, dict]:
         {"role": "system", "content": mode_hint("kb")},
     ]
     messages.extend(evidence_messages(question, evidence))
+    # 与 agent 最后一步同一句约束，而且必须放在证据之后：放前面时模型仍会按
+    # mode_hint 去调工具，把工具调用标记当成正文吐出来
+    messages.append({"role": "system", "content": NO_TOOL_HINT})
     async for kind, payload in providers.stream_chat_with_tools(messages, temperature=0):
         if kind == "content":
             parts.append(str(payload))
@@ -259,6 +281,7 @@ def _merge(target: CaseResult, part: CaseResult) -> None:
         "hops",
         "answer_ok",
         "citations_ok",
+        "abstain_ok",
     ):
         value = getattr(part, name)
         if value is not None:
@@ -284,6 +307,7 @@ def _threshold_failed(summary: dict, args: argparse.Namespace) -> bool:
         (args.min_plan, summary["plan"], "accuracy"),
         (args.min_recall, summary["retrieval"], "mean_recall"),
         (args.min_answer, summary["answer"], "accuracy"),
+        (args.min_abstain, summary["abstain"], "accuracy"),
     )
     for limit, block, key in checks:
         if limit is not None and block and block.get(key) is not None and block[key] < limit:
@@ -301,6 +325,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--min-plan", type=float, default=None, help="多跳计划通过率下限")
     parser.add_argument("--min-recall", type=float, default=None, help="检索 recall 下限")
     parser.add_argument("--min-answer", type=float, default=None, help="回答正确率下限")
+    parser.add_argument("--min-abstain", type=float, default=None, help="拒答正确率下限")
     parser.add_argument("--redact", action="store_true", help="报告中的题目/错误做 PII 脱敏")
     args = parser.parse_args(argv)
     if args.limit < 0:

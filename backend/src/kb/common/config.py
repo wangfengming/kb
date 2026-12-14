@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     rerank_timeout_s: float = 1.5
     # 0.35 会误杀贴着下限的真切片
     rerank_score_floor: float = 0.30
+    # 高于 floor 但不到这里的切片只算弱证据：证据头部会提示模型别当已证实
+    rerank_weak_score: float = 0.5
     # 关键词检索走 ES（IK 分词）：PG 只存业务数据与向量，两路在应用层做 RRF
     elasticsearch_url: str = "http://127.0.0.1:9200"
     es_index: str = "kb_chunks"
@@ -194,6 +196,9 @@ class Settings(BaseSettings):
             raise ValueError("ingest_soft_timeout_s 必须小于 ingest_job_timeout_s")
         if self.ingest_max_tries < 1:
             raise ValueError("ingest_max_tries 至少为 1")
+        if self.rerank_weak_score < self.rerank_score_floor:
+            # 弱证据线低于丢弃线时，“证据偏弱”这一档永远不会出现，提示等于静默失效
+            raise ValueError("rerank_weak_score 不能低于 rerank_score_floor")
         return self
 
 

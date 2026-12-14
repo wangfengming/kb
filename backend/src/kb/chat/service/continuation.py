@@ -13,7 +13,7 @@ from kb.chat.db import conversations as conversations_db
 from kb.chat.db import messages as db
 from kb.chat.generation import agent, citation_check
 from kb.chat.generation import context as context_service
-from kb.chat.generation.tools import Citations
+from kb.chat.generation.evidence import Citations
 from kb.chat.service import usage as usage_service
 from kb.chat.service.persist import persist_continuation
 from kb.chat.utils import ChatEvent, ChatRequest, Decision, Trace, elapsed_ms, meta_payload
@@ -74,6 +74,7 @@ async def stream(request: ChatRequest) -> AsyncIterator[ChatEvent]:
         content = str(answer["content"]) + delta
         turn.trace.add("thinking", "续写回答", None, turn.llm_ms)
         citation_check.note(turn.trace, content, len(citations.items))
+        turn.trace.settle()
         merged_trace = turn.trace.payload()
         settled = True
         written = await continuation_db.append_answer(
@@ -131,6 +132,7 @@ def _trace_from(payload: object) -> Trace:
     for raw in steps:
         if not isinstance(raw, dict):
             continue
+        # 不还原 running：历史里即使残留 true（停止时正在跑工具），续写时也不是执行中
         trace.add(
             str(raw.get("kind") or "thinking"),
             str(raw.get("title") or ""),

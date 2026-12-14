@@ -14,8 +14,9 @@ from langchain_core.tools import BaseTool
 
 from kb import providers
 from kb.chat.generation import sufficiency, tools, urltool
+from kb.chat.generation.evidence import Citations
 from kb.chat.generation.sufficiency import RetrievalLedger
-from kb.chat.generation.tools import Citations
+from kb.chat.generation.tools import RetrievalMemo
 from kb.chat.utils import (
     MAX_HISTORY_TOKENS,
     MULTI_HOP_PROMPT,
@@ -43,6 +44,12 @@ RETRY_HINT = "检索还不充分：{reason}。换实体、时间或指标再查�
 FINAL_HINT = (
     "检索仍不充分：{reason}，且已到工具步数上限。作答时明确说明缺哪一部分，不要用常识补全。"
 )
+# 最后一步收回工具时有两条约束要同时说清：不许再检索，但也要把缺口讲明白；
+# 只说“不许调工具”会让模型把“资料不全”藏起来，说太软又会把工具调用标记当正文吐出来
+NO_TOOL_HINT = (
+    "本轮已没有可用工具：不要再检索，直接依据上面已有的证据作答；"
+    "证据不足就明确说明缺哪一部分，不要用常识补全。"
+)
 
 
 @dataclass
@@ -64,6 +71,8 @@ class Turn:
     citations: Citations
     # 本轮检索流水：工具往里追加事实，循环据此判断证据够不够
     ledger: RetrievalLedger = field(default_factory=RetrievalLedger)
+    # 本轮检索复用：同一查询重复调用直接返回上次证据，不再跑一遍检索
+    memo: RetrievalMemo = field(default_factory=RetrievalMemo)
     evidence: str = ""
     allow_tools: bool = True
     history_tokens: int = MAX_HISTORY_TOKENS
@@ -78,20 +87,20 @@ class Turn:
 
 async def stream(turn: Turn) -> AsyncIterator[ChatEvent]:
     """循环到模型给出回答或达到步数上限；最后一步强制不带工具，保证收敛。"""
-    available = tools.build(turn.citations, turn.request.doc_ids, turn.ledger)
+    available = tools.build(turn.citations, turn.request.doc_ids, turn.ledger, turn.memo)
     messages = await _seed_messages(turn, available)
-    names = _turn_tool_names(turn)
     if turn.trace.steps:
         yield ChatEvent("trace", turn.trace.payload())
-    specs = tools.specs(available, names)
+    specs = tools.specs(available, _turn_tool_names(turn))
     max_steps = _max_steps(turn)
 
     for step in range(max_steps):
-        can_call = bool(specs) and step < max_steps - 1
         round_start = len(turn.reply.parts)
         calls: list[dict] = []
         round_started = time.perf_counter()
-        async for event in _one_round(turn, messages, specs if can_call else None):
+        async for event in _one_round(
+            turn, messages, _step_tools(specs, step, max_steps, messages)
+        ):
             if event.kind == "tool_calls":
                 calls = event.payload["calls"]
             else:
@@ -106,6 +115,17 @@ async def stream(turn: Turn) -> AsyncIterator[ChatEvent]:
         # 下一轮还有工具可用就催它补查，只能用最后一步作答就让它把缺口说清楚
         if _note_sufficiency(turn, messages, before, is_final=step >= max_steps - 2):
             yield ChatEvent("trace", turn.trace.payload())
+
+
+def _step_tools(
+    specs: list[dict], step: int, max_steps: int, messages: list[dict]
+) -> list[dict] | None:
+    """本轮可用的工具；最后一步收回并说明原因，避免模型把工具调用标记当正文。"""
+    if step >= max_steps - 1:
+        if specs:
+            messages.append({"role": "system", "content": NO_TOOL_HINT})
+        return None
+    return specs or None
 
 
 def _note_sufficiency(turn: Turn, messages: list[dict], before: int, *, is_final: bool) -> bool:
@@ -236,7 +256,7 @@ async def _run_tools(
         label = tools.TOOL_LABELS.get(name, name)
         args = _args_label(call["function"]["arguments"])
         # 先推一条"执行中"，工具一结束再推最终耗时：前端能看到这一步正在进行
-        step = turn.trace.add("tool", label, f"{args}\n正在执行…")
+        step = turn.trace.add("tool", label, f"{args}\n正在执行…", running=True)
         yield ChatEvent("trace", turn.trace.payload())
 
         started = time.perf_counter()
@@ -244,7 +264,7 @@ async def _run_tools(
         outcome = await tools.run(available.get(name), call["function"]["arguments"], call_id)
         step.detail = f"{args}\n{outcome.summary}"
         duration = elapsed_ms(started)
-        step.duration_ms = duration
+        step.finish(duration)
         if name in {"search_knowledge", "read_document"}:
             turn.retrieval_ms += duration
         messages.append(

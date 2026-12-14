@@ -17,7 +17,7 @@ from kb.chat.db import messages as db
 from kb.chat.generation import agent, citation_check
 from kb.chat.generation import context as context_service
 from kb.chat.generation import intent as intent_service
-from kb.chat.generation.tools import Citations
+from kb.chat.generation.evidence import Citations
 from kb.chat.service import continuation, conversations
 from kb.chat.service import usage as usage_service
 from kb.chat.service.decisions import (
@@ -119,7 +119,7 @@ async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
         intent_usage: dict = {}
 
         if decision is None:
-            intent_step = trace.add("thinking", "判断意图", "正在识别问题类型…")
+            intent_step = trace.add("thinking", "判断意图", "正在识别问题类型…", running=True)
             # 分类要 1–3 秒，先把这一步推给前端，别让界面只剩一个光标
             yield ChatEvent("trace", trace.payload())
             intent_started = time.perf_counter()
@@ -140,7 +140,7 @@ async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
             intent_step.detail = (
                 f"判为 {decision.intent}（{result.confidence:.2f}）：{decision.reason}"
             )
-            intent_step.duration_ms = timings["intent_ms"]
+            intent_step.finish(timings["intent_ms"])
             if decision.sub_questions:
                 trace.add("thinking", "拆解问题", "；".join(decision.sub_questions))
         # 先把默认路由记到根 span：即使后面生成失败，也能按 route 找到这一轮

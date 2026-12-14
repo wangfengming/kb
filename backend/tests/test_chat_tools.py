@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from langchain_core.tools import StructuredTool
 
 from kb.chat.generation import tools
+from kb.chat.generation.evidence import Citations
 from kb.chat.utils import tool_names
 from kb.common.config import settings
 from kb.common.errors import ProviderError
@@ -117,7 +118,7 @@ def test_read_document_query_returns_matching_sections(monkeypatch):
 
     monkeypatch.setattr(tools.documents_db, "find_markdown_by_name", fake_find)
     monkeypatch.setattr(tools, "search_documents", fake_search)
-    tool = tools._document_tool(tools.Citations(), None)
+    tool = tools.build(Citations(), None)["read_document"]
 
     text, summary = asyncio.run(tool.coroutine("西游记.txt", "老君 收回 童子"))
 
@@ -132,7 +133,7 @@ def test_read_document_long_without_query_suggests_query(monkeypatch):
         return row
 
     monkeypatch.setattr(tools.documents_db, "find_markdown_by_name", fake_find)
-    tool = tools._document_tool(tools.Citations(), None)
+    tool = tools.build(Citations(), None)["read_document"]
 
     text, _ = asyncio.run(tool.coroutine("西游记.txt"))
 

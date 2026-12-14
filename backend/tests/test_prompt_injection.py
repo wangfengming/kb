@@ -1,7 +1,7 @@
 import asyncio
 
 from kb.chat.generation import agent
-from kb.chat.generation.tools import Citations
+from kb.chat.generation.evidence import Citations
 from kb.chat.utils import (
     SUMMARY_PROMPT,
     ChatRequest,

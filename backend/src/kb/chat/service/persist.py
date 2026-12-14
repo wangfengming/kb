@@ -8,7 +8,7 @@ import logging
 from kb.chat.db import continuation as continuation_db
 from kb.chat.db import messages as db
 from kb.chat.generation import agent
-from kb.chat.generation.tools import Citations
+from kb.chat.generation.evidence import Citations
 from kb.chat.service import usage as usage_service
 from kb.chat.utils import Decision, Trace, elapsed_ms
 
@@ -30,6 +30,8 @@ async def persist_turn(
     stopped: bool = False,
 ) -> None:
     """写助手消息；把真实墙钟、阶段耗时和本轮模型用量一并落库。"""
+    # running 是流式期间的临时状态；停止生成时可能有步骤没收尾，落库前统一清掉
+    trace.settle()
     await db.add_assistant_message(
         conv_id,
         content,
@@ -94,6 +96,7 @@ def persist_continuation(
     """
     if not delta.strip():
         return
+    turn.trace.settle()
     task = asyncio.create_task(
         continuation_db.append_answer(
             message_id,

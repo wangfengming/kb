@@ -1,5 +1,8 @@
 import asyncio
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
 
+from kb.chat.db import messages as messages_db
 from kb.chat.service import usage
 from kb.chat.utils import estimate_tokens
 from kb.common.config import settings
@@ -106,6 +109,40 @@ def test_snapshot_returns_none_when_conversation_missing(monkeypatch):
     monkeypatch.setattr(usage.db, "load_usage", fake_usage)
 
     assert asyncio.run(usage.snapshot("missing")) is None
+
+
+def test_usage_context_reads_retained_messages_in_time_order(monkeypatch):
+    """消息按 id DESC 取最近 N 条，返回前要反转成时间正序。"""
+
+    class _Result:
+        def __init__(self, rows: list) -> None:
+            self._rows = rows
+
+        def one_or_none(self):
+            return self._rows[0] if self._rows else None
+
+        def fetchall(self) -> list:
+            return self._rows
+
+    class _Conn:
+        async def execute(self, stmt: object, params: dict | None = None) -> _Result:
+            return pending.pop(0)
+
+    @asynccontextmanager
+    async def fake_conn():
+        yield _Conn()
+
+    conv = SimpleNamespace(summary=None, memory_ids=None, summary_upto=0)
+    # 数据库按 id DESC 返回：先答后问
+    pending = [
+        _Result([conv]),
+        _Result([SimpleNamespace(content="答"), SimpleNamespace(content="问")]),
+    ]
+    monkeypatch.setattr(messages_db, "get_conn", fake_conn)
+
+    summary, memory_ids, contents = asyncio.run(messages_db.load_usage_context("conv"))
+
+    assert (summary, memory_ids, contents) == ("", [], ["问", "答"])
 
 
 def test_snapshot_combines_context_and_cumulative(monkeypatch):

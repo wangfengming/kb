@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kb.common import es, observability
@@ -159,13 +159,11 @@ async def _iter_ready_rows(conn: AsyncConnection) -> AsyncIterator[list[tuple[in
     while True:
         rows = (
             await conn.execute(
-                text(
-                    """SELECT c.id, c.doc_id, c.text, d.version
-                       FROM chunks c JOIN documents d ON d.id = c.doc_id
-                       WHERE d.status = 'ready' AND c.id > :after
-                       ORDER BY c.id LIMIT :limit"""
-                ),
-                {"after": after, "limit": es.BULK_BATCH},
+                select(Chunk.id, Chunk.doc_id, Chunk.text, Document.version)
+                .join(Document, Document.id == Chunk.doc_id)
+                .where(Document.status == "ready", Chunk.id > after)
+                .order_by(Chunk.id)
+                .limit(es.BULK_BATCH)
             )
         ).fetchall()
         if not rows:

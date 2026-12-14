@@ -1,13 +1,13 @@
-"""messages 的读写与用量记账：简单读写走 ORM，窗口聚合保留 SQL。"""
+"""messages 的读写与用量记账。"""
 
 from __future__ import annotations
 
-from sqlalchemy import delete, func, insert, select, text, update
+from sqlalchemy import Select, delete, func, insert, select, update
 from sqlalchemy.dialects.postgresql import Insert
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import Row
 
-from kb.chat.models import ConversationUsage, Message
+from kb.chat.models import Conversation, ConversationUsage, Message
 from kb.common.db import begin_conn, get_conn
 
 # 单次加载的消息条数上限。按"300 条 × 约 200 字 ≈ 硬上限"取值：
@@ -124,51 +124,47 @@ async def load_history(conv_id: str, after_id: int = 0, before_id: int | None = 
     ]
 
 
+def _retained_rows(conv_id: str, upto: int) -> Select[int, str, str]:
+    """摘要之后仍在上下文里的消息；自动压缩与用量展示共用这一份窗口。"""
+    return (
+        select(Message.id, Message.role, Message.content)
+        .where(Message.conversation_id == conv_id, Message.id > upto)
+        .order_by(Message.id.desc())
+        .limit(HISTORY_LIMIT)
+    )
+
+
 async def load_retained_messages(conv_id: str, upto: int) -> list[Row]:
-    """摘要之后仍在上下文里的消息。
+    """摘要之后仍在上下文里的消息，按时间正序返回。
 
     与 load_history 的取数范围一致，自动压缩判断和用量展示共用这一份口径。
     """
     async with get_conn() as conn:
-        result = await conn.execute(
-            select(Message.id, Message.role, Message.content)
-            .where(Message.conversation_id == conv_id, Message.id > upto)
-            .order_by(Message.id.desc())
-            .limit(HISTORY_LIMIT)
-        )
+        result = await conn.execute(_retained_rows(conv_id, upto))
         return list(reversed(result.fetchall()))
 
 
 async def load_usage_context(conv_id: str) -> tuple[str, list[str], list[str]] | None:
     """取摘要、本会话接触过的记忆 id 与保留上下文的正文；会话不存在返回 None。
 
-    一条 SQL 完成，保证摘要水位和消息列表来自同一快照；
-    LEFT JOIN LATERAL 是 PG 专属写法，保留 text()。
+    水位只用于界面估算，不要求与消息严格同一快照：拆成两条简单查询，
+    多一次回表换掉 LATERAL + 聚合，可读性更好。
     """
     async with get_conn() as conn:
-        result = await conn.execute(
-            text(
-                """SELECT c.summary,
-                          c.memory_ids,
-                          COALESCE(array_agg(m.content ORDER BY m.id)
-                                   FILTER (WHERE m.content IS NOT NULL), '{}'::text[]) AS contents
-                     FROM conversations c
-                     LEFT JOIN LATERAL (
-                       SELECT id, content FROM messages
-                        WHERE conversation_id = c.id
-                          AND id > COALESCE(c.summary_upto, 0)
-                        ORDER BY id DESC
-                        LIMIT :limit
-                     ) m ON true
-                    WHERE c.id = :conv_id
-                    GROUP BY c.id, c.summary, c.memory_ids"""
-            ),
-            {"conv_id": conv_id, "limit": HISTORY_LIMIT},
-        )
-        row = result.one_or_none()
-    if row is None:
-        return None
-    return row.summary or "", list(row.memory_ids or []), list(row.contents or [])
+        conv = (
+            await conn.execute(
+                select(
+                    Conversation.summary,
+                    Conversation.memory_ids,
+                    Conversation.summary_upto,
+                ).where(Conversation.id == conv_id)
+            )
+        ).one_or_none()
+        if conv is None:
+            return None
+        rows = (await conn.execute(_retained_rows(conv_id, conv.summary_upto or 0))).fetchall()
+        contents = [row.content for row in reversed(rows)]
+    return conv.summary or "", list(conv.memory_ids or []), contents
 
 
 async def load_usage(conv_id: str) -> dict | None:

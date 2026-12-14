@@ -6,10 +6,10 @@ import logging
 from collections.abc import AsyncIterator
 
 import httpx
-from sqlalchemy import func, select, text
+from sqlalchemy import func, lateral, select, true
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from kb.chat.models import Conversation
+from kb.chat.models import Conversation, Message
 from kb.common import es
 from kb.common.config import settings
 from kb.common.db import get_conn
@@ -181,20 +181,25 @@ async def _iter_titles(conn: AsyncConnection) -> AsyncIterator[list[tuple[str, d
     """按 id 键集翻页取标题与首条提问；空值写空串，保证索引条数能与 PG 对上。"""
     after = _NIL_UUID
     while True:
+        first_message = lateral(
+            select(Message.content)
+            .where(Message.conversation_id == Conversation.id, Message.role == "user")
+            .order_by(Message.id)
+            .limit(1),
+            name="m",
+        )
         rows = (
             await conn.execute(
-                text(
-                    """SELECT c.id, c.title, m.content AS first_message
-                       FROM conversations c
-                       LEFT JOIN LATERAL (
-                           SELECT content FROM messages
-                           WHERE conversation_id = c.id AND role = 'user'
-                           ORDER BY id LIMIT 1
-                       ) m ON true
-                       WHERE c.id > CAST(:after AS uuid)
-                       ORDER BY c.id LIMIT :limit"""
-                ),
-                {"after": after, "limit": es.BULK_BATCH},
+                select(
+                    Conversation.id,
+                    Conversation.title,
+                    first_message.c.content.label("first_message"),
+                )
+                .select_from(Conversation)
+                .outerjoin(first_message, true())
+                .where(Conversation.id > after)
+                .order_by(Conversation.id)
+                .limit(es.BULK_BATCH)
             )
         ).fetchall()
         if not rows:

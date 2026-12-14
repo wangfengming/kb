@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import delete, func, insert, select, text, update
+from sqlalchemy import ColumnElement, any_, bindparam, delete, func, insert, select, update
+from sqlalchemy.dialects.postgresql import ARRAY, UUID
 from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -30,6 +31,11 @@ _VIEW = (
     Document.created_at,
     Document.updated_at,
 )
+
+
+def _doc_scope(doc_ids: list[str]) -> ColumnElement[bool]:
+    """限定文档的过滤条件；值随表达式绑定，调用方不必再传参数。"""
+    return Document.id == any_(bindparam("doc_ids", doc_ids, type_=ARRAY(UUID(as_uuid=False))))
 
 
 async def list_documents() -> list[Row]:
@@ -75,30 +81,32 @@ async def find_markdown_by_name(name: str, doc_ids: list[str] | None) -> Row | N
     needle = name.strip()
     if not needle:
         return None
-    sql = """
-        SELECT id, name, markdown FROM documents
-        WHERE status = 'ready' AND markdown IS NOT NULL
-          AND position(lower(:needle) in lower(name)) > 0
-    """
-    params: dict[str, object] = {"needle": needle}
+    # strpos 与 position(... in ...) 同义，也不受 LIKE 通配符影响。
+    stmt = (
+        select(Document.id, Document.name, Document.markdown)
+        .where(Document.status == "ready", Document.markdown.is_not(None))
+        .where(func.strpos(func.lower(Document.name), func.lower(needle)) > 0)
+        .order_by(func.char_length(Document.name), Document.created_at.desc())
+        .limit(1)
+    )
     if doc_ids is not None:
-        sql += " AND id = ANY(CAST(:doc_ids AS uuid[]))"
-        params["doc_ids"] = doc_ids
-    sql += " ORDER BY char_length(name), created_at DESC LIMIT 1"
+        stmt = stmt.where(_doc_scope(doc_ids))
     async with get_conn() as conn:
-        return (await conn.execute(text(sql), params)).first()
+        return (await conn.execute(stmt)).first()
 
 
 async def list_ready_names(doc_ids: list[str] | None) -> list[str]:
     """列出可整篇读取的文档名，供工具没匹配到时提示模型。"""
-    sql = "SELECT name FROM documents WHERE status = 'ready' AND markdown IS NOT NULL"
-    params: dict[str, object] = {}
+    stmt = (
+        select(Document.name)
+        .where(Document.status == "ready", Document.markdown.is_not(None))
+        .order_by(Document.created_at.desc())
+        .limit(10)
+    )
     if doc_ids is not None:
-        sql += " AND id = ANY(CAST(:doc_ids AS uuid[]))"
-        params["doc_ids"] = doc_ids
-    sql += " ORDER BY created_at DESC LIMIT 10"
+        stmt = stmt.where(_doc_scope(doc_ids))
     async with get_conn() as conn:
-        rows = (await conn.execute(text(sql), params)).fetchall()
+        rows = (await conn.execute(stmt)).fetchall()
     return [str(row.name) for row in rows]
 
 

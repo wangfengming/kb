@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from kb.chat import agent, continuation_db, db
-from kb.chat import usage as usage_service
-from kb.chat.tools import Citations
+from kb.chat.db import continuation as continuation_db
+from kb.chat.db import messages as db
+from kb.chat.generation import agent
+from kb.chat.generation.tools import Citations
+from kb.chat.service import usage as usage_service
 from kb.chat.utils import Decision, Trace, elapsed_ms
 
 log = logging.getLogger(__name__)

@@ -4,8 +4,8 @@ import asyncio
 
 import pytest
 
-from kb import providers
 from kb.common.errors import ProviderError
+from kb.providers import http
 
 
 class _Response:
@@ -31,44 +31,44 @@ class _Client:
 
 
 def test_post_json_retries_429(monkeypatch):
-    monkeypatch.setattr(providers, "RETRY_BASE_DELAY_S", 0)
+    monkeypatch.setattr(http, "RETRY_BASE_DELAY_S", 0)
     client = _Client([_Response(429, headers={"retry-after": "0"}), _Response(200, {"ok": 1})])
-    monkeypatch.setattr(providers, "client", lambda: client)
+    monkeypatch.setattr(http, "client", lambda: client)
 
-    data = asyncio.run(providers._post_json("http://x", {}, {}, "embedding"))
+    data = asyncio.run(http._post_json("http://x", {}, {}, "embedding"))
 
     assert data == {"ok": 1}
     assert client.calls == 2
 
 
 def test_post_json_retries_5xx_then_succeeds(monkeypatch):
-    monkeypatch.setattr(providers, "RETRY_BASE_DELAY_S", 0)
+    monkeypatch.setattr(http, "RETRY_BASE_DELAY_S", 0)
     client = _Client([_Response(503), _Response(502), _Response(200, {"ok": 1})])
-    monkeypatch.setattr(providers, "client", lambda: client)
+    monkeypatch.setattr(http, "client", lambda: client)
 
-    assert asyncio.run(providers._post_json("http://x", {}, {}, "embedding")) == {"ok": 1}
+    assert asyncio.run(http._post_json("http://x", {}, {}, "embedding")) == {"ok": 1}
     assert client.calls == 3
 
 
 def test_post_json_does_not_retry_4xx(monkeypatch):
-    monkeypatch.setattr(providers, "RETRY_BASE_DELAY_S", 0)
+    monkeypatch.setattr(http, "RETRY_BASE_DELAY_S", 0)
     client = _Client([_Response(400, text="bad key")])
-    monkeypatch.setattr(providers, "client", lambda: client)
+    monkeypatch.setattr(http, "client", lambda: client)
 
     with pytest.raises(ProviderError) as caught:
-        asyncio.run(providers._post_json("http://x", {}, {}, "embedding"))
+        asyncio.run(http._post_json("http://x", {}, {}, "embedding"))
 
     assert caught.value.retryable is False
     assert client.calls == 1
 
 
 def test_post_json_gives_up_after_three_attempts(monkeypatch):
-    monkeypatch.setattr(providers, "RETRY_BASE_DELAY_S", 0)
+    monkeypatch.setattr(http, "RETRY_BASE_DELAY_S", 0)
     client = _Client([_Response(503), _Response(503), _Response(503)])
-    monkeypatch.setattr(providers, "client", lambda: client)
+    monkeypatch.setattr(http, "client", lambda: client)
 
     with pytest.raises(ProviderError) as caught:
-        asyncio.run(providers._post_json("http://x", {}, {}, "embedding"))
+        asyncio.run(http._post_json("http://x", {}, {}, "embedding"))
 
     assert caught.value.retryable is True
     assert client.calls == 3

@@ -21,15 +21,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from kb import observability, providers
-from kb.common import es
+from kb import providers
+from kb.common import es, observability
 from kb.common.config import settings
 from kb.common.db import close_engine, init_schema, wait_for_db
 from kb.common.logs import setup_logging
 from kb.common.utils.parsing import SUPPORTED_SUFFIX
 from kb.common.utils.storage import storage
 from kb.documents import db
-from kb.documents.ingest import ingest_document
+from kb.documents.worker.ingest import ingest_document
 from kb.retrieval import es_index
 
 FIXTURES_DIR = Path(__file__).resolve().parents[3] / "evals" / "fixtures"

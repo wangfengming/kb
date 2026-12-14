@@ -4,11 +4,13 @@ import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
-from kb import models
-from kb.chat import conversation_index, conversations, conversations_db
-from kb.chat.service import _finished_title, _late_title
-from kb.chat.title import clean_title, generate_title
+from kb.chat.db import conversation_index
+from kb.chat.db import conversations as conversations_db
+from kb.chat.service import conversations
+from kb.chat.service.chat import _finished_title, _late_title
+from kb.chat.service.title import clean_title, generate_title
 from kb.common.config import settings
+from kb.providers import llm
 
 
 def test_empty_title_shows_placeholder():
@@ -45,7 +47,7 @@ def test_generate_title_swallows_model_errors(monkeypatch):
 
     monkeypatch.setattr(settings, "llm_provider", "deepseek")
     monkeypatch.setattr(settings, "deepseek_api_key", "sk-test")
-    monkeypatch.setattr(models, "chat_model", lambda *args, **kwargs: Broken())
+    monkeypatch.setattr(llm, "chat_model", lambda *args, **kwargs: Broken())
 
     assert asyncio.run(generate_title("住宿标准是多少")) is None
 

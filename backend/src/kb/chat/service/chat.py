@@ -11,33 +11,41 @@ import logging
 import time
 from collections.abc import AsyncIterator
 
-from kb import observability, providers
-from kb.chat import agent, continuation, conversations, conversations_db, db, urltool
-from kb.chat import context as context_service
-from kb.chat import intent as intent_service
-from kb.chat import usage as usage_service
-from kb.chat.persist import persist_stopped, persist_turn
-from kb.chat.tools import Citations
+from kb import providers
+from kb.chat.db import conversations as conversations_db
+from kb.chat.db import messages as db
+from kb.chat.generation import agent
+from kb.chat.generation import context as context_service
+from kb.chat.generation import intent as intent_service
+from kb.chat.generation.tools import Citations
+from kb.chat.service import continuation, conversations
+from kb.chat.service import usage as usage_service
+from kb.chat.service.decisions import (
+    _allow_tools,
+    _clean_standalone,
+    _decision_from_intent,
+    _memory_candidate,
+    _rule_decision,
+)
+from kb.chat.service.persist import persist_stopped, persist_turn
 from kb.chat.utils import (
     GREETING,
     ChatEvent,
     ChatRequest,
-    Decision,
     Trace,
     elapsed_ms,
     format_user_context,
     meta_payload,
-    web_allowed,
 )
+from kb.common import observability
 from kb.common.config import settings
 from kb.memory import service as memory_service
 from kb.memory.service import Memory
-from kb.memory.utils import render_for_prompt, should_extract
+from kb.memory.utils import render_for_prompt
 from kb.memory.utils import summary as memory_summary
 from kb.retrieval.retrieval import embed_query
 
 log = logging.getLogger(__name__)
-MAX_STANDALONE_CHARS = 200
 
 # 后台记忆抽取任务：不留引用的话，任务对象可能被 GC 提前回收
 _background: set[asyncio.Task] = set()
@@ -252,22 +260,6 @@ async def _late_title(task: asyncio.Task[str | None]) -> str | None:
         return None
 
 
-def _rule_decision(message: str, web_mode: str) -> Decision | None:
-    """只做 0 成本短路；其余交给检索结果决定。"""
-    if GREETING.match(message):
-        return Decision("chat", "寒暄/致谢", 1.0)
-    if urltool.extract_url(message):
-        # 读链接也要出网：联网关闭时退回 chat 明示，避免 web 路由却没有工具
-        if web_allowed(web_mode):
-            return Decision("web", "消息里给了链接", 1.0)
-        return Decision("chat", "消息里给了链接，但联网未开启", 1.0)
-    if web_mode != "force":
-        return None
-    if web_allowed(web_mode):
-        return Decision("web", "用户要求强制联网", 1.0)
-    return Decision("chat", "未开启联网能力", 1.0)
-
-
 def _span_metadata(request: ChatRequest, route: str) -> dict:
     """根 span 的稳定元数据；工具把意图改成 web 后，收尾时用最终值再更新一次。"""
     return {
@@ -285,41 +277,6 @@ async def _set_rewritten(message_id: int | None, question: str) -> None:
         await db.set_rewritten_query(message_id, question)
     except Exception as exc:  # noqa: BLE001 - 调试字段，不能阻断主流程
         log.warning("独立问题落库失败：%s", exc)
-
-
-def _decision_from_intent(result: intent_service.IntentResult, web_mode: str) -> Decision:
-    """把结构化意图映射成路由：非闲聊一律先走知识库，资料不足再由模型联网。
-
-    分类器的 kb / web 只说明「更像哪类问题」，不决定执行路径：公开作品、人物、
-    法规同样可能在用户上传的库里（例如公版书），先检索一次比直接联网更稳。
-    用户的链接与强制联网仍由规则层直接走 web，不经过这里。
-    """
-    reason = result.reason[:200]
-    plan = result.sub_questions
-    if result.intent == "chat":
-        return Decision("chat", reason, result.confidence)
-    if not web_allowed(web_mode):
-        # 联网关闭时 kb 也没有 web 工具，web 意图直接回退知识库
-        suffix = "；联网未开启，改为知识库" if result.intent == "web" else ""
-        return Decision("kb", f"{reason}{suffix}", result.confidence, sub_questions=plan)
-    if settings.kb_web_search_enabled:
-        # KB-first：允许联网时也先查库，模型判断资料不足后再调 web_search
-        suffix = "；知识库优先，不足再联网" if result.intent == "web" else ""
-        return Decision("kb", f"{reason}{suffix}", result.confidence, sub_questions=plan)
-    return Decision(result.intent, reason, result.confidence)
-
-
-def _clean_standalone(raw: str, original: str, is_question: bool) -> str:
-    """只接受语义模型确认的追问补全；陈述句或过长内容退回原句。"""
-    text = raw.strip().strip('"“”「」').strip()
-    if not is_question or not text or len(text) > MAX_STANDALONE_CHARS:
-        return original
-    return text
-
-
-def _allow_tools(decision: Decision) -> bool:
-    """agentic：kb/web 都给工具，查不查、查几次交给模型；闲聊不给。"""
-    return decision.intent != "chat"
 
 
 async def _recall_memories(
@@ -384,22 +341,6 @@ def _memory_block(memory_ids: list[str], memory_map: dict[str, Memory]) -> str:
     """把会话接触过的记忆按当前值渲染成 system 背景；库里已删除的 id 自动跳过。"""
     return render_for_prompt(
         [memory_map[memory_id] for memory_id in memory_ids if memory_id in memory_map]
-    )
-
-
-def _memory_candidate(
-    decision: Decision, result: intent_service.IntentResult | None, message: str
-) -> bool:
-    """是否尝试抽取记忆：语义模型的候选判定优先，正则与闲聊陈述只做兜底。"""
-    if result is not None and result.memory_candidate:
-        return True
-    if should_extract(message):
-        return True
-    return bool(
-        result is not None
-        and decision.intent == "chat"
-        and not result.is_question
-        and not GREETING.match(message)
     )
 
 

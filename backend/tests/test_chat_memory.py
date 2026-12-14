@@ -1,8 +1,9 @@
 import asyncio
 from types import SimpleNamespace
 
-from kb.chat import context, service
-from kb.chat.intent import IntentResult
+from kb.chat.generation import context
+from kb.chat.generation.intent import IntentResult
+from kb.chat.service import chat as service
 from kb.chat.utils import Decision, Trace, format_user_context
 from kb.common.config import settings
 from kb.memory.service import Memory

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from kb.evals import runner
+from kb.evals import report, runner
 from kb.evals.metrics import (
     CaseResult,
     aggregate,
@@ -146,7 +146,7 @@ def test_run_case_checks_answer_with_rules(monkeypatch):
 
 
 def test_row_redacts_question_and_error_when_requested():
-    row = runner._row(
+    row = report._row(
         CaseResult(question="电话 13800138000", error="邮箱 user@example.com"),
         redact=True,
     )
@@ -158,7 +158,7 @@ def test_row_redacts_question_and_error_when_requested():
 
 
 def test_header_hides_dataset_path_when_redacted():
-    header = "\n".join(runner._header(Path("/Users/secret/dataset.jsonl"), "answer", redact=True))
+    header = "\n".join(report._header(Path("/Users/secret/dataset.jsonl"), "answer", redact=True))
 
     assert "/Users/secret" not in header
     assert "dataset.jsonl" in header

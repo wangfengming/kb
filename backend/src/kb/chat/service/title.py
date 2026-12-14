@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import logging
 
-from kb import models, observability
+from kb.common import observability
 from kb.common.config import settings
 from kb.common.utils.messages import text_of
+from kb.providers import llm
 
 log = logging.getLogger(__name__)
 
@@ -47,8 +48,8 @@ async def generate_title(message: str) -> str | None:
         return None
     if settings.llm_provider == "stub" or not settings.deepseek_api_key:
         return None
-    # 模型实例由 models.chat_model 缓存，同一个配置复用连接池
-    model = models.chat_model(
+    # 模型实例由 llm.chat_model 缓存，同一个配置复用连接池
+    model = llm.chat_model(
         settings.title_model,
         temperature=0,
         max_tokens=64,

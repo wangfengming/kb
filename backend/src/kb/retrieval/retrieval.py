@@ -10,7 +10,8 @@ from sqlalchemy import text
 from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from kb import observability, providers
+from kb import providers
+from kb.common import observability
 from kb.common.config import settings
 from kb.common.db import get_engine
 from kb.retrieval import es_index

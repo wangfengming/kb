@@ -10,7 +10,8 @@ from arq import Retry
 from arq.connections import ArqRedis
 from sqlalchemy.engine import Row
 
-from kb import observability, providers
+from kb import providers
+from kb.common import observability
 from kb.common.config import settings
 from kb.common.utils.chunking import Chunk, build_chunks
 from kb.common.utils.parsing import (
@@ -22,7 +23,7 @@ from kb.common.utils.parsing import (
 )
 from kb.common.utils.storage import storage
 from kb.documents import db
-from kb.documents.queue import is_ingest_active
+from kb.documents.worker.queue import is_ingest_active
 from kb.retrieval import es_index
 
 log = logging.getLogger(__name__)

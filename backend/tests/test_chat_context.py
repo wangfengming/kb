@@ -3,8 +3,14 @@ import asyncio
 import pytest
 from pydantic import ValidationError
 
-from kb.chat import service
-from kb.chat.intent import FEW_SHOT, IntentResult, _history_text, classify_intent, fallback_intent
+from kb.chat.generation.intent import (
+    FEW_SHOT,
+    IntentResult,
+    _history_text,
+    classify_intent,
+    fallback_intent,
+)
+from kb.chat.service import chat as service
 from kb.chat.utils import (
     GREETING,
     MAX_HISTORY_CHARS,

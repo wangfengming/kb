@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 from langchain_core.tools import StructuredTool
 
-from kb.chat import agent, tools
-from kb.chat.tools import Citations
+from kb.chat.generation import agent, tools
+from kb.chat.generation.tools import Citations
 from kb.chat.utils import MODE_HINTS, ChatRequest, Decision, Trace
 from kb.common.config import settings
 

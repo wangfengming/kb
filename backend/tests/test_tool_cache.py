@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from kb.chat import tools
+from kb.chat.generation import tools
 from kb.common.cache import TTLCache
 from kb.common.errors import ProviderError
 

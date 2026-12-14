@@ -17,8 +17,9 @@ from langchain_core.tools import BaseTool, StructuredTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import BaseModel, Field, ValidationError
 
-from kb import observability, providers
-from kb.chat import urltool
+from kb import providers
+from kb.chat.generation import urltool
+from kb.common import observability
 from kb.common.cache import TTLCache
 from kb.common.config import settings
 from kb.common.singleflight import SingleFlight

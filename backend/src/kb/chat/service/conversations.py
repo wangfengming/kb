@@ -7,8 +7,10 @@ import logging
 
 from sqlalchemy.engine import Row
 
-from kb.chat import conversation_index, conversations_db, db
-from kb.chat import title as title_service
+from kb.chat.db import conversation_index
+from kb.chat.db import conversations as conversations_db
+from kb.chat.db import messages as db
+from kb.chat.service import title as title_service
 
 log = logging.getLogger(__name__)
 

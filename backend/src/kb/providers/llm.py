@@ -1,4 +1,4 @@
-"""对话模型工厂：统一 DeepSeek 的构造、流式事件与 token 用量。
+"""对话模型接入：DeepSeek 构造、流式事件、token 用量与补全。
 
 所有 LLM 调用都从这里取模型，避免 temperature / timeout / max_tokens 散在调用方；
 DeepSeek 的缓存命中字段不在 OpenAI 的 usage 结构里，这里单独保留原始 usage。
@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from functools import cache
 from typing import Any, cast
 
@@ -22,6 +22,7 @@ from langchain_core.tools import BaseTool
 from langchain_deepseek import ChatDeepSeek
 from pydantic import SecretStr
 
+from kb.common import observability
 from kb.common.config import settings
 from kb.common.errors import ProviderError
 from kb.common.utils.messages import text_of
@@ -243,3 +244,69 @@ async def close_models() -> None:
 
 def _as_int(value: object) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+async def stream_chat_with_tools(
+    messages: list[dict],
+    tools: list[dict] | None = None,
+    model: str | None = None,
+    temperature: float | None = None,
+) -> AsyncIterator[tuple[str, object]]:
+    """流式调用模型并产出事件：reasoning / content / tool_calls / usage。
+
+    tools=None 时模型只能回答，不能再调工具，用于强制收敛。
+    temperature 显式传入时覆盖全局生成温度；评测传 0 保证重复跑可比。
+    """
+    chat = chat_model(
+        model or settings.llm_model,
+        temperature=settings.llm_temperature if temperature is None else temperature,
+        timeout=settings.llm_request_timeout_s,
+    )
+    bound = chat.bind_tools(tools) if tools else chat
+    accumulated: AIMessageChunk | None = None
+
+    try:
+        async for chunk in bound.astream(
+            to_messages(messages), config=observability.langchain_config()
+        ):
+            if isinstance(chunk, AIMessageChunk):
+                accumulated = chunk if accumulated is None else accumulated + chunk
+            for event in _chunk_events(chunk):
+                yield event
+    except Exception as exc:  # noqa: BLE001 - 统一转成可展示的 ProviderError
+        raise ProviderError(error_message(exc)) from exc
+
+    calls = tool_calls_of(accumulated) if accumulated is not None else []
+    if calls:
+        yield ("tool_calls", calls)
+
+
+def _chunk_events(chunk: BaseMessage) -> Iterator[tuple[str, object]]:
+    """一条流式分片 → 零到多条事件；正文与推理分开，用量单独透出。"""
+    reasoning = chunk.additional_kwargs.get("reasoning_content")
+    if reasoning:
+        yield ("reasoning", str(reasoning))
+    text = text_of(chunk)
+    if text:
+        yield ("content", text)
+    usage = token_usage(chunk)
+    if usage:
+        yield ("usage", usage)
+
+
+async def complete_text(prompt: str, model: str | None = None, max_tokens: int = 128) -> str:
+    """单轮纯文本补全，用于会话摘要这类不需要 JSON 的短任务。"""
+    if settings.llm_provider == "stub":
+        return ""
+    chat = chat_model(
+        model or settings.llm_classifier_model,
+        temperature=0,
+        max_tokens=max_tokens,
+        timeout=settings.llm_request_timeout_s,
+        max_retries=1,
+    )
+    try:
+        message = await chat.ainvoke(prompt, config=observability.langchain_config())
+    except Exception as exc:  # noqa: BLE001 - 统一转成可展示的 ProviderError
+        raise ProviderError(error_message(exc)) from exc
+    return text_of(message).strip()

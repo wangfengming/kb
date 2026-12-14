@@ -20,7 +20,7 @@ from kb.common.errors import NotFound, Rejected
 from kb.common.utils.parsing import SUPPORTED_SUFFIX, count_pages
 from kb.common.utils.storage import storage
 from kb.documents import db
-from kb.documents.queue import enqueue_ingest, ensure_ingest, is_ingest_active
+from kb.documents.worker.queue import enqueue_ingest, ensure_ingest, is_ingest_active
 from kb.retrieval import es_index
 
 log = logging.getLogger(__name__)

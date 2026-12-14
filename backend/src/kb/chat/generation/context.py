@@ -5,7 +5,8 @@ from __future__ import annotations
 import logging
 
 from kb import providers
-from kb.chat import conversations_db, db
+from kb.chat.db import conversations as conversations_db
+from kb.chat.db import messages as db
 from kb.chat.utils import SUMMARY_PROMPT, estimate_tokens
 from kb.common.config import settings
 

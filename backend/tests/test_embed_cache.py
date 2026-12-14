@@ -4,6 +4,7 @@ import pytest
 
 from kb import providers
 from kb.common.config import settings
+from kb.providers import embedding
 
 
 @pytest.fixture(autouse=True)
@@ -20,7 +21,7 @@ def test_embed_query_reuses_cached_vector(monkeypatch):
         calls.append((list(texts), text_type))
         return [[1.0, 0.0]]
 
-    monkeypatch.setattr(providers, "embed", fake)
+    monkeypatch.setattr(embedding, "embed", fake)
 
     first = asyncio.run(providers.embed_query(" 制度 "))
     second = asyncio.run(providers.embed_query("制度"))
@@ -41,7 +42,7 @@ def test_embed_query_coalesces_concurrent_misses(monkeypatch):
         await release.wait()
         return [[2.0]]
 
-    monkeypatch.setattr(providers, "embed", slow)
+    monkeypatch.setattr(embedding, "embed", slow)
 
     async def scenario():
         tasks = [asyncio.create_task(providers.embed_query("q")) for _ in range(3)]
@@ -64,7 +65,7 @@ def test_embed_query_does_not_cache_failure(monkeypatch):
             raise RuntimeError("boom")
         return [[3.0]]
 
-    monkeypatch.setattr(providers, "embed", flaky)
+    monkeypatch.setattr(embedding, "embed", flaky)
 
     with pytest.raises(RuntimeError):
         asyncio.run(providers.embed_query("q"))
@@ -81,7 +82,7 @@ def test_cancelling_one_waiter_keeps_shared_request(monkeypatch):
         await release.wait()
         return [[4.0]]
 
-    monkeypatch.setattr(providers, "embed", slow)
+    monkeypatch.setattr(embedding, "embed", slow)
 
     async def scenario():
         first = asyncio.create_task(providers.embed_query("q"))
@@ -104,7 +105,7 @@ def test_embed_query_returns_a_copy(monkeypatch):
     async def fake(texts: list[str], text_type: str) -> list[list[float]]:
         return [[1.0, 2.0]]
 
-    monkeypatch.setattr(providers, "embed", fake)
+    monkeypatch.setattr(embedding, "embed", fake)
 
     first = asyncio.run(providers.embed_query("q"))
     first[0] = 99.0
@@ -122,7 +123,7 @@ def test_embed_cache_can_be_disabled(monkeypatch):
         calls += 1
         return [[5.0]]
 
-    monkeypatch.setattr(providers, "embed", fake)
+    monkeypatch.setattr(embedding, "embed", fake)
 
     asyncio.run(providers.embed_query("q"))
     asyncio.run(providers.embed_query("q"))
@@ -131,7 +132,7 @@ def test_embed_cache_can_be_disabled(monkeypatch):
 
 
 def test_query_key_changes_with_embedding_model(monkeypatch):
-    before = providers._query_key("q")
+    before = embedding._query_key("q")
     monkeypatch.setattr(settings, "embedding_model", "another-model")
 
-    assert providers._query_key("q") != before
+    assert embedding._query_key("q") != before

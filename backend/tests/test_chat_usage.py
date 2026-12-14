@@ -1,6 +1,6 @@
 import asyncio
 
-from kb.chat import usage
+from kb.chat.service import usage
 from kb.chat.utils import estimate_tokens
 from kb.common.config import settings
 from kb.memory.service import Memory

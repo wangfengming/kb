@@ -8,11 +8,11 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from kb import models, observability, providers
-from kb.chat import conversation_index
+from kb import providers
 from kb.chat.api import router as chat_router
+from kb.chat.db import conversation_index
 from kb.common import api as common_api
-from kb.common import es
+from kb.common import es, observability
 from kb.common.capabilities import log_capabilities
 from kb.common.db import close_engine, wait_for_db
 from kb.common.errors import NotFound, Rejected
@@ -43,7 +43,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await app.state.redis.aclose()
         await es.close()
         await providers.close_client()
-        await models.close_models()
+        await providers.close_models()
         await observability.shutdown()
 
 

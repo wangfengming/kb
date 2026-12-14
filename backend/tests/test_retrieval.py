@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import httpx
 
-from kb.chat.tools import Citations, format_hits
+from kb.chat.generation.tools import Citations, format_hits
 from kb.common import es
 from kb.common.config import settings
 from kb.retrieval import es_index, retrieval

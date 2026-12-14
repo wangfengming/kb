@@ -6,8 +6,8 @@ from datetime import UTC, datetime
 
 from sqlalchemy import func, select, update
 
-from kb.chat import conversations_db as conv_db
-from kb.chat import db as chat_db
+from kb.chat.db import conversations as conv_db
+from kb.chat.db import messages as chat_db
 from kb.common.db import begin_conn, close_engine, get_engine
 from kb.common.utils.chunking import Chunk
 from kb.documents import db as doc_db

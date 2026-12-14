@@ -2,15 +2,14 @@
 
 from arq import cron, func
 
-from kb import observability
-from kb.chat import conversation_index
-from kb.common import es
+from kb.chat.db import conversation_index
+from kb.common import es, observability
 from kb.common.capabilities import log_capabilities
 from kb.common.config import settings
 from kb.common.db import close_engine, wait_for_db
 from kb.common.logs import setup_logging
 from kb.common.redis import redis_settings as tuned_redis_settings
-from kb.documents.ingest import ingest_document, reap_stale_documents
+from kb.documents.worker.ingest import ingest_document, reap_stale_documents
 from kb.retrieval import es_index
 
 

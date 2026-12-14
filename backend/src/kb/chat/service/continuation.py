@@ -7,13 +7,17 @@ import logging
 import time
 from collections.abc import AsyncIterator
 
-from kb import observability, providers
-from kb.chat import agent, continuation_db, conversations_db, db
-from kb.chat import context as context_service
-from kb.chat import usage as usage_service
-from kb.chat.persist import persist_continuation
-from kb.chat.tools import Citations
+from kb import providers
+from kb.chat.db import continuation as continuation_db
+from kb.chat.db import conversations as conversations_db
+from kb.chat.db import messages as db
+from kb.chat.generation import agent
+from kb.chat.generation import context as context_service
+from kb.chat.generation.tools import Citations
+from kb.chat.service import usage as usage_service
+from kb.chat.service.persist import persist_continuation
 from kb.chat.utils import ChatEvent, ChatRequest, Decision, Trace, elapsed_ms, meta_payload
+from kb.common import observability
 
 log = logging.getLogger(__name__)
 

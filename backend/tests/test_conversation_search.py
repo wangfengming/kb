@@ -7,7 +7,9 @@ from types import SimpleNamespace
 
 import httpx
 
-from kb.chat import conversation_index, conversations, conversations_db
+from kb.chat.db import conversation_index
+from kb.chat.db import conversations as conversations_db
+from kb.chat.service import conversations
 from kb.common import es
 from kb.common.config import settings
 

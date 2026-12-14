@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 
-from kb.chat import db
+from kb.chat.db import messages as db
 from kb.chat.utils import estimate_tokens
 from kb.common.config import settings
 from kb.memory import service as memory_service

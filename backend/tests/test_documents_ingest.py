@@ -10,7 +10,8 @@ from docs_fakes import DocRow, returns, status_recorder
 from kb import providers
 from kb.common.config import settings
 from kb.common.utils.parsing import ParseError
-from kb.documents import db, ingest
+from kb.documents import db
+from kb.documents.worker import ingest
 
 
 def _provider_error(retryable: bool):

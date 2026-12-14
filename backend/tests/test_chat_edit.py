@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from kb.chat import edit
+from kb.chat.service import edit
 from kb.chat.utils import ChatRequest
 from kb.common.errors import Rejected
 

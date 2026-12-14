@@ -5,7 +5,7 @@ import inspect
 import langfuse
 import pytest
 
-from kb import observability
+from kb.common import observability
 from kb.common.config import settings
 
 
@@ -222,7 +222,7 @@ def test_shutdown_stops_client_recreation(monkeypatch):
 
 
 def test_span_metadata_carries_route():
-    from kb.chat import service
+    from kb.chat.service import chat as service
 
     metadata = service._span_metadata(service.ChatRequest(message="q"), "kb")
 

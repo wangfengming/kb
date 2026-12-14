@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from kb.chat import db
+from kb.chat.db import messages as db
 from kb.chat.utils import ChatRequest
 from kb.common.errors import Rejected
 

@@ -15,7 +15,9 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 
-from kb import observability, providers
+from kb import providers
+from kb.common import observability
+from kb.providers.http import client
 
 MAX_BYTES = 2 * 1024 * 1024
 MAX_CHARS = 12000
@@ -133,7 +135,7 @@ async def _request(url: str, remaining: float) -> str | tuple[str, str, str]:
     except TimeoutError as exc:
         raise FetchError("网页读取超时") from exc
     try:
-        async with providers.client().stream(
+        async with client().stream(
             "GET",
             url,
             timeout=min(TIMEOUT, remaining),

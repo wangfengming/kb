@@ -4,7 +4,8 @@ import asyncio
 
 from docs_fakes import DocRow, boom, returns
 
-from kb.documents import db, queue
+from kb.documents import db
+from kb.documents.worker import queue
 
 
 class _FakeRedis:

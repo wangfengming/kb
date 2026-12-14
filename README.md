@@ -52,7 +52,9 @@
 
 ## 目录
 
-按领域分目录，每个领域内部再分 api / db / service；跨领域基础设施放 `common/`，检索单独放 `retrieval/`。
+按领域分目录；每个领域内固定层是 `api` / `service` / `db` / `models`，同一层只有一个模块时是文件，
+满两个模块升级成包。领域独有的“种类”（如 `chat/generation/`、`documents/worker/`）单独建目录。
+跨领域基础设施放 `common/`，外部模型接入放 `providers/`，检索单独放 `retrieval/`。
 
 ```
 backend/
@@ -60,9 +62,13 @@ backend/
     main.py             应用装配、异常映射
     worker.py           arq worker 入口
     schema.sql
-    models.py           对话模型工厂（LangChain ChatDeepSeek）
-    providers.py        embedding / rerank / 联网 / 流式事件适配
-    observability.py    Langfuse 观测
+    providers/
+      __init__.py       门面：embed / rerank / web / chat
+      http.py           共享 HTTP 客户端与重试
+      embedding.py      百炼 embedding 与 query 缓存
+      rerank.py         百炼 rerank
+      web.py            联网搜索与域名白名单
+      llm.py            DeepSeek 构造、流式事件与 token 用量
     common/
       api.py            健康检查
       config.py
@@ -71,6 +77,7 @@ backend/
       redis.py          Redis 连接池
       errors.py
       models.py         ORM 基类
+      observability.py  Langfuse 观测
       utils/            解析、分块、IR、存储与消息工具
     retrieval/
       api.py            检索页接口（/api/search）
@@ -80,26 +87,37 @@ backend/
       api.py            上传 / 列表 / 删除 / 重试 / 切片 / 正文
       db.py             documents + chunks
       service.py        上传登记、查询、删除与重试
-      ingest.py         解析 worker、阶段预算与对账
-      queue.py          任务 id、投递去重与补投
       models.py
+      worker/
+        ingest.py       解析 worker、阶段预算与对账
+        queue.py        任务 id、投递去重与补投
     chat/
       api.py            SSE 对话、会话列表、历史与用量
-      db.py             messages 读写（含摘要边界）
-      conversations_db.py
-                        会话行、记忆与摘要状态
-      conversations.py
-                        会话列表与标题检索（ES）、改名、删除、起名
-      conversation_index.py
-                        标题与首条提问的 ES 索引、写路径与启动对账
-      service.py        路由、生成编排
-      agent.py          模型调用与工具循环
-      context.py        长对话摘要与历史预算
-      intent.py         意图分类与追问补全
-      title.py          会话起名
-      persist.py        正常结束与停止的落库
-      usage.py          用量记账与上下文水位
+      models.py         ORM：会话、消息与用量
       utils.py          提示词、事件与 token 估算
+      service/          用例编排
+        chat.py         主流程：路由 → 意图 → 记忆 → agent → 落库
+        decisions.py    路由与记忆的规则判定（纯函数）
+        conversations.py
+                        会话列表与标题检索、改名、删除、起名编排
+        continuation.py 续写被停止的回答
+        persist.py      一轮回答的落库
+        edit.py         编辑重发校验
+        title.py        会话起名
+        usage.py        用量记账与上下文水位
+      generation/       生成链路
+        agent.py        模型调用与工具循环
+        tools.py        知识库 / 联网 / 读网页工具
+        urltool.py      网页抓取与正文提取
+        intent.py       意图分类与追问补全
+        context.py      长对话摘要与历史预算
+      db/               数据访问
+        messages.py     messages 读写（含摘要边界）
+        conversations.py
+                        conversations 表、记忆与摘要状态
+        continuation.py 续写读写
+        conversation_index.py
+                        标题与首条提问的 ES 索引、写路径与启动对账
     memory/
       api.py            记忆的列表 / 新增 / 修改 / 删除
       db.py             memories + 向量召回
@@ -107,7 +125,7 @@ backend/
       guard.py          写入守卫：区分用户事实与对助手的指令
       extract.py        抽取链（LangChain + Pydantic）
       utils.py          抽取提示词、渲染与校验
-    evals/              离线评测 runner（kb.evals）
+    evals/              离线评测（runner 执行、report 出报告）
   evals/               评测数据集、公开语料（fixtures/）与说明
   tests/
 web/

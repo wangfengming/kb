@@ -9,15 +9,15 @@
 
 | span | 来源 | 关键内容 |
 |---|---|---|
-| `intent.classify` | `chat/intent.py` | 问题、摘要与历史长度，分类结果、token、缓存命中 |
+| `intent.classify` | `chat/generation/intent.py` | 问题、摘要与历史长度，分类结果、token、缓存命中 |
 | `retrieval.search` | `retrieval/retrieval.py` | 检索问题、文档范围、命中条数与分数 |
 | `es.search` | `retrieval/es_index.py` | BM25 召回条数 |
-| `embedding` | `providers.embed` | query / document 类型与批大小（不采集正文） |
-| `rerank` | `providers.rerank` | 候选数、耗时 |
+| `embedding` | `providers/embedding.py` | query / document 类型与批大小（不采集正文） |
+| `rerank` | `providers/rerank.py` | 候选数、耗时 |
 | `search_knowledge` / `web_search` / `read_url` | LangChain 工具 | 工具入参、返回值（截断后） |
 | 模型 generation | LangChain callback | 完整 messages、回答、推理内容、token 与缓存 |
 | `memory.recall` / `memory.remember` | `memory/service.py` | 召回条数、抽取结果 |
-| `url.fetch` / `web.search` | `chat/urltool.py`、`providers.web_search` | 抓取与搜索的耗时、结果数 |
+| `url.fetch` / `web.search` | `chat/generation/urltool.py`、`providers/web.py` | 抓取与搜索的耗时、结果数 |
 
 会话用 `session_id=conversation_id` 关联，同一会话的多轮可以在 Sessions 里连续回放。
 
@@ -105,7 +105,7 @@ PY
 
 ## 4. 降级与关闭
 
-- 两个 KEY 任一为空：`kb/observability.py` 全部走空操作，没有客户端、没有上报、没有额外线程。
+- 两个 KEY 任一为空：`kb/common/observability.py` 全部走空操作，没有客户端、没有上报、没有额外线程。
 - 测试环境（`pytest`）默认不导出：避免夹具与安全用例污染观测库；需要验证导出时手工关掉该保护。
 - 需要临时停掉上报但保留配置：设 `LANGFUSE_TRACING_ENABLED=false`，无需删 KEY。
 - 服务不可达：上报走 SDK 的批处理队列，失败只记日志；问答链路不受影响。

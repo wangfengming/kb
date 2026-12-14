@@ -10,9 +10,10 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import Runnable
 from pydantic import BaseModel, Field
 
-from kb import models, observability
+from kb.common import observability
 from kb.common.config import settings
 from kb.memory.utils import MemoryDraft
+from kb.providers import llm
 
 log = logging.getLogger(__name__)
 
@@ -60,14 +61,14 @@ PROMPT = ChatPromptTemplate.from_messages([("system", SYSTEM_PROMPT), ("human", 
 @cache
 def _chain_instance() -> Runnable:
     """复用同一个 runnable：守卫调用每次内容不同，但 system 前缀能命中缓存。"""
-    llm = models.chat_model(
+    chat = llm.chat_model(
         settings.llm_classifier_model,
         temperature=0,
         max_tokens=settings.memory_extract_max_tokens,
         max_retries=2,
         timeout=settings.memory_extract_timeout_s,
     )
-    return PROMPT | llm.with_structured_output(DraftJudgements, method="json_schema")
+    return PROMPT | chat.with_structured_output(DraftJudgements, method="json_schema")
 
 
 def enabled() -> bool:

@@ -6,16 +6,17 @@ from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, Huma
 from langchain_core.outputs import ChatGenerationChunk, ChatResult
 from pydantic import SecretStr
 
-from kb import models, providers
+from kb import providers
 from kb.common.config import settings
 from kb.common.errors import ProviderError
 from kb.common.utils.messages import text_of
+from kb.providers import llm
 
 
 def test_stub_stream_echoes_question_without_usage():
     async def collect() -> str:
         chunks: list[str] = []
-        async for chunk in models.StubChatModel().astream(
+        async for chunk in llm.StubChatModel().astream(
             [HumanMessage(content="资料：无\n\n问题：你好")]
         ):
             chunks.append(text_of(chunk))
@@ -41,7 +42,7 @@ def test_token_usage_keeps_deepseek_cache_fields():
         },
     )
 
-    assert models.token_usage(message) == {
+    assert llm.token_usage(message) == {
         "prompt_tokens": 100,
         "completion_tokens": 10,
         "total_tokens": 110,
@@ -51,8 +52,8 @@ def test_token_usage_keeps_deepseek_cache_fields():
 
 
 def test_token_usage_returns_empty_without_usage():
-    assert models.token_usage(None) == {}
-    assert models.token_usage(AIMessage(content="hi")) == {}
+    assert llm.token_usage(None) == {}
+    assert llm.token_usage(AIMessage(content="hi")) == {}
 
 
 def test_tool_calls_convert_back_to_openai_shape():
@@ -61,7 +62,7 @@ def test_tool_calls_convert_back_to_openai_shape():
         tool_calls=[{"name": "search_knowledge", "args": {"query": "制度"}, "id": "call_1"}],
     )
 
-    assert models.tool_calls_of(message) == [
+    assert llm.tool_calls_of(message) == [
         {
             "id": "call_1",
             "type": "function",
@@ -76,7 +77,7 @@ def test_invalid_tool_calls_keep_raw_arguments_for_retry():
         invalid_tool_calls=[{"name": "web_search", "args": "{bad", "id": "call_2"}],
     )
 
-    calls = models.tool_calls_of(message)
+    calls = llm.tool_calls_of(message)
 
     assert calls[0]["function"]["arguments"] == "{bad"
     assert calls[0]["id"] == "call_2"
@@ -101,7 +102,7 @@ def test_to_messages_survives_invalid_tool_arguments():
         {"role": "tool", "tool_call_id": "call_1", "content": "参数不是合法 JSON"},
     ]
 
-    converted = models.to_messages(messages)
+    converted = llm.to_messages(messages)
 
     reply = converted[1]
     assert isinstance(reply, AIMessage)
@@ -110,7 +111,7 @@ def test_to_messages_survives_invalid_tool_arguments():
 
 def test_stream_adapter_maps_chunks_to_content_events(monkeypatch):
     # 不碰真实网络：用 stub 模型替换工厂，只验证事件映射
-    monkeypatch.setattr(models, "chat_model", lambda *args, **kwargs: models.StubChatModel())
+    monkeypatch.setattr(llm, "chat_model", lambda *args, **kwargs: llm.StubChatModel())
 
     async def collect() -> list[str]:
         return [
@@ -129,7 +130,7 @@ def test_stream_adapter_maps_chunks_to_content_events(monkeypatch):
 
 def test_deepseek_chunk_keeps_raw_usage_for_cache_stats():
     """依赖私有方法：升级 langchain-openai 后缓存统计会静默丢失，所以钉住。"""
-    model = models._DeepSeekChat(model_name="deepseek-chat", api_key=SecretStr("sk-test"))
+    model = llm._DeepSeekChat(model_name="deepseek-chat", api_key=SecretStr("sk-test"))
     chunk = {
         "choices": [],
         "usage": {
@@ -146,7 +147,7 @@ def test_deepseek_chunk_keeps_raw_usage_for_cache_stats():
 
 
 def test_deepseek_chunk_without_usage_keeps_metadata_clean():
-    model = models._DeepSeekChat(model_name="deepseek-chat", api_key=SecretStr("sk-test"))
+    model = llm._DeepSeekChat(model_name="deepseek-chat", api_key=SecretStr("sk-test"))
     chunk = {"choices": [], "usage": None}
 
     generation = model._convert_chunk_to_generation_chunk(chunk, AIMessageChunk, None)
@@ -191,7 +192,7 @@ class _FakeToolCallChatModel(BaseChatModel):
 
 
 def test_stream_adapter_merges_partial_tool_call_chunks(monkeypatch):
-    monkeypatch.setattr(models, "chat_model", lambda *args, **kwargs: _FakeToolCallChatModel())
+    monkeypatch.setattr(llm, "chat_model", lambda *args, **kwargs: _FakeToolCallChatModel())
 
     async def collect() -> list[tuple[str, object]]:
         return [
@@ -216,18 +217,18 @@ def test_stream_adapter_merges_partial_tool_call_chunks(monkeypatch):
 def test_chat_model_requires_deepseek_key(monkeypatch):
     monkeypatch.setattr(settings, "llm_provider", "deepseek")
     monkeypatch.setattr(settings, "deepseek_api_key", "")
-    models._build.cache_clear()
+    llm._build.cache_clear()
 
     with pytest.raises(ProviderError):
-        models.chat_model("deepseek-chat")
+        llm.chat_model("deepseek-chat")
 
-    models._build.cache_clear()
+    llm._build.cache_clear()
 
 
 def test_error_message_scrubs_api_key(monkeypatch):
     monkeypatch.setattr(settings, "deepseek_api_key", "sk-secret")
 
-    message = models.error_message(RuntimeError("bad sk-secret"))
+    message = llm.error_message(RuntimeError("bad sk-secret"))
 
     assert "sk-secret" not in message
     assert "***" in message
@@ -235,20 +236,20 @@ def test_error_message_scrubs_api_key(monkeypatch):
 
 def test_close_models_clears_cached_instances(monkeypatch):
     monkeypatch.setattr(settings, "llm_provider", "stub")
-    models._build.cache_clear()
-    first = models.chat_model("stub-model")
+    llm._build.cache_clear()
+    first = llm.chat_model("stub-model")
 
-    asyncio.run(models.close_models())
+    asyncio.run(llm.close_models())
 
-    assert models.chat_model("stub-model") is not first
-    models._build.cache_clear()
+    assert llm.chat_model("stub-model") is not first
+    llm._build.cache_clear()
 
 
 def test_close_models_closes_underlying_client():
-    model = models._DeepSeekChat(model_name="deepseek-chat", api_key=SecretStr("sk-test"))
+    model = llm._DeepSeekChat(model_name="deepseek-chat", api_key=SecretStr("sk-test"))
     client = model.root_async_client
-    models._instances.append(model)
+    llm._instances.append(model)
 
-    asyncio.run(models.close_models())
+    asyncio.run(llm.close_models())
 
     assert client.is_closed()

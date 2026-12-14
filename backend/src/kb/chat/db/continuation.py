@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from sqlalchemy import func, select, update
 
-from kb.chat.db import upsert_usage
+from kb.chat.db.messages import upsert_usage
 from kb.chat.models import Message
 from kb.common.db import begin_conn, get_conn
 

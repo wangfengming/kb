@@ -8,11 +8,11 @@ from fastapi import APIRouter, Query, Response, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from kb.chat import conversations, service
-from kb.chat import usage as usage_service
-from kb.chat.edit import check_edit
-from kb.chat.service import ChatRequest
-from kb.chat.utils import ChatEvent
+from kb.chat.service import chat as service
+from kb.chat.service import conversations
+from kb.chat.service import usage as usage_service
+from kb.chat.service.edit import check_edit
+from kb.chat.utils import ChatEvent, ChatRequest
 from kb.common.errors import NotFound
 
 router = APIRouter(prefix="/api", tags=["chat"])

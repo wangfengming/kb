@@ -12,9 +12,10 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import Runnable
 from pydantic import BaseModel, Field
 
-from kb import models, observability
 from kb.chat.utils import format_history
+from kb.common import observability
 from kb.common.config import settings
+from kb.providers import llm
 
 log = logging.getLogger(__name__)
 HISTORY_CHARS = 600
@@ -264,7 +265,7 @@ PROMPT = ChatPromptTemplate.from_messages(
 
 def _build_llm() -> BaseChatModel:
     """DeepSeek 走官方集成：max_tokens 原生生效，不需要 extra_body 绕改名。"""
-    return models.chat_model(
+    return llm.chat_model(
         settings.llm_classifier_model,
         temperature=0,
         max_tokens=settings.llm_intent_max_tokens,
@@ -358,8 +359,8 @@ async def classify_intent(
             parsed = None
     if not isinstance(parsed, IntentResult):
         log.warning("意图结构化输出解析失败：%s", result.get("parsing_error"))
-        return None, models.token_usage(raw)
-    return _clean_sub_questions(parsed), models.token_usage(raw)
+        return None, llm.token_usage(raw)
+    return _clean_sub_questions(parsed), llm.token_usage(raw)
 
 
 def fallback_intent(message: str) -> IntentResult:

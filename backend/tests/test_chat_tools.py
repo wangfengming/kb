@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 from langchain_core.tools import StructuredTool
 
-from kb.chat import tools
+from kb.chat.generation import tools
 from kb.chat.utils import tool_names
 from kb.common.config import settings
 from kb.common.errors import ProviderError

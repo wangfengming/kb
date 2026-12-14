@@ -9,8 +9,9 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import Runnable
 from pydantic import BaseModel, Field
 
-from kb import models, observability
+from kb.common import observability
 from kb.common.config import settings
+from kb.providers import llm
 
 # 静态规则单独成 system：抽取调用每次内容不同，但这段前缀能命中上下文缓存
 SYSTEM_PROMPT = """你是长期记忆抽取器，只输出结构化结果，不要回答用户。
@@ -67,14 +68,14 @@ PROMPT = ChatPromptTemplate.from_messages([("system", SYSTEM_PROMPT), ("human", 
 @cache
 def _chain_instance() -> Runnable:
     """首次调用构造并缓存抽取链；构造失败不写缓存，下次调用重试。"""
-    llm = models.chat_model(
+    chat = llm.chat_model(
         settings.llm_classifier_model,
         temperature=0,
         max_tokens=settings.memory_extract_max_tokens,
         max_retries=2,
         timeout=settings.memory_extract_timeout_s,
     )
-    return PROMPT | llm.with_structured_output(ExtractedMemories, method="json_schema")
+    return PROMPT | chat.with_structured_output(ExtractedMemories, method="json_schema")
 
 
 @observability.observed("memory.extract", capture_input=False)

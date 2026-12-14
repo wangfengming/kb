@@ -13,8 +13,8 @@ from dataclasses import dataclass, field
 from langchain_core.tools import BaseTool
 
 from kb import providers
-from kb.chat import tools, urltool
-from kb.chat.tools import Citations
+from kb.chat.generation import tools, urltool
+from kb.chat.generation.tools import Citations
 from kb.chat.utils import (
     MAX_HISTORY_TOKENS,
     MULTI_HOP_PROMPT,

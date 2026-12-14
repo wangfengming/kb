@@ -8,8 +8,7 @@ from collections.abc import AsyncIterator
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from kb import observability
-from kb.common import es
+from kb.common import es, observability
 from kb.common.config import settings
 from kb.common.db import get_conn
 from kb.documents.models import Chunk, Document

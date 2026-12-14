@@ -3,7 +3,7 @@ import asyncio
 import httpx
 import pytest
 
-from kb.chat import urltool
+from kb.chat.generation import urltool
 
 
 def test_extract_url_strips_trailing_punctuation():
@@ -66,7 +66,7 @@ def test_fetch_page_rejects_redirect_to_private_host(monkeypatch):
 
     async def run() -> None:
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        monkeypatch.setattr(urltool.providers, "client", lambda: client)
+        monkeypatch.setattr(urltool, "client", lambda: client)
 
         def check(host: str) -> None:
             if host == "127.0.0.1":
@@ -94,7 +94,7 @@ def test_fetch_page_follows_public_redirect(monkeypatch):
 
     async def run() -> tuple[str, str]:
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        monkeypatch.setattr(urltool.providers, "client", lambda: client)
+        monkeypatch.setattr(urltool, "client", lambda: client)
         monkeypatch.setattr(urltool, "_check_host", lambda host: None)
         try:
             return await urltool.fetch_page("https://example.com/a")
@@ -114,7 +114,7 @@ def test_fetch_page_stops_after_too_many_redirects(monkeypatch):
 
     async def run() -> None:
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        monkeypatch.setattr(urltool.providers, "client", lambda: client)
+        monkeypatch.setattr(urltool, "client", lambda: client)
         monkeypatch.setattr(urltool, "_check_host", lambda host: None)
         try:
             with pytest.raises(urltool.FetchError, match="重定向次数过多"):

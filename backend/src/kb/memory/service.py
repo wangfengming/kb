@@ -7,7 +7,8 @@ from dataclasses import dataclass
 
 from sqlalchemy.engine import Row
 
-from kb import observability, providers
+from kb import providers
+from kb.common import observability
 from kb.common.config import settings
 from kb.common.errors import Rejected
 from kb.memory import db, extract, guard

@@ -98,6 +98,8 @@ CREATE TABLE IF NOT EXISTS memories (
 
 CREATE INDEX IF NOT EXISTS memories_vec ON memories USING hnsw (embedding halfvec_cosine_ops);
 CREATE INDEX IF NOT EXISTS memories_kind ON memories (kind, created_at DESC);
+-- 会话删除时 ON DELETE SET NULL 需要按来源会话定位行；当前表小，仍按生产口径显式建索引
+CREATE INDEX IF NOT EXISTS memories_source_conv ON memories (source_conversation_id);
 
 -- 会话累计模型用量：每轮 UPSERT 累加，按会话读取是 O(1)。
 -- 与 messages 分表是刻意的：messages 是最大表、翻页与搜索都扫它，

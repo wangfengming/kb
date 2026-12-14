@@ -56,13 +56,15 @@
       "kind": "thinking",
       "title": "理解问题",
       "detail": "判断为知识库问题",
-      "duration_ms": 820
+      "duration_ms": 820,
+      "running": false
     },
     {
       "kind": "tool",
       "title": "检索知识库",
       "detail": "命中 4 条",
-      "duration_ms": 310
+      "duration_ms": 310,
+      "running": false
     }
   ],
   "total_ms": 1130
@@ -72,6 +74,7 @@
 - `kind`：`thinking` / `tool`。
 - `title`：短标签，直接展示；`detail` 可为空。
 - `duration_ms`：单步耗时，未知时为空；`total_ms` 是各步之和，不是整轮墙钟。
+- `running`：只有当前正在执行的步骤为 `true`，结束后必须置回 `false`。瞬时记录（例如「补全追问」）没有耗时，但也不是执行中；旧消息缺少该字段时按已结束处理。
 - 轨迹按发生顺序落库；前端默认折叠，用于解释「为什么走了这条路由 / 为什么这样回答」。
 
 ## 3. messages.latency_ms：单轮阶段耗时

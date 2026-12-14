@@ -205,6 +205,13 @@ class Step:
     title: str
     detail: str | None = None
     duration_ms: int | None = None
+    # 只有真正在跑的步骤才为 True：瞬时记录没有耗时，不能靠 duration_ms 为空判断
+    running: bool = False
+
+    def finish(self, duration_ms: int | None = None) -> None:
+        """标记步骤结束并写入耗时；漏掉这一步前端会一直显示「执行中」。"""
+        self.running = False
+        self.duration_ms = duration_ms
 
 
 @dataclass
@@ -214,9 +221,15 @@ class Trace:
     steps: list[Step] = field(default_factory=list)
 
     def add(
-        self, kind: str, title: str, detail: str | None = None, duration_ms: int | None = None
+        self,
+        kind: str,
+        title: str,
+        detail: str | None = None,
+        duration_ms: int | None = None,
+        *,
+        running: bool = False,
     ) -> Step:
-        step = Step(kind, title, detail, duration_ms)
+        step = Step(kind, title, detail, duration_ms, running)
         self.steps.append(step)
         return step
 
@@ -228,11 +241,17 @@ class Trace:
                     "title": step.title,
                     "detail": step.detail,
                     "duration_ms": step.duration_ms,
+                    "running": step.running,
                 }
                 for step in self.steps
             ],
             "total_ms": sum(step.duration_ms or 0 for step in self.steps),
         }
+
+    def settle(self) -> None:
+        """落库前收尾：停止生成时可能还有步骤在跑，持久化的轨迹不应保留瞬时状态。"""
+        for step in self.steps:
+            step.running = False
 
 
 class CitationPayload(Protocol):

@@ -75,6 +75,8 @@ export interface ChatStep {
   title: string;
   detail: string | null;
   duration_ms: number | null;
+  /** 仅当前正在执行的步骤为 true；旧消息没有这个字段，按已完成处理 */
+  running?: boolean;
 }
 
 export interface TracePayload {

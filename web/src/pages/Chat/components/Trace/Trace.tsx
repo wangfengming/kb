@@ -24,15 +24,19 @@ export function Trace({ steps, isStreaming = false }: Props) {
   const [isOpen, setIsOpen] = useState(false);
   const [openSteps, setOpenSteps] = useState<Set<number>>(() => new Set());
   const [elapsed, setElapsed] = useState<Record<string, number>>({});
-  /** 未完成步骤的本地起始时间：后端只给最终耗时，进行中的数字只能前端计时 */
+  /** 执行中步骤的本地起始时间：后端只给最终耗时，进行中的数字只能前端计时 */
   const startedAt = useRef(new Map<string, number>());
 
-  const hasRunning = isStreaming && steps.some((step) => step.duration_ms === null);
+  // 只有真正在跑的步骤才显示「执行中」：瞬时记录（补全追问、拆解问题等）没有耗时，
+  // 不能靠 duration_ms 为空判断，否则回答结束后会一直停在「执行中」。
+  const runningIndex = isStreaming ? steps.findIndex((step) => step.running === true) : -1;
+  const runningStep = runningIndex >= 0 ? steps[runningIndex] : null;
+  const hasRunning = runningIndex >= 0;
 
   useEffect(() => {
     for (const [index, step] of steps.entries()) {
       const key = `${step.kind}-${index}`;
-      if (step.duration_ms === null && !startedAt.current.has(key)) {
+      if (step.running === true && !startedAt.current.has(key)) {
         startedAt.current.set(key, Date.now());
       }
     }
@@ -57,8 +61,6 @@ export function Trace({ steps, isStreaming = false }: Props) {
   const title = hasThinking ? "已思考" : "已调用工具";
   const duration = steps.reduce((sum, step) => sum + (step.duration_ms ?? 0), 0);
   const meta = [`${steps.length} 步`, formatDuration(duration)].filter(Boolean).join(" · ");
-  const runningIndex = hasRunning ? steps.findIndex((step) => step.duration_ms === null) : -1;
-  const runningStep = runningIndex >= 0 ? steps[runningIndex] : null;
 
   function toggleStep(index: number): void {
     setOpenSteps((current) => {
@@ -100,6 +102,7 @@ export function Trace({ steps, isStreaming = false }: Props) {
           {steps.map((step, index) => {
             const isStepOpen = openSteps.has(index);
             const key = `${step.kind}-${index}`;
+            const isStepRunning = isStreaming && step.running === true;
             return (
               <li key={key} className={styles.step}>
                 <button
@@ -110,10 +113,10 @@ export function Trace({ steps, isStreaming = false }: Props) {
                 >
                   {step.kind === "tool" ? <ToolIcon className={styles.icon} /> : <SparkIcon className={styles.icon} />}
                   <span className={styles.stepTitle}>{step.title}</span>
-                  {step.duration_ms !== null && (
+                  {!isStepRunning && step.duration_ms !== null && (
                     <span className={styles.stepMeta}>{formatDuration(step.duration_ms)}</span>
                   )}
-                  {step.duration_ms === null && (
+                  {isStepRunning && (
                     <span className={styles.stepPending}>执行中 · 已用时{formatDuration(elapsedOf(key))}</span>
                   )}
                   {step.detail && <ChevronIcon className={cx(styles.chevron, isStepOpen && styles.chevronOpen)} />}

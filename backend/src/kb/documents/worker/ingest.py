@@ -111,7 +111,7 @@ async def _handle_provider_error(
 @observability.observed("ingest.parse", capture_input=False)
 async def _parse(doc_id: str, row: Row) -> ParsedDoc:
     """解析走线程池；预算随页数放大，超时是「卡住」而不是「任务本来就重」。"""
-    path = storage.path_for(row.storage_key)
+    path = storage.path_of(row.storage_key)
     suffix = Path(row.storage_key).suffix.lower()
     pages = await asyncio.to_thread(count_pages, path, suffix)
     budget = settings.ingest_parse_timeout_base_s + (pages or 0) * (

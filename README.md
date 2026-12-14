@@ -244,6 +244,7 @@ embedding / rerank 默认指向百炼（`bailian`）；没有 `DASHSCOPE_API_KEY
 | POST | /api/documents/{id}/reprocess | 失败重试 |
 | GET | /api/documents/{id}/chunks | 查看切片（调试） |
 | GET | /api/documents/{id}/content | 文档正文（markdown），详情页优先用它 |
+| GET | /api/documents/{id}/file | 原始文件：PDF / 图片 / 文本内联预览，其余类型下载 |
 | POST | /api/chat | SSE：session → trace/meta → user → token… → done；另有 title / usage / error / retract |
 | GET | /api/search | 直接检索切片（ES + pgvector + RRF + rerank），返回高亮词、rerank 标记与降级说明 |
 | GET | /api/conversations | 会话列表（消息数、最后活动时间），q 参数匹配标题与首条提问（ES，标题权重更高） |

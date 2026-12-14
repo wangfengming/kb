@@ -2,16 +2,34 @@
 
 from collections.abc import AsyncIterator
 from datetime import datetime
+from pathlib import Path
 from typing import Annotated
 
 from arq.connections import ArqRedis
 from fastapi import APIRouter, File, Request, Response, UploadFile, status
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from kb.common.config import settings
 from kb.documents import service
 
 router = APIRouter(prefix="/api/documents", tags=["documents"])
+
+# 只内联浏览器能安全渲染的格式：HTML / SVG 这类可执行文档一旦 inline，
+# 上传的文件就在本站同源下跑脚本。其余类型一律按下载返回。
+_INLINE_MEDIA = {
+    ".pdf": "application/pdf",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+    ".txt": "text/plain",
+    ".md": "text/plain",
+    ".markdown": "text/plain",
+    ".csv": "text/plain",
+}
 
 
 class DocumentOut(BaseModel):
@@ -51,6 +69,14 @@ def _declared_bytes(request: Request) -> int | None:
     return int(value) if value and value.isdigit() else None
 
 
+def _preview_media(path: Path, mime: str | None) -> tuple[str, str]:
+    """返回 (media_type, content_disposition_type)；不可内联的类型走下载。"""
+    inline_type = _INLINE_MEDIA.get(path.suffix.lower())
+    if inline_type is not None:
+        return inline_type, "inline"
+    return mime or "application/octet-stream", "attachment"
+
+
 @router.get("", response_model=list[DocumentOut])
 async def list_documents() -> list[DocumentOut]:
     """列出最近文档。"""
@@ -61,6 +87,20 @@ async def list_documents() -> list[DocumentOut]:
 async def get_document(doc_id: str) -> DocumentOut:
     """读取单个文档状态。"""
     return DocumentOut.from_view(await service.get_document(doc_id))
+
+
+@router.get("/{doc_id}/file", response_class=FileResponse)
+async def get_document_file(doc_id: str) -> FileResponse:
+    """原文件：浏览器可安全预览的类型内联返回，其余走下载。"""
+    original = await service.original_file(doc_id)
+    media_type, disposition = _preview_media(original.path, original.mime)
+    return FileResponse(
+        original.path,
+        media_type=media_type,
+        filename=original.name,
+        content_disposition_type=disposition,
+        headers={"X-Content-Type-Options": "nosniff"},
+    )
 
 
 @router.post("", status_code=status.HTTP_202_ACCEPTED)

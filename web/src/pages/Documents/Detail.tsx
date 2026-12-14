@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 
 import cx from "classnames";
-import { getDocument, getDocumentContent, listChunks } from "@/api/client";
+import { documentFileUrl, getDocument, getDocumentContent, listChunks } from "@/api/client";
 import type { Chunk, Doc, DocumentContent } from "@/api/types";
 import { Markdown } from "@/components/Markdown/Markdown";
 import { showDialog } from "@/components/Dialog";
@@ -20,13 +20,17 @@ const TERMINAL = new Set(["ready", "failed"]);
 interface DetailLocationState {
   /** 从检索结果打开时回到带 query 的检索页 */
   returnTo?: string;
+  /** 返回按钮文案：检索与对话来源去向不同 */
+  returnLabel?: string;
 }
 
 export function DocumentDetailScreen() {
   const { docId = "" } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
-  const returnTo = (location.state as DetailLocationState | null)?.returnTo;
+  const detailState = location.state as DetailLocationState | null;
+  const returnTo = detailState?.returnTo;
+  const backLabel = returnTo ? (detailState?.returnLabel ?? "返回检索") : "返回文档";
   const [doc, setDoc] = useState<Doc | null>(null);
   const [content, setContent] = useState<DocumentContent | null>(null);
   const [chunks, setChunks] = useState<Chunk[]>([]);
@@ -127,9 +131,12 @@ export function DocumentDetailScreen() {
     <section className={styles.root}>
       <div className={styles.toolbar}>
         <button className={styles.back} onClick={() => navigate(returnTo ?? "/documents")}>
-          <span aria-hidden="true">←</span> {returnTo ? "返回检索" : "返回文档"}
+          <span aria-hidden="true">←</span> {backLabel}
         </button>
         <div className={styles.actions}>
+          <a className={styles.button} href={documentFileUrl(docId)} target="_blank" rel="noreferrer">
+            打开原文档
+          </a>
           <button className={styles.button} onClick={() => void confirmReprocess()}>
             重新处理
           </button>

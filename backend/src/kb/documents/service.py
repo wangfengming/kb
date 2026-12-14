@@ -46,6 +46,15 @@ class DocumentView:
     updated_at: datetime
 
 
+@dataclass
+class OriginalFile:
+    """原文件在磁盘上的位置；交给接口层做浏览器预览。"""
+
+    path: Path
+    name: str
+    mime: str | None
+
+
 def to_view(row: Row) -> DocumentView:
     """数据库行 → 视图，隔离列结构。"""
     return DocumentView(
@@ -131,6 +140,17 @@ async def get_content(doc_id: str) -> dict:
     if row is None:
         raise NotFound("文档不存在")
     return row
+
+
+async def original_file(doc_id: str) -> OriginalFile:
+    """读取原文件路径；记录或磁盘文件缺失都按 404 处理。"""
+    row = await db.load_original(doc_id)
+    if row is None:
+        raise NotFound("文档不存在")
+    path = storage.path_of(str(row.storage_key))
+    if not path.is_file():
+        raise NotFound("原始文件已丢失，请重新上传")
+    return OriginalFile(path=path, name=str(row.name), mime=row.mime or None)
 
 
 async def create_from_upload(

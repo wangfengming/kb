@@ -67,6 +67,15 @@ async def load_for_ingest(doc_id: str) -> Row | None:
         return result.one_or_none()
 
 
+async def load_original(doc_id: str) -> Row | None:
+    """原文件的位置与展示信息；不存在返回 None。"""
+    async with get_conn() as conn:
+        result = await conn.execute(
+            select(Document.storage_key, Document.name, Document.mime).where(Document.id == doc_id)
+        )
+        return result.one_or_none()
+
+
 async def find_by_hash(content_hash: str) -> Row | None:
     """按内容 hash 去重查询。"""
     async with get_conn() as conn:

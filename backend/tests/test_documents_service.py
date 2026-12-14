@@ -6,6 +6,7 @@ import pytest
 from docs_fakes import DocRow, boom, returns, status_recorder
 from sqlalchemy.exc import IntegrityError
 
+from kb.common.errors import NotFound
 from kb.documents import db, service
 
 
@@ -35,6 +36,15 @@ class _FakeStorage:
 class _FakeRedis:
     async def zcard(self, name: str) -> int:
         return 0
+
+
+class _OriginalRow:
+    """原文件查询只用到 storage_key / name / mime。"""
+
+    def __init__(self) -> None:
+        self.storage_key = "abc.pdf"
+        self.name = "制度.pdf"
+        self.mime = "application/pdf"
 
 
 async def _stream():
@@ -160,3 +170,31 @@ def test_duplicate_upload_returns_ensured_view(monkeypatch):
 
     assert duplicate is True
     assert view.status == "pending"
+
+
+def test_original_file_returns_saved_file(monkeypatch, tmp_path):
+    path = tmp_path / "abc.pdf"
+    path.write_bytes(b"%PDF-1.4")
+    monkeypatch.setattr(db, "load_original", returns(_OriginalRow()))
+    monkeypatch.setattr(service.storage, "path_of", lambda key: path)
+
+    original = asyncio.run(service.original_file("doc-1"))
+
+    assert original.path == path
+    assert original.name == "制度.pdf"
+    assert original.mime == "application/pdf"
+
+
+def test_original_file_missing_on_disk_is_not_found(monkeypatch, tmp_path):
+    monkeypatch.setattr(db, "load_original", returns(_OriginalRow()))
+    monkeypatch.setattr(service.storage, "path_of", lambda key: tmp_path / "gone.pdf")
+
+    with pytest.raises(NotFound):
+        asyncio.run(service.original_file("doc-1"))
+
+
+def test_original_file_unknown_document_is_not_found(monkeypatch):
+    monkeypatch.setattr(db, "load_original", returns(None))
+
+    with pytest.raises(NotFound):
+        asyncio.run(service.original_file("doc-1"))

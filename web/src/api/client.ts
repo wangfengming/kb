@@ -79,6 +79,11 @@ export async function getDocument(id: string): Promise<Doc> {
   return (await res.json()) as Doc;
 }
 
+/** 原文件地址：浏览器按 MIME 内联预览（PDF/图片）或下载 */
+export function documentFileUrl(id: string): string {
+  return `/api/documents/${id}/file`;
+}
+
 export async function listChunks(id: string, limit = 50, offset = 0): Promise<Chunk[]> {
   const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
   const res = await fetch(`/api/documents/${id}/chunks?${params}`);

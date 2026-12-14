@@ -112,6 +112,15 @@ def test_kb_mode_hint_routes_facts_by_source():
     assert "最多三轮工具轮次" in MODE_HINTS["kb"]
 
 
+def test_kb_mode_hint_keeps_closure_query_domain_agnostic():
+    """收尾问题要再读一次文档，但线索词不能取自某一部作品：曾把一部小说的词表写进提示词。"""
+    hint = MODE_HINTS["kb"]
+    assert "不要直接复用提问原句" in hint
+    assert "收尾词" in hint
+    for word in ("西游记", "收服", "宝物", "葫芦"):
+        assert word not in hint
+
+
 def test_system_prompt_declares_capability_boundary():
     """所有意图共用一段前缀，信息来源的边界必须写在里面，避免模型编造文件读取能力。"""
     assert "信息来源" in SYSTEM_PROMPT

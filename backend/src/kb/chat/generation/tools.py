@@ -108,7 +108,7 @@ class ReadDocumentArgs(BaseModel):
     )
     query: str = Field(
         default="",
-        description="可选：要定位的段落关键词（人物、宝物、地点、时间、收尾词）。长篇文档用它读相关段落",
+        description="可选：要定位的段落关键词（实体名、时间、地点、收尾词或关键术语）。长篇文档用它读相关段落",
     )
 
 
@@ -172,7 +172,7 @@ def _document_tool(citations: Citations, doc_ids: list[str] | None) -> BaseTool:
             outcome = await search_documents(query, [str(row.id)], limit=6, follow_up=True)
             if not outcome.hits:
                 return (
-                    f"《{row.name}》里没有找到与「{query}」相关的段落；可以换人物、地点或收尾词再试。",
+                    f"《{row.name}》里没有找到与「{query}」相关的段落；可以换实体名、关键术语或收尾词再试。",
                     "没有匹配段落",
                 )
             return (
@@ -208,7 +208,7 @@ def _document_tool(citations: Citations, doc_ids: list[str] | None) -> BaseTool:
         name="read_document",
         description=(
             "按文档名读取已解析文档。需要通读、汇总、统计起止时间或跨多个切片找信息时用它；"
-            "长篇文档带 query（人物、宝物、地点、时间、收尾词）读取相关段落，不要只看开头；"
+            "长篇文档带 query（实体名、时间、地点、收尾词或关键术语）读取相关段落，不要只看开头；"
             "先用 search_knowledge 确认文档名。"
         ),
         args_schema=ReadDocumentArgs,

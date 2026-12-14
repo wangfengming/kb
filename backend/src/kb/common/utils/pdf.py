@@ -38,7 +38,7 @@ def parse_pdf(path: Path) -> ParsedDoc:
         raise ParseError("PDF 已加密，请去掉密码后再上传")
 
     parsed = ParsedDoc(page_count=len(reader.pages))
-    ocr = _OcrFallback(path)
+    ocr = OcrFallback(path)
     try:
         for index, page in enumerate(reader.pages, start=1):
             text = _collapse_padding(_page_text(page, index))
@@ -77,7 +77,7 @@ def _page_text(page: Any, page_no: int) -> str:
             return ""
 
 
-class _OcrFallback:
+class OcrFallback:
     """图片页 OCR：pypdfium2 渲染 + RapidOCR 识别。
 
     只在单页文字过少时调用，引擎与 PDF 句柄都懒加载，有文字层的文档不碰这些依赖。

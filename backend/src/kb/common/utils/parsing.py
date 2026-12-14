@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Protocol, cast
+from typing import Any, Protocol, cast
 
 from kb.common.config import settings
 from kb.common.utils.ir import Block, ParsedDoc, ParseError
-from kb.common.utils.pdf import parse_pdf
+from kb.common.utils.pdf import OCR_TEXT_MIN, OcrFallback, parse_pdf
 from kb.common.utils.text_parsing import TEXT_SUFFIXES, parse_text_document
 
 log = logging.getLogger(__name__)
@@ -186,6 +186,11 @@ class _MarkdownTable(Protocol):
     def export_to_markdown(self) -> str: ...
 
 
+# docling 在一页只认出这么点字，基本是版面模型把整页正文判成了图片；
+# 高于它说明版面至少当文字处理了，再整页 OCR 只会让扫描件的识别成本翻倍。
+DOCLING_LOW_PAGE_CHARS = 200
+
+
 def _parse_docling(path: Path, suffix: str) -> ParsedDoc:
     try:
         from docling.datamodel.base_models import InputFormat
@@ -220,7 +225,6 @@ def _parse_docling(path: Path, suffix: str) -> ParsedDoc:
     pages = getattr(doc, "pages", None)
     parsed = ParsedDoc(page_count=len(pages) if pages else None)
 
-    page_chars: dict[int, int] = {}
     for item, level in doc.iterate_items():
         label = str(getattr(item, "label", "")).lower()
         page = _page_of(item)
@@ -241,21 +245,109 @@ def _parse_docling(path: Path, suffix: str) -> ParsedDoc:
             kind = "heading" if "header" in label or "title" in label else "text"
             blocks = [Block(kind=kind, text=text, page=page, level=level)]
 
-        for block in blocks:
-            if page is not None:
-                page_chars[page] = page_chars.get(page, 0) + len(block.text)
-            parsed.blocks.append(block)
+        parsed.blocks.extend(blocks)
+
+    # docling 会把整页截图判成图片，OCR 只认出零星几行；没有文字层的页补一次整页 OCR
+    _recover_textless_pages(path, parsed)
 
     if not parsed.blocks:
         raise ParseError("没有解析出任何文本，可能是空文件或加密文件")
 
-    # 页级 OCR 判定：文字极少的页视为扫描页，并标记该页的块
-    low_pages = {page for page, chars in page_chars.items() if chars < 20}
-    parsed.ocr_pages = len(low_pages)
+    _mark_ocr_pages(parsed)
+    return parsed
+
+
+def _mark_ocr_pages(parsed: ParsedDoc) -> None:
+    """页级判定：文字极少的页视为扫描页，标出该页块并统计 OCR 页数。"""
+    page_chars: dict[int, int] = {}
+    for block in parsed.blocks:
+        if block.page is not None:
+            page_chars[block.page] = page_chars.get(block.page, 0) + len(block.text)
+    low_pages = {page for page, chars in page_chars.items() if chars < OCR_TEXT_MIN}
     for block in parsed.blocks:
         if block.page in low_pages:
             block.ocr = True
-    return parsed
+    parsed.ocr_pages = len({block.page for block in parsed.blocks if block.ocr})
+
+
+def _recover_textless_pages(path: Path, parsed: ParsedDoc) -> None:
+    """没有文字层的页整页重新 OCR。
+
+    docling 的正文来自版面模型：整页截图 / 扫描件会被判成一块图片，只吐出零星几行。
+    这类页（文字层低于 OCR_TEXT_MIN、docling 认字少于 DOCLING_LOW_PAGE_CHARS）
+    用 pypdfium2 渲染整页后交给 RapidOCR，识别出的字数更多才替换该页结果；
+    有文字层的页不动，保留 docling 的版面与表格结构。
+    """
+    if not settings.ocr_enabled:
+        return
+    reader = _open_pdf(path)
+    if reader is None:
+        return
+    ocr = OcrFallback(path)
+    recovered: dict[int, list[Block]] = {}
+    try:
+        for page_no, page in enumerate(reader.pages, start=1):
+            blocks = _ocr_page_if_missing(page, page_no, parsed, ocr)
+            if blocks:
+                recovered[page_no] = blocks
+    finally:
+        ocr.close()
+    if recovered:
+        _replace_pages(parsed.blocks, recovered)
+
+
+def _open_pdf(path: Path) -> Any | None:
+    """打开 PDF 读文字层；打不开只记日志，让补页跳过。"""
+    try:
+        from pypdf import PdfReader
+
+        return PdfReader(str(path))
+    except Exception as exc:  # noqa: BLE001 —— 补页失败不能吞掉 docling 已有的结果
+        log.warning("读取 PDF 文字层失败，跳过 OCR 补页：%s", exc)
+        return None
+
+
+def _ocr_page_if_missing(
+    page: Any, page_no: int, parsed: ParsedDoc, ocr: OcrFallback
+) -> list[Block] | None:
+    """docling 几乎没读出正文的页做整页 OCR；不值得补时返回 None。"""
+    if len(_text_layer(page)) >= OCR_TEXT_MIN:
+        return None
+    current = _page_chars(parsed.blocks, page_no)
+    if current >= DOCLING_LOW_PAGE_CHARS:
+        return None
+    blocks = ocr.page(page_no)
+    recognized = sum(len(block.text) for block in blocks)
+    if recognized <= current:
+        return None
+    log.info(
+        "第 %d 页没有文字层，docling 只认出 %d 字，整页 OCR 补回 %d 字",
+        page_no,
+        current,
+        recognized,
+    )
+    return blocks
+
+
+def _text_layer(page: Any) -> str:
+    """单页可提取的文字；取不到按无文字处理，交给 OCR 判断。"""
+    try:
+        return (page.extract_text() or "").strip()
+    except Exception:  # noqa: BLE001 —— 取不到文字层按无文字处理
+        return ""
+
+
+def _page_chars(blocks: list[Block], page: int) -> int:
+    """某一页现有的正文字数，用来判断 OCR 结果是否更完整。"""
+    return sum(len(block.text) for block in blocks if block.page == page)
+
+
+def _replace_pages(blocks: list[Block], pages: dict[int, list[Block]]) -> None:
+    """按页替换块并保持文档顺序；没有页码的块放最后。"""
+    kept = [block for block in blocks if block.page not in pages]
+    merged = kept + [block for page_blocks in pages.values() for block in page_blocks]
+    merged.sort(key=lambda block: (block.page is None, block.page or 0))
+    blocks[:] = merged
 
 
 def _page_of(item: object) -> int | None:

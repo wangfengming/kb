@@ -64,6 +64,32 @@ class _FakeTx:
         return None
 
 
+class _RecordingEngine:
+    """记录 statement 与参数，用来断言后文补读的窗口过滤。"""
+
+    def __init__(self, rows: list[dict]) -> None:
+        self.rows = rows
+        self.calls: list[tuple[str, dict]] = []
+
+    def connect(self) -> "_RecordingConnect":
+        return _RecordingConnect(self)
+
+
+class _RecordingConnect:
+    def __init__(self, engine: _RecordingEngine) -> None:
+        self.engine = engine
+
+    async def __aenter__(self) -> "_RecordingConnect":
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        return None
+
+    async def execute(self, stmt: object, params: dict | None = None) -> "_FakeResult":
+        self.engine.calls.append((str(stmt), params or {}))
+        return _FakeResult(self.engine.rows)
+
+
 class _FakeEngine:
     """只提供 connect()；记录同时被占用的连接数峰值。"""
 
@@ -322,7 +348,7 @@ def test_hydrate_sql_binds_doc_ids_only_when_scoped():
     asyncio.run(retrieval.hydrate_hits(conn, [(1, 1.0)], ["doc-a"]))
 
     sql, params = conn.calls[0]
-    assert "c.doc_id = ANY(CAST(:doc_ids AS uuid[]))" in sql
+    assert "chunks.doc_id = ANY (:doc_ids)" in sql
     assert params["doc_ids"] == ["doc-a"]
 
 
@@ -346,7 +372,7 @@ def test_vector_sql_switches_on_doc_scope():
     conn = _FakeConn([_vec_row(1, "a", 0.9)])
     asyncio.run(retrieval.vector_search(conn, [0.1], ["doc-a"], 5))
     sql, params = conn.calls[-1]
-    assert "c.doc_id = ANY(CAST(:doc_ids AS uuid[]))" in sql
+    assert "chunks.doc_id = ANY (:doc_ids)" in sql
     assert params["doc_ids"] == ["doc-a"]
 
 
@@ -371,8 +397,24 @@ def test_vector_sql_filters_degenerate_chunks():
     asyncio.run(retrieval.vector_search(conn, [0.1], None, 5))
 
     sql, params = conn.calls[-1]
-    assert "length(c.text) >= :min_chars" in sql
+    assert "length(chunks.text) >= :min_chars" in sql
     assert params["min_chars"] > 0
+    # 向量按列类型绑定成 list，序列化交给 pgvector，不再手工格式化字符串
+    assert params["vec"] == [0.1]
+
+
+def test_follow_up_stmt_binds_doc_and_window():
+    """窗口与文档过滤必须落在 SQL 里，不能取整篇后回 Python 再筛。"""
+    engine = _RecordingEngine([_row(11, "a")])
+    hit = asyncio.run(retrieval._follow_up_hit(engine, "doc-a", [(10, 12)], set()))
+
+    assert hit is not None and hit.id == 11
+    sql, params = engine.calls[0]
+    assert "chunks.doc_id = :doc_id" in sql
+    assert "chunks.ord > :lo" in sql
+    assert "chunks.ord <= :hi" in sql
+    assert params["doc_id"] == "doc-a"
+    assert (params["lo"], params["hi"]) == (10, 12)
 
 
 def test_rerank_runs_when_candidates_exceed_context(monkeypatch):

@@ -7,7 +7,8 @@ import logging
 import re
 from collections.abc import Sequence
 
-from sqlalchemy import text
+from sqlalchemy import BigInteger, Integer, any_, bindparam, cast, func, literal, select, text
+from sqlalchemy.dialects.postgresql import ARRAY, UUID
 from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
@@ -15,54 +16,36 @@ from kb import providers
 from kb.common import observability
 from kb.common.config import settings
 from kb.common.db import get_engine
+from kb.documents.models import Chunk, Document
 from kb.retrieval import es_index
 from kb.retrieval.fusion import fuse, rerank, select_hits, summary
 from kb.retrieval.types import Hit, SearchOutcome, SearchResults
 
 log = logging.getLogger(__name__)
 
+# 检索是只读热点查询，但仍用 SQLAlchemy 表达式而不是 text()：列名与参数类型由模型维护，
+# 投影只取 _hit 用到的列，不把 embedding / token_count 带出来。唯一的 text() 是
+# vector_search 里的 hnsw 会话参数，没有等价表达式。
 # ES 只存正文，parent_text 与状态仍在 PG：命中后按 id 回表，一次查询补齐。
-# 文档范围拆成两条 SQL：`(参数 IS NULL OR ...)` 在通用计划下让 doc_id 不可索引化，
-# 也拿不到选择性估算；两条各自成计划，值仍全部走绑定参数。
-HYDRATE_SQL = """
-SELECT c.id, c.doc_id, d.name AS doc_name, c.page, c.heading_path, c.text, c.parent_text, c.ord
-FROM chunks c JOIN documents d ON d.id = c.doc_id
-WHERE c.id = ANY(CAST(:ids AS bigint[]))
-  AND d.status = 'ready'
-  AND length(c.text) >= :min_chars
-"""
+_CHUNK_SELECT = (
+    select(
+        Chunk.id,
+        Chunk.doc_id,
+        Document.name.label("doc_name"),
+        Chunk.page,
+        Chunk.heading_path,
+        Chunk.text,
+        Chunk.parent_text,
+        Chunk.ord,
+    )
+    .join(Document, Document.id == Chunk.doc_id)
+    .where(Document.status == "ready")
+    .where(func.length(Chunk.text) >= bindparam("min_chars", type_=Integer()))
+)
 
-HYDRATE_SQL_BY_DOCS = """
-SELECT c.id, c.doc_id, d.name AS doc_name, c.page, c.heading_path, c.text, c.parent_text, c.ord
-FROM chunks c JOIN documents d ON d.id = c.doc_id
-WHERE c.id = ANY(CAST(:ids AS bigint[]))
-  AND d.status = 'ready'
-  AND c.doc_id = ANY(CAST(:doc_ids AS uuid[]))
-  AND length(c.text) >= :min_chars
-"""
-
-VECTOR_SQL = """
-SELECT c.id, c.doc_id, d.name AS doc_name, c.page, c.heading_path, c.text, c.parent_text, c.ord,
-       1 - (c.embedding <=> CAST(:vec AS halfvec)) AS similarity
-FROM chunks c JOIN documents d ON d.id = c.doc_id
-WHERE c.embedding IS NOT NULL
-  AND d.status = 'ready'
-  AND length(c.text) >= :min_chars
-ORDER BY c.embedding <=> CAST(:vec AS halfvec)
-LIMIT :limit
-"""
-
-VECTOR_SQL_BY_DOCS = """
-SELECT c.id, c.doc_id, d.name AS doc_name, c.page, c.heading_path, c.text, c.parent_text, c.ord,
-       1 - (c.embedding <=> CAST(:vec AS halfvec)) AS similarity
-FROM chunks c JOIN documents d ON d.id = c.doc_id
-WHERE c.embedding IS NOT NULL
-  AND d.status = 'ready'
-  AND c.doc_id = ANY(CAST(:doc_ids AS uuid[]))
-  AND length(c.text) >= :min_chars
-ORDER BY c.embedding <=> CAST(:vec AS halfvec)
-LIMIT :limit
-"""
+# 文档范围拆成两条语句：`(:doc_ids IS NULL OR ...)` 在通用计划下让 doc_id 不可索引化，
+# 也拿不到选择性估算；限定与不限定各自成计划，值仍全部走绑定参数。
+_DOC_SCOPE = Chunk.doc_id == any_(bindparam("doc_ids", type_=ARRAY(UUID(as_uuid=False))))
 
 # 收尾类问题：叙事文本的结局通常不再重复主角名字，词面与语义都会把它排到后面；
 # 命中后按原文顺序补读一段，保证模型至少看到紧接事件之后的文本。
@@ -73,26 +56,6 @@ _ENDING_QUERY = re.compile(
 # 否则会把无关章节的后续也带进来。
 FOLLOW_UP_ANCHORS = 3
 FOLLOW_UP_MAX_DOCS = 2
-
-FOLLOW_UP_SQL = """
-SELECT c.id, c.doc_id, d.name AS doc_name, c.page, c.heading_path, c.text, c.parent_text, c.ord
-FROM chunks c JOIN documents d ON d.id = c.doc_id
-WHERE c.doc_id = CAST(:doc_id AS uuid)
-  AND d.status = 'ready'
-  AND length(c.text) >= :min_chars
-  AND c.ord > :lo
-  AND c.ord <= :hi
-ORDER BY c.ord
-"""
-
-
-def _doc_scoped_sql(
-    doc_ids: list[str] | None, plain: str, scoped: str
-) -> tuple[str, dict[str, object]]:
-    """没限定文档时用不带过滤的 SQL；显式空列表由调用方提前返回。"""
-    if doc_ids is None:
-        return plain, {}
-    return scoped, {"doc_ids": doc_ids}
 
 
 async def keyword_search(
@@ -108,15 +71,15 @@ async def hydrate_hits(
     """按 ES 的命中顺序回表补正文；ES 里残留的失效切片直接丢弃。"""
     if not matches or (doc_ids is not None and not doc_ids):
         return []
-    sql, extra = _doc_scoped_sql(doc_ids, HYDRATE_SQL, HYDRATE_SQL_BY_DOCS)
-    result = await conn.execute(
-        text(sql),
-        {
-            "ids": [chunk_id for chunk_id, _ in matches],
-            "min_chars": settings.min_retrieval_chars,
-            **extra,
-        },
-    )
+    stmt = _CHUNK_SELECT.where(Chunk.id == any_(bindparam("ids", type_=ARRAY(BigInteger()))))
+    params: dict[str, object] = {
+        "ids": [chunk_id for chunk_id, _ in matches],
+        "min_chars": settings.min_retrieval_chars,
+    }
+    if doc_ids is not None:
+        stmt = stmt.where(_DOC_SCOPE)
+        params["doc_ids"] = doc_ids
+    result = await conn.execute(stmt, params)
     by_id = {row.id: row for row in result.fetchall()}
     return [_hit(by_id[chunk_id], score) for chunk_id, score in matches if chunk_id in by_id]
 
@@ -124,24 +87,33 @@ async def hydrate_hits(
 async def vector_search(
     conn: AsyncConnection, vec: list[float], doc_ids: list[str] | None, limit: int
 ) -> list[Hit]:
-    """向量召回；过滤条件会削弱 HNSW，需放开迭代扫描。"""
+    """向量召回；过滤条件会削弱 HNSW，需放开迭代扫描。
+
+    conn 必须是未开启事务的连接：SET LOCAL 要独占一个事务，
+    在已 autobegin 的连接上开事务会抛 InvalidRequestError。
+    """
     if doc_ids is not None and not doc_ids:
         return []
-    sql, extra = _doc_scoped_sql(doc_ids, VECTOR_SQL, VECTOR_SQL_BY_DOCS)
-    literal = "[" + ",".join(f"{value:.6f}" for value in vec) + "]"
+    # cast 到 halfvec 让 pgvector 的 bind_processor 按列类型序列化向量，不拼 SQL 字面量。
+    vec_expr = cast(bindparam("vec", type_=Chunk.embedding.type), Chunk.embedding.type)
+    distance = Chunk.embedding.cosine_distance(vec_expr)
+    stmt = (
+        _CHUNK_SELECT.add_columns((literal(1.0) - distance).label("similarity"))
+        .where(Chunk.embedding.is_not(None))
+        .order_by(distance)
+        .limit(bindparam("limit", type_=Integer()))
+    )
+    params: dict[str, object] = {
+        "vec": vec,
+        "limit": limit,
+        "min_chars": settings.min_retrieval_chars,
+    }
+    if doc_ids is not None:
+        stmt = stmt.where(_DOC_SCOPE)
+        params["doc_ids"] = doc_ids
     async with conn.begin():
         await conn.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
-        rows = (
-            await conn.execute(
-                text(sql),
-                {
-                    "vec": literal,
-                    "limit": limit,
-                    "min_chars": settings.min_retrieval_chars,
-                    **extra,
-                },
-            )
-        ).fetchall()
+        rows = (await conn.execute(stmt, params)).fetchall()
     return [_hit(row, float(row.similarity)) for row in rows]
 
 
@@ -254,10 +226,16 @@ async def _follow_up_hit(
 ) -> Hit | None:
     """读一篇文档窗口内最靠后、且尚未入选的切片；失败降级为不补。"""
     try:
+        stmt = (
+            _CHUNK_SELECT.where(Chunk.doc_id == bindparam("doc_id", type_=UUID(as_uuid=False)))
+            .where(Chunk.ord > bindparam("lo", type_=Integer()))
+            .where(Chunk.ord <= bindparam("hi", type_=Integer()))
+            .order_by(Chunk.ord)
+        )
         async with engine.connect() as conn:
             rows = (
                 await conn.execute(
-                    text(FOLLOW_UP_SQL),
+                    stmt,
                     {
                         "doc_id": doc_id,
                         "min_chars": settings.min_retrieval_chars,

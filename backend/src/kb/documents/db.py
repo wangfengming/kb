@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+
 from sqlalchemy import delete, func, insert, select, text, update
 from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -23,6 +25,8 @@ _VIEW = (
     Document.ocr_pages,
     Document.embedding_model,
     Document.embedding_dim,
+    # 版本号给任务去重与状态写入做条件，视图层不暴露
+    Document.version,
     Document.created_at,
     Document.updated_at,
 )
@@ -142,32 +146,51 @@ async def delete_document(doc_id: str) -> str | None:
     return str(row.storage_key)
 
 
-async def bump_version(doc_id: str) -> Row | None:
-    """重置为 pending 并加版本号，旧任务的结果会被丢弃。"""
+async def bump_version(doc_id: str, expected: int | None = None) -> Row | None:
+    """重置为 pending 并加版本号，旧任务的结果会被丢弃。
+
+    expected 非空时做 compare-and-swap：并发重跑只有一个请求能加版本，
+    另一个拿不到行，避免同一文档瞬间入队两个任务。
+    """
     async with begin_conn() as conn:
+        statement = update(Document).where(Document.id == doc_id)
+        if expected is not None:
+            statement = statement.where(Document.version == expected)
         result = await conn.execute(
-            update(Document)
-            .where(Document.id == doc_id)
-            .values(
+            statement.values(
                 status="pending",
                 progress=0,
                 error=None,
                 version=Document.version + 1,
                 updated_at=func.now(),
-            )
-            .returning(*_VIEW)
+            ).returning(*_VIEW)
         )
         return result.one_or_none()
 
 
-async def set_status(doc_id: str, status: str, progress: int, error: str | None = None) -> None:
-    """推进状态机。"""
+async def set_status(
+    doc_id: str, version: int, status: str, progress: int, error: str | None = None
+) -> None:
+    """推进状态机；版本不匹配说明任务已过期，直接不写。"""
     async with begin_conn() as conn:
         await conn.execute(
             update(Document)
-            .where(Document.id == doc_id)
+            .where(Document.id == doc_id, Document.version == version)
             .values(status=status, progress=progress, error=error, updated_at=func.now())
         )
+
+
+async def list_stale_documents(older_than_s: int) -> list[Row]:
+    """列出停在中间态、且一段时间没有推进的文档；供 worker 对账。"""
+    cutoff = datetime.now(UTC) - timedelta(seconds=older_than_s)
+    async with get_conn() as conn:
+        result = await conn.execute(
+            select(Document.id, Document.name, Document.status, Document.version).where(
+                Document.status.in_(("pending", "parsing", "chunking", "embedding")),
+                Document.updated_at < cutoff,
+            )
+        )
+        return list(result.fetchall())
 
 
 async def load_version(doc_id: str) -> int | None:

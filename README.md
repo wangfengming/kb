@@ -79,7 +79,9 @@ backend/
     documents/
       api.py            上传 / 列表 / 删除 / 重试 / 切片 / 正文
       db.py             documents + chunks
-      service.py        上传登记与异步入库
+      service.py        上传登记、查询、删除与重试
+      ingest.py         解析 worker、阶段预算与对账
+      queue.py          任务 id、投递去重与补投
       models.py
     chat/
       api.py            SSE 对话、会话列表、历史与用量

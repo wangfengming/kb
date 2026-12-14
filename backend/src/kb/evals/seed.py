@@ -29,7 +29,7 @@ from kb.common.logs import setup_logging
 from kb.common.utils.parsing import SUPPORTED_SUFFIX
 from kb.common.utils.storage import storage
 from kb.documents import db
-from kb.documents.service import ingest_document
+from kb.documents.ingest import ingest_document
 from kb.retrieval import es_index
 
 FIXTURES_DIR = Path(__file__).resolve().parents[3] / "evals" / "fixtures"

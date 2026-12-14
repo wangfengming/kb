@@ -87,6 +87,26 @@ class Settings(BaseSettings):
     max_queued_tasks: int = 50
     upload_chunk_bytes: int = 1024 * 1024
 
+    # 入库任务预算：区分「任务本来就重」与「某个阶段卡死」。
+    # 解析按页数放大预算（docling 1–2s/页，OCR 3–5s/页），超出才判定为卡住；
+    # 总预算比 arq 的硬超时少 2 分钟，让任务自己有机会把失败原因写进 PG。
+    # 硬超时同时决定 arq:in-progress 的 TTL（+10s）：进程崩溃后最多这么久才被重拾，
+    # 2700s 覆盖「300 页 OCR 最坏 25 min + 向量化」并留出余量。
+    ingest_job_timeout_s: int = 2700
+    ingest_soft_timeout_s: int = 2580
+    ingest_max_tries: int = 3
+    # 无页概念的格式（Excel/CSV/DOCX）只吃 base；20 sheet × 5 万行的 xlsx 约 100s
+    ingest_parse_timeout_base_s: float = 180.0
+    ingest_parse_timeout_per_page_s: float = 5.0
+    ingest_parse_timeout_max_s: float = 1800.0
+    # 关键词索引是派生数据：给独立预算（软超时 + 它仍早于硬超时），超了就等对账，
+    # 不拖到 arq 硬超时重跑整篇
+    ingest_index_timeout_s: float = 90.0
+    # 对账只看 5 分钟没推进过的中间态，避开「刚登记、还没入队」的窗口
+    ingest_stale_after_s: int = 300
+    # SIGTERM 后等在跑任务收尾的秒数；0 会立刻取消（uvicorn 热重载时丢半截任务）
+    worker_job_completion_wait_s: int = 30
+
     # 模型接入
     embedding_provider: str = "stub"
     embedding_model: str = "text-embedding-v4"
@@ -164,6 +184,11 @@ class Settings(BaseSettings):
             raise ValueError("agent_max_steps 至少为 2（一轮工具 + 最后回答）")
         if self.agent_multi_hop_steps < 2:
             raise ValueError("agent_multi_hop_steps 至少为 2（至少执行一次子问题检索）")
+        if self.ingest_soft_timeout_s >= self.ingest_job_timeout_s:
+            # 软超时不早于硬超时，任务会被 arq 直接取消，状态又停在中间态
+            raise ValueError("ingest_soft_timeout_s 必须小于 ingest_job_timeout_s")
+        if self.ingest_max_tries < 1:
+            raise ValueError("ingest_max_tries 至少为 1")
         return self
 
 

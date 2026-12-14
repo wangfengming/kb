@@ -1,4 +1,4 @@
-"""文档领域：上传登记、查询、删除、重试与异步入库。"""
+"""文档领域：上传登记、查询、删除与重试；异步入库见 ingest。"""
 
 from __future__ import annotations
 
@@ -13,25 +13,17 @@ from pathlib import Path
 
 from arq.connections import ArqRedis
 from sqlalchemy.engine import Row
+from sqlalchemy.exc import IntegrityError
 
-from kb import observability, providers
 from kb.common.config import settings
 from kb.common.errors import NotFound, Rejected
-from kb.common.utils.chunking import Chunk, build_chunks
-from kb.common.utils.parsing import (
-    SUPPORTED_SUFFIX,
-    ParsedDoc,
-    ParseError,
-    blocks_to_markdown,
-    count_pages,
-    parse_document,
-)
+from kb.common.utils.parsing import SUPPORTED_SUFFIX, count_pages
 from kb.common.utils.storage import storage
 from kb.documents import db
+from kb.documents.queue import enqueue_ingest, ensure_ingest, is_ingest_active
 from kb.retrieval import es_index
 
 log = logging.getLogger(__name__)
-EMBED_CONCURRENCY = 8
 MAX_PAGES_SUFFIX = {".pdf": settings.max_pdf_pages, ".pptx": settings.max_pptx_slides}
 
 
@@ -101,12 +93,29 @@ async def delete_document(doc_id: str) -> None:
 
 
 async def reprocess_document(redis: ArqRedis, doc_id: str) -> DocumentView:
-    """失败重试：版本号 +1 后重新入队。"""
-    row = await db.bump_version(doc_id)
+    """失败重试：版本号 +1 后重新入队；已在排队/执行时不再重复投递。"""
+    row = await db.find_document(doc_id)
     if row is None:
         raise NotFound("文档不存在")
-    await redis.enqueue_job("ingest_document", doc_id)
-    return to_view(row)
+    if await is_ingest_active(redis, doc_id, row.version):
+        log.info("文档 %s 版本 %d 仍在排队或执行，跳过重复重跑", doc_id, row.version)
+        return to_view(row)
+    bumped = await db.bump_version(doc_id, row.version)
+    if bumped is None:
+        # 并发重跑已经加过版本；返回最新状态，避免同一版本投递两次
+        latest = await db.find_document(doc_id)
+        if latest is None:
+            raise NotFound("文档不存在")
+        return to_view(latest)
+    try:
+        queued = await enqueue_ingest(redis, doc_id, bumped.version)
+    except Exception as exc:
+        # 版本已加、任务没入队：把原因写进 PG，别让它停在 pending 等对账
+        await db.set_status(doc_id, bumped.version, "failed", 0, f"任务入队失败：{exc}")
+        raise
+    if not queued:
+        log.warning("文档 %s 版本 %d 的任务已存在，跳过重复入队", doc_id, bumped.version)
+    return to_view(bumped)
 
 
 async def list_chunks(doc_id: str, limit: int, offset: int) -> list[dict]:
@@ -136,15 +145,24 @@ async def create_from_upload(
     check_declared_size(declared_bytes)
     temp_path, size_bytes = await _write_temp(stream)
     try:
-        pages = count_pages(temp_path, suffix)
+        # 页数与 100MB 级哈希都是阻塞调用，放线程里，别卡住事件循环
+        pages = await asyncio.to_thread(count_pages, temp_path, suffix)
         _check_pages(pages, suffix)
-        content_hash = storage.digest(temp_path)
+        content_hash = await asyncio.to_thread(storage.digest, temp_path)
         existing = await db.find_by_hash(content_hash)
         if existing is not None:
-            return to_view(existing), True
-        view = await _register(
-            redis, temp_path, name, content_type, content_hash, suffix, size_bytes
-        )
+            # 上次可能停在 pending/failed（登记后入队失败、任务被丢弃）：补投一次
+            return to_view(await ensure_ingest(redis, existing)), True
+        try:
+            view = await _register(
+                redis, temp_path, name, content_type, content_hash, suffix, size_bytes
+            )
+        except IntegrityError:
+            # 并发上传同一文件：唯一约束兜底，回查后按重复处理，不把 500 抛给用户
+            existing = await db.find_by_hash(content_hash)
+            if existing is None:
+                raise
+            return to_view(await ensure_ingest(redis, existing)), True
         return view, False
     finally:
         temp_path.unlink(missing_ok=True)
@@ -223,77 +241,12 @@ async def _register(
         embedding_model=settings.embedding_model,
         embedding_dim=settings.embedding_dim,
     )
-    await redis.enqueue_job("ingest_document", doc_id)
-    return to_view(row)
-
-
-# ---------------------------------------------------------------- 入库任务
-
-
-@observability.observed("ingest.document", capture_input=False)
-async def ingest_document(ctx: dict, doc_id: str) -> None:
-    """arq 任务入口；任何异常都转成 failed 状态，避免任务无提示丢失。"""
-    row = await db.load_for_ingest(doc_id)
-    if row is None:
-        log.warning("文档 %s 不存在，任务跳过", doc_id)
-        return
     try:
-        parsed = await _parse(doc_id, row)
-        chunks = await asyncio.to_thread(build_chunks, parsed.blocks, row.name)
-        if not chunks:
-            raise ParseError("没有解析出可索引的内容")
-        vectors = await _embed(doc_id, chunks)
-        indexed = await db.replace_chunks(
-            doc_id,
-            row.version,
-            chunks,
-            vectors,
-            parsed.page_count,
-            parsed.ocr_pages,
-            blocks_to_markdown(parsed.blocks),
-        )
-        if indexed is not None:
-            # PG 已提交；索引写失败抛出去，让 worker 整次重试，不留“已提交但没索引”的静默状态
-            await es_index.index_document(doc_id, row.version, indexed)
-    except ParseError as exc:
-        log.warning("文档 %s 解析失败：%s", doc_id, exc)
-        observability.mark_error(str(exc))
-        await db.set_status(doc_id, "failed", 0, str(exc))
-    except providers.ProviderError as exc:
-        log.warning("文档 %s 向量化失败：%s", doc_id, exc)
-        observability.mark_error(f"向量化失败：{exc}")
-        await db.set_status(doc_id, "failed", 0, f"向量化失败：{exc}")
-    except Exception as exc:  # noqa: BLE001
-        log.exception("文档 %s 入库异常", doc_id)
-        observability.mark_error(f"入库失败：{exc}")
-        await db.set_status(doc_id, "failed", 0, f"入库失败：{exc}")
-
-
-@observability.observed("ingest.parse", capture_input=False)
-async def _parse(doc_id: str, row: Row) -> ParsedDoc:
-    """解析走线程池：docling / openpyxl 都是 CPU 密集，不能占事件循环。"""
-    await db.set_status(doc_id, "parsing", 10)
-    parsed = await asyncio.to_thread(
-        parse_document, storage.path_for(row.storage_key), row.mime or "", row.name
-    )
-    if (parsed.page_count or 0) > settings.max_pdf_pages:
-        raise ParseError(f"超过 {settings.max_pdf_pages} 页")
-    await db.set_status(doc_id, "chunking", 40)
-    return parsed
-
-
-async def _embed(doc_id: str, chunks: list[Chunk]) -> list[list[float]]:
-    """按供应商批大小分批，批内并发受 EMBED_CONCURRENCY 限制。"""
-    await db.set_status(doc_id, "embedding", 55)
-    semaphore = asyncio.Semaphore(EMBED_CONCURRENCY)
-    vectors: list[list[float] | None] = [None] * len(chunks)
-
-    async def run(start: int) -> None:
-        batch = chunks[start : start + providers.EMBED_BATCH]
-        async with semaphore:
-            result = await providers.embed([item.text for item in batch], "document")
-        for offset, vector in enumerate(result):
-            vectors[start + offset] = vector
-
-    await asyncio.gather(*(run(i) for i in range(0, len(chunks), providers.EMBED_BATCH)))
-    return [vector or [] for vector in vectors]
+        queued = await enqueue_ingest(redis, doc_id, row.version)
+    except Exception as exc:
+        # 行已提交、任务没入队：把原因写进 PG，避免用户看到永远 pending 的文档
+        await db.set_status(doc_id, row.version, "failed", 0, f"任务入队失败：{exc}")
+        raise
+    if not queued:
+        log.warning("文档 %s 版本 %d 的任务已存在，跳过重复入队", doc_id, row.version)
+    return to_view(row)

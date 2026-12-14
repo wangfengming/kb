@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     retrieval_union_k: int = 3
     retrieval_context_k: int = 4
     retrieval_max_per_doc: int = 3
+    # 收尾类问题（最后/结局/后来）按命中位置补读的窗口：块数越多越可能读到收尾，
+    # 也越容易把事件后面无关的章节带进来
+    retrieval_follow_up_span: int = 8
     retrieval_min_similarity: float = 0.42
     # 低于这个长度的切片多半是解析残渣（页眉、单个字符），不参与召回
     min_retrieval_chars: int = 20
@@ -49,8 +52,10 @@ class Settings(BaseSettings):
     agent_max_steps: int = 4
     # 多跳：每个子问题至少要有一轮检索，4 轮工具 + 最后回答
     agent_multi_hop_steps: int = 5
-    # 单条证据要能放下一个完整切片，不能再截掉尾部
-    tool_max_chars: int = 4000
+    # 单次工具结果的正文预算：一次检索的默认条数要放得下完整切片（切片长度见 chunking），
+    # 否则最后几条会被整体截断，模型只看到残句
+    tool_max_chars: int = 6000
+    # 单条证据的上限要大于一个切片的常见长度，否则命中段的尾部会被切掉
     tool_hit_chars: int = 1000
     # 整篇读取的预算：聚合/通读类问题需要跨切片，不能只给 4 段
     tool_document_chars: int = 6000

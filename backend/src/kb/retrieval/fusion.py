@@ -59,18 +59,28 @@ def union(fused: list[Hit], vector_hits: list[Hit], union_k: int) -> list[Hit]:
 
 
 def diversify(hits: list[Hit], limit: int) -> list[Hit]:
-    """同一文档最多留几条，避免一份简历占满所有证据位。"""
-    out: list[Hit] = []
+    """同一文档最多留几条，避免一份简历占满所有证据位。
+
+    上限是软上限：按上限挑不满 limit 时，用剩余命中按原顺序补齐。
+    只有一篇文档相关时（读整本书、读一份合同），硬上限会把证据位空着，
+    把 rerank 排名靠后的关键片段（例如事件结局）挡在外面。
+    """
+    chosen: set[int] = set()
     per_doc: dict[str, int] = {}
-    for hit in hits:
+    for index, hit in enumerate(hits):
+        if len(chosen) >= limit:
+            break
         used = per_doc.get(hit.doc_id, 0)
         if used >= settings.retrieval_max_per_doc:
             continue
-        out.append(hit)
+        chosen.add(index)
         per_doc[hit.doc_id] = used + 1
-        if len(out) >= limit:
+    # 第一轮没选满说明相关文档不够多：再按原顺序补，保持 rerank 的相对次序
+    for index in range(len(hits)):
+        if len(chosen) >= limit:
             break
-    return out
+        chosen.add(index)
+    return [hit for index, hit in enumerate(hits) if index in chosen]
 
 
 def select_hits(

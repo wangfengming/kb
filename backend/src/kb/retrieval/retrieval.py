@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from collections.abc import Sequence
 
 from sqlalchemy import text
 from sqlalchemy.engine import Row
@@ -24,7 +25,7 @@ log = logging.getLogger(__name__)
 # 文档范围拆成两条 SQL：`(参数 IS NULL OR ...)` 在通用计划下让 doc_id 不可索引化，
 # 也拿不到选择性估算；两条各自成计划，值仍全部走绑定参数。
 HYDRATE_SQL = """
-SELECT c.id, c.doc_id, d.name AS doc_name, c.page, c.heading_path, c.text, c.parent_text
+SELECT c.id, c.doc_id, d.name AS doc_name, c.page, c.heading_path, c.text, c.parent_text, c.ord
 FROM chunks c JOIN documents d ON d.id = c.doc_id
 WHERE c.id = ANY(CAST(:ids AS bigint[]))
   AND d.status = 'ready'
@@ -32,7 +33,7 @@ WHERE c.id = ANY(CAST(:ids AS bigint[]))
 """
 
 HYDRATE_SQL_BY_DOCS = """
-SELECT c.id, c.doc_id, d.name AS doc_name, c.page, c.heading_path, c.text, c.parent_text
+SELECT c.id, c.doc_id, d.name AS doc_name, c.page, c.heading_path, c.text, c.parent_text, c.ord
 FROM chunks c JOIN documents d ON d.id = c.doc_id
 WHERE c.id = ANY(CAST(:ids AS bigint[]))
   AND d.status = 'ready'
@@ -41,7 +42,7 @@ WHERE c.id = ANY(CAST(:ids AS bigint[]))
 """
 
 VECTOR_SQL = """
-SELECT c.id, c.doc_id, d.name AS doc_name, c.page, c.heading_path, c.text, c.parent_text,
+SELECT c.id, c.doc_id, d.name AS doc_name, c.page, c.heading_path, c.text, c.parent_text, c.ord,
        1 - (c.embedding <=> CAST(:vec AS halfvec)) AS similarity
 FROM chunks c JOIN documents d ON d.id = c.doc_id
 WHERE c.embedding IS NOT NULL
@@ -52,7 +53,7 @@ LIMIT :limit
 """
 
 VECTOR_SQL_BY_DOCS = """
-SELECT c.id, c.doc_id, d.name AS doc_name, c.page, c.heading_path, c.text, c.parent_text,
+SELECT c.id, c.doc_id, d.name AS doc_name, c.page, c.heading_path, c.text, c.parent_text, c.ord,
        1 - (c.embedding <=> CAST(:vec AS halfvec)) AS similarity
 FROM chunks c JOIN documents d ON d.id = c.doc_id
 WHERE c.embedding IS NOT NULL
@@ -61,6 +62,27 @@ WHERE c.embedding IS NOT NULL
   AND length(c.text) >= :min_chars
 ORDER BY c.embedding <=> CAST(:vec AS halfvec)
 LIMIT :limit
+"""
+
+# 收尾类问题：叙事文本的结局通常不再重复主角名字，词面与语义都会把它排到后面；
+# 命中后按原文顺序补读一段，保证模型至少看到紧接事件之后的文本。
+_ENDING_QUERY = re.compile(
+    r"最后|最後|结局|結局|最终|最終|收场|收場|后来|後來|之后|之後|以后|以後|后续|後續|下文|下场|下場|结果|結果"
+)
+# 只对 rerank 最靠前的几个命中取后文：窗口必须建立在真正相关的事件位置上，
+# 否则会把无关章节的后续也带进来。
+FOLLOW_UP_ANCHORS = 3
+FOLLOW_UP_MAX_DOCS = 2
+
+FOLLOW_UP_SQL = """
+SELECT c.id, c.doc_id, d.name AS doc_name, c.page, c.heading_path, c.text, c.parent_text, c.ord
+FROM chunks c JOIN documents d ON d.id = c.doc_id
+WHERE c.doc_id = CAST(:doc_id AS uuid)
+  AND d.status = 'ready'
+  AND length(c.text) >= :min_chars
+  AND c.ord > :lo
+  AND c.ord <= :hi
+ORDER BY c.ord
 """
 
 
@@ -141,10 +163,12 @@ async def search_knowledge(
     reuse_vector: bool = False,
     limit: int | None = None,
     union_k: int | None = None,
+    follow_up: bool = False,
 ) -> SearchOutcome:
     """关键词与向量并行召回，按 RRF 融合后重排；候选多于最终条数就 rerank。
 
     union_k 是并集每路取的条数：问答沿用默认配置，检索页传 limit 才能拿满一页。
+    follow_up 只给问答侧开：收尾类问题会按命中位置补读后文，检索页不需要。
     """
     observability.set_input({"query": query, "doc_ids": doc_ids, "limit": limit})
     engine = await get_engine()
@@ -178,7 +202,89 @@ async def search_knowledge(
     if not selected:
         return SearchOutcome([], "证据相关性不足")
     note = "rerank" if rerank_ok else "本地融合"
+    if follow_up and _ENDING_QUERY.search(query):
+        selected, added = await _append_follow_up(engine, selected, context_limit)
+        if added:
+            note += f"，补读后文 {added} 段"
     return SearchOutcome(selected, summary(selected, note, fallback), reranked=reranked)
+
+
+async def _append_follow_up(
+    engine: AsyncEngine, hits: list[Hit], limit: int
+) -> tuple[list[Hit], int]:
+    """收尾类问题按原文顺序补读命中位置之后的一段。
+
+    只给少数文档的问答补：多文档时“结局”可能指不同对象，逐篇补读会把证据位撑爆。
+    每篇文档最多补一条，总条数不超过 limit + 1，避免挤掉已有证据和超上下文预算。
+    """
+    doc_ids = {hit.doc_id for hit in hits}
+    if not doc_ids or len(doc_ids) > FOLLOW_UP_MAX_DOCS:
+        return hits, 0
+    windows = _follow_up_windows(hits)
+    if not windows:
+        return hits, 0
+    seen = {hit.id for hit in hits}
+    extra: list[Hit] = []
+    budget = min(max(1, limit + 1 - len(hits)), FOLLOW_UP_MAX_DOCS)
+    for doc_id, spans in windows.items():
+        if len(extra) >= budget:
+            break
+        hit = await _follow_up_hit(engine, doc_id, spans, seen)
+        if hit is None:
+            continue
+        extra.append(hit)
+        seen.add(hit.id)
+    return hits + extra, len(extra)
+
+
+def _follow_up_windows(hits: list[Hit]) -> dict[str, list[tuple[int, int]]]:
+    """取 rerank 最靠前几条命中的后文窗口，按文档分组。"""
+    windows: dict[str, list[tuple[int, int]]] = {}
+    for hit in hits[:FOLLOW_UP_ANCHORS]:
+        if hit.ord <= 0:
+            continue
+        windows.setdefault(hit.doc_id, []).append(
+            (hit.ord, hit.ord + settings.retrieval_follow_up_span)
+        )
+    return windows
+
+
+async def _follow_up_hit(
+    engine: AsyncEngine, doc_id: str, spans: list[tuple[int, int]], seen: set[int]
+) -> Hit | None:
+    """读一篇文档窗口内最靠后、且尚未入选的切片；失败降级为不补。"""
+    try:
+        async with engine.connect() as conn:
+            rows = (
+                await conn.execute(
+                    text(FOLLOW_UP_SQL),
+                    {
+                        "doc_id": doc_id,
+                        "min_chars": settings.min_retrieval_chars,
+                        "lo": min(start for start, _ in spans),
+                        "hi": max(end for _, end in spans),
+                    },
+                )
+            ).fetchall()
+    except Exception as exc:  # noqa: BLE001 - 补读是增强项，失败不能拖垮本轮检索
+        log.warning("后文补读失败：%s", exc)
+        return None
+    picked = _pick_follow_up(rows, spans, seen)
+    return _hit(picked) if picked is not None else None
+
+
+def _pick_follow_up(
+    rows: Sequence[Row], spans: list[tuple[int, int]], seen: set[int]
+) -> Row | None:
+    """取窗口内最靠后的一块：问“结局”时，时间线越靠后越接近收尾。"""
+    candidates = [
+        row
+        for row in rows
+        if row.id not in seen and any(start < row.ord <= end for start, end in spans)
+    ]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda row: row.ord)
 
 
 async def search_for_display(query: str, limit: int) -> SearchResults:
@@ -284,4 +390,5 @@ def _hit(row: Row, similarity: float = 0.0) -> Hit:
         parent_text=row.parent_text,
         score=0.0,
         similarity=similarity,
+        ord=int(row.ord),
     )

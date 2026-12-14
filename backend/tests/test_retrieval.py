@@ -27,6 +27,7 @@ def _row(chunk_id: int, doc_id: str, text: str = "正文") -> dict:
         heading_path=None,
         text=text,
         parent_text=None,
+        ord=chunk_id,
     )
 
 

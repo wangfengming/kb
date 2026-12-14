@@ -139,7 +139,9 @@ def _knowledge_tool(citations: Citations, doc_ids: list[str] | None) -> BaseTool
     """知识库检索：命中切片带引用编号，未命中返回可读说明。"""
 
     async def search_knowledge(query: str, top_k: int = 6) -> tuple[str, str]:
-        outcome = await search_documents(query, doc_ids, limit=max(1, min(top_k, 6)))
+        outcome = await search_documents(
+            query, doc_ids, limit=max(1, min(top_k, 6)), follow_up=True
+        )
         if not outcome.hits:
             return "没有命中任何切片", outcome.summary
         return format_hits(outcome.hits, citations), outcome.summary
@@ -167,7 +169,7 @@ def _document_tool(citations: Citations, doc_ids: list[str] | None) -> BaseTool:
         markdown = row.markdown or ""
         if query.strip():
             # 长篇不能只给开头：用同一套混合检索在单篇文档内定位相关段落。
-            outcome = await search_documents(query, [str(row.id)], limit=6)
+            outcome = await search_documents(query, [str(row.id)], limit=6, follow_up=True)
             if not outcome.hits:
                 return (
                     f"《{row.name}》里没有找到与「{query}」相关的段落；可以换人物、地点或收尾词再试。",
@@ -313,24 +315,44 @@ def _validation_text(exc: ValidationError) -> str:
 
 
 def format_hits(hits: list[Hit], citations: Citations) -> str:
-    """把命中切片格式化成带引用编号的证据块；预取与工具调用共用。"""
-    lines: list[str] = []
+    """把命中切片格式化成带引用编号的证据块；预取与工具调用共用。
+
+    按条累加而不是最后整体截断：整体截断会把最后一段切在半句上，
+    模型看不到后半段，容易把“没读到”当成“原文到这里就结束”。
+    """
+    blocks: list[str] = []
+    used = 0
+    skipped = 0
     for hit in hits:
+        label = _hit_label(hit)
+        body = hit.text[: settings.tool_hit_chars]
+        # 编号最多三位再加上方括号与换行，先按固定开销估算
+        cost = len(label) + len(body) + 10
+        if blocks and used + cost > settings.tool_max_chars:
+            skipped += 1
+            continue
         index = citations.add(_hit_source(hit))
-        lines.append(f"[{index}] {_hit_label(hit)}\n{hit.text[: settings.tool_hit_chars]}")
-    return "\n\n".join(lines)[: settings.tool_max_chars]
+        blocks.append(f"[{index}] {label}\n{body}")
+        used += cost
+    text = "\n\n".join(blocks)
+    if skipped:
+        text += f"\n\n（另有 {skipped} 条命中因长度未展示，需要更多证据时请缩小检索词后重查）"
+    return text
 
 
 def _hit_source(hit: Hit) -> dict:
-    return {
+    source: dict[str, object] = {
         "source_type": "document",
         "doc_id": hit.doc_id,
         "doc_name": hit.doc_name,
         "page": hit.page,
         "heading_path": hit.heading_path,
         "snippet": hit.text[:300],
-        "score": round(hit.score, 4),
     }
+    # 后文补读的切片没有 rerank 分：不带这个字段，前端才不会显示“相关度 0”
+    if hit.score > 0:
+        source["score"] = round(hit.score, 4)
+    return source
 
 
 def _hit_label(hit: Hit) -> str:

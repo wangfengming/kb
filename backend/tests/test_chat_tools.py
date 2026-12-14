@@ -111,7 +111,7 @@ def test_read_document_query_returns_matching_sections(monkeypatch):
     async def fake_find(name: str, doc_ids=None):
         return row
 
-    async def fake_search(query: str, doc_ids=None, *, limit=None):
+    async def fake_search(query: str, doc_ids=None, *, limit=None, follow_up=False):
         assert doc_ids == ["doc-1"]
         return SearchOutcome([_hit("老君倒出两股仙气，仍化为金、银二童子。")], "命中 1 段")
 

@@ -2,18 +2,6 @@ import type { ChatMeta, MessageRow, TracePayload } from "@/api/types";
 
 import type { Message } from "./store";
 
-export const ROUTE_LABEL: Record<"kb" | "web" | "chat", string> = {
-  kb: "检索知识库",
-  web: "联网搜索",
-  chat: "直接回答",
-};
-
-export const WEB_MODE_LABEL: Record<"off" | "auto" | "force", string> = {
-  off: "不联网",
-  auto: "自动联网",
-  force: "强制联网",
-};
-
 const DAY = 24 * 60 * 60 * 1000;
 
 /**
@@ -33,7 +21,6 @@ export function toMessage(row: MessageRow): Message {
     id: String(row.id),
     role: row.role,
     content: row.content,
-    route: row.route ?? undefined,
     sources: Array.isArray(row.sources) ? row.sources : [],
     steps: row.trace?.steps ?? [],
     stopped: row.stopped || undefined,
@@ -53,8 +40,6 @@ export function toAssistantMessage(
     role: "assistant",
     content,
     sources: meta?.sources ?? [],
-    route: meta?.route,
-    degraded: meta?.degraded ?? null,
     steps: trace?.steps ?? [],
     stopped: stopped || undefined,
     createdAt: new Date().toISOString(),

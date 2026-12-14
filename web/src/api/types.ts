@@ -129,7 +129,6 @@ export interface ChatMeta {
   reason: string;
   confidence: number;
   probe_top1: number | null;
-  degraded: string | null;
   sources: Source[];
 }
 

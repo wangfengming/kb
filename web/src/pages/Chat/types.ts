@@ -5,8 +5,6 @@ export interface Message {
   role: "user" | "assistant";
   content: string;
   sources?: Source[];
-  route?: "kb" | "web" | "chat";
-  degraded?: string | null;
   steps?: ChatStep[];
   /** 用户点「停止」后保留的半截回答 */
   stopped?: boolean;

@@ -3,7 +3,7 @@ import { useEffect, useMemo, type RefObject } from "react";
 import { Markdown } from "@/components/Markdown/Markdown";
 import { splitStream } from "@/utils/streamMarkdown";
 
-import { ROUTE_LABEL, hasTextSelection } from "../../utils";
+import { hasTextSelection } from "../../utils";
 import { useStream } from "../../stream";
 import { Trace } from "../Trace/Trace";
 import styles from "./StreamingBubble.module.scss";
@@ -17,7 +17,7 @@ interface Props {
 }
 
 export function StreamingBubble({ scrollRef, followRef, isContinuing }: Props) {
-  const { active, text, meta, trace } = useStream();
+  const { active, text, trace } = useStream();
   const { stable, tail } = useMemo(() => splitStream(text), [text]);
 
   useEffect(() => {
@@ -31,12 +31,6 @@ export function StreamingBubble({ scrollRef, followRef, isContinuing }: Props) {
   return (
     <article className={styles.root}>
       {trace && <Trace steps={trace.steps} isStreaming />}
-      {meta && (
-        <span className={styles.route}>
-          {ROUTE_LABEL[meta.route]}
-          {meta.degraded ? "（已降级）" : ""}
-        </span>
-      )}
       <Markdown text={stable} />
       <p className={styles.tail}>
         {tail}

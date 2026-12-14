@@ -136,13 +136,11 @@
   "reason": "问题涉及内部制度",
   "confidence": 0.86,
   "probe_top1": null,
-  "degraded": null,
   "sources": [{ "index": 1, "source_type": "document", "doc_id": "…" }]
 }
 ```
 
-- 落库时 `route` / `reason` / `confidence` / `sources` 分别写入同名列；
-  `degraded` 只在 SSE 中提示降级原因，**不落库**。
+- 落库时 `route` / `reason` / `confidence` / `sources` 分别写入同名列。
 - `probe_top1` 是预留字段，当前恒为 `null`。
 
 ## 7. 演进规则

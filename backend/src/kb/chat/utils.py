@@ -166,7 +166,6 @@ class Decision:
     intent: str  # chat | kb | web
     reason: str
     confidence: float
-    degraded: str | None = None
     # 多跳检索计划；为空表示单跳，不追加计划提示
     sub_questions: list[str] = field(default_factory=list)
 
@@ -245,7 +244,6 @@ def meta_payload(decision: Decision, citations: CitationPayload) -> dict:
         "reason": decision.reason,
         "confidence": round(decision.confidence, 3),
         "probe_top1": None,
-        "degraded": decision.degraded,
         "sources": citations.payload(),
     }
 

@@ -39,7 +39,6 @@ const meta: ChatMeta = {
   reason: "命中知识库",
   confidence: 0.9,
   probe_top1: 0.8,
-  degraded: null,
   sources: [{ index: 1, source_type: "document", doc_name: "使用手册" }],
 };
 
@@ -107,7 +106,6 @@ describe("Chat store", () => {
     expect(result.current.pending).toBe(false);
     expect(result.current.conversationId).toBe("conv-1");
     expect(result.current.messages[1].sources).toEqual(meta.sources);
-    expect(result.current.messages[1].route).toBe("kb");
     expect(result.current.messages[1].createdAt).toEqual(expect.any(String));
     expect(result.current.usage).toEqual(usage);
     expect(upsertMock).toHaveBeenCalledWith("conv-1");

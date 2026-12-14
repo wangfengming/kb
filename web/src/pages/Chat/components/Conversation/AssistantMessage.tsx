@@ -10,7 +10,6 @@ import { RefreshIcon } from "@/icons/RefreshIcon";
 
 import type { Message } from "../../store";
 import { useCopy } from "../../useCopy";
-import { ROUTE_LABEL } from "../../utils";
 import { Trace } from "../Trace/Trace";
 import { ContinuingMarkdown } from "./ContinuingMarkdown";
 import actions from "./MessageActions.module.scss";
@@ -68,12 +67,6 @@ export const AssistantMessage = memo(function AssistantMessage({
               <ContinueIcon />
             </button>
           </Tooltip>
-        )}
-        {message.route && (
-          <span className={styles.route}>
-            {ROUTE_LABEL[message.route]}
-            {message.degraded ? "（已降级）" : ""}
-          </span>
         )}
       </div>
     </article>

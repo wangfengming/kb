@@ -154,7 +154,19 @@ docker/                 Elasticsearch 与 Langfuse 的镜像 / compose
 ./scripts/setup-local.sh
 ```
 
-没有 Docker Desktop 时用 Colima：`brew install colima docker docker-compose && colima start`。
+没有 Docker Desktop 时用 Colima（Docker Desktop 对 250 人以上企业需付费订阅，Colima 不需要）：
+
+```bash
+brew install colima docker docker-compose
+mkdir -p ~/.docker/cli-plugins
+ln -sf "$(brew --prefix)/lib/docker/cli-plugins/docker-compose" ~/.docker/cli-plugins/docker-compose
+colima start --cpu 4 --memory 8
+```
+
+- `docker` 公式只是 CLI，容器运行时由 Colima 提供；上面的软链让 `docker compose` 能找到插件
+- `colima start` 默认 2 CPU / 4GiB，跑 ES + PG + Redis 偏紧，所以显式给到 4 CPU / 8GiB
+- 同机装了 Docker Desktop 时，启动后确认 `docker context ls` 指向 colima
+
 应用（API / worker / web）仍在本机跑，保留热重载。
 
 ### Elasticsearch（关键词检索必需）

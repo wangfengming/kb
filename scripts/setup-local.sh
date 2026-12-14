@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 if ! command -v docker >/dev/null 2>&1; then
-  echo "需要 Docker：Docker Desktop，或 brew install colima docker docker-compose && colima start" >&2
+  echo "需要 Docker 运行时：Docker Desktop，或按 README「一、环境」一节配置 Colima" >&2
   exit 1
 fi
 

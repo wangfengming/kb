@@ -3,12 +3,31 @@ export function formatSize(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-/** 消息时间只保留时分；缺失或非法值返回空串，由调用方决定不渲染 */
-export function formatClock(iso: string | undefined): string {
+/**
+ * 消息时间：当天只留时分，昨天加「昨天」，更早补日期（同年省年份）。
+ * 缺失或非法值返回空串，由调用方决定不渲染；now 可注入，便于测试「今天」的判定。
+ */
+export function formatClock(iso: string | undefined, now: Date = new Date()): string {
   if (!iso) return "";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
-  return new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false }).format(date);
+  // 用 h23 而不是 hour12: false：后者由引擎决定 24 点写成 00:00 还是 24:00
+  const clock = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(date);
+  const daysAgo = Math.round((startOfDay(now) - startOfDay(date)) / 86_400_000);
+  if (daysAgo === 0) return clock;
+  if (daysAgo === 1) return `昨天 ${clock}`;
+  return `${formatDay(date, now.getFullYear())} ${clock}`;
+}
+
+/** 距零点的毫秒数按本地日历算，跨时区与夏令时都不会错位一天 */
+function startOfDay(date: Date): number {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+}
+
+/** 手拼年月日：Intl 的 numeric 日期在部分地区会输出 2026/12/15 这类斜杠格式 */
+function formatDay(date: Date, currentYear: number): string {
+  const monthDay = `${date.getMonth() + 1}月${date.getDate()}日`;
+  return date.getFullYear() === currentYear ? monthDay : `${date.getFullYear()}年${monthDay}`;
 }
 
 /** token 数按 k/M 缩写；万位以内保留一位小数，十万位起取整，避免读数过长。 */

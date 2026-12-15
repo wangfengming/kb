@@ -22,10 +22,17 @@ describe("格式化工具", () => {
     expect(formatDuration(4_210_500)).toBe("1小时10分钟10.5秒");
   });
 
-  it("formatClock 只保留时分，缺失或非法值返回空串", () => {
-    expect(formatClock(new Date(2026, 11, 10, 9, 5).toISOString())).toBe("09:05");
-    expect(formatClock(new Date(2026, 11, 10, 16, 48).toISOString())).toBe("16:48");
-    expect(formatClock(undefined)).toBe("");
-    expect(formatClock("不是时间")).toBe("");
+  it("formatClock 当天只留时分，更早补上日期，缺失或非法值返回空串", () => {
+    const now = new Date(2026, 11, 15, 10, 0);
+    const lateYesterday = new Date(2026, 11, 14, 23, 50).toISOString();
+    expect(formatClock(new Date(2026, 11, 15, 9, 5).toISOString(), now)).toBe("09:05");
+    expect(formatClock(new Date(2026, 11, 15, 0, 0).toISOString(), now)).toBe("00:00");
+    expect(formatClock(lateYesterday, now)).toBe("昨天 23:50");
+    // 刚过零点仍是「昨天」：按日历日算，不是 24 小时滑动窗口
+    expect(formatClock(lateYesterday, new Date(2026, 11, 15, 0, 5))).toBe("昨天 23:50");
+    expect(formatClock(new Date(2026, 11, 13, 8, 0).toISOString(), now)).toBe("12月13日 08:00");
+    expect(formatClock(new Date(2025, 11, 15, 16, 48).toISOString(), now)).toBe("2025年12月15日 16:48");
+    expect(formatClock(undefined, now)).toBe("");
+    expect(formatClock("不是时间", now)).toBe("");
   });
 });

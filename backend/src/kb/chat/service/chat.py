@@ -362,13 +362,13 @@ async def _remember_and_record(conv_id: str, message: str, context: str) -> tupl
         added, updated, _ = await memory_service.remember_turn(
             message, conv_id, context, usage_out=usage
         )
+        return added, updated
     finally:
         # 抽取完成后写库失败也要记账：模型调用已经发生，用量不能随异常丢掉
         try:
             await usage_service.record(conv_id, usage)
         except Exception as exc:  # noqa: BLE001 - 后台记账失败不能影响记忆落库
             log.warning("记忆用量记账失败：%s", exc)
-    return added, updated
 
 
 def _settle_memory(task: asyncio.Task[tuple[int, int]] | None, trace: Trace) -> None:

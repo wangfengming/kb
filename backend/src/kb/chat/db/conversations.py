@@ -7,9 +7,8 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import cast
 
-from sqlalchemy import ColumnElement, Select, delete, func, select, update
+from sqlalchemy import Select, delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import Row
 
@@ -130,8 +129,7 @@ async def list_by_title_like(keyword: str, limit: int = 50) -> list[Row]:
     icontains(autoescape=True) 让 % 与 _ 只按字面量生效；标题里出现这两个字符
     是合法输入，不能当通配符。
     """
-    # icontains 的标注把返回类型写成 ColumnOperators，实际是布尔表达式，收窄后 where() 才接受
-    contains = cast(ColumnElement[bool], Conversation.title.icontains(keyword, autoescape=True))
+    contains = Conversation.title.icontains(keyword, autoescape=True)
     async with get_conn() as conn:
         return list((await conn.execute(_list_stmt(limit).where(contains))).fetchall())
 

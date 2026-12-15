@@ -314,21 +314,28 @@ async def _recall(
     try:
         vector_hits, vector_error = await _recall_vector(engine, vector, doc_ids)
         keyword_hits, keyword_error = await _recall_keyword(engine, keyword_task, doc_ids)
+        # 返回值在 try 内定稿：降级说明依赖这一块算出的错误，不能跨 finally 引用
+        return keyword_hits, vector_hits, _degrade_reason(vector, vector_error, keyword_error)
     finally:
         # 取连接失败、调用方被取消等提前退出的路径上，别留下没人消费的 ES 请求
         keyword_task.cancel()
         await asyncio.gather(keyword_task, return_exceptions=True)
 
-    fallback = ""
+
+def _degrade_reason(
+    vector: list[float] | None,
+    vector_error: Exception | None,
+    keyword_error: Exception | None,
+) -> str:
+    """降级原因，给前端一行说明；两路都正常时为空串。向量缺失压过关键词失败。"""
     if keyword_error is not None:
         log.warning("关键词召回失败：%s", keyword_error)
-        fallback = "关键词不可用"
     if vector is None:
-        fallback = "向量不可用，已降级为关键词"
-    elif vector_error is not None:
+        return "向量不可用，已降级为关键词"
+    if vector_error is not None:
         log.warning("向量召回失败：%s", vector_error)
-        fallback = "向量不可用，已降级为关键词"
-    return keyword_hits, vector_hits, fallback
+        return "向量不可用，已降级为关键词"
+    return "关键词不可用" if keyword_error is not None else ""
 
 
 async def _recall_vector(

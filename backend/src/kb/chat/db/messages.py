@@ -28,9 +28,9 @@ async def add_user_message(conv_id: str, content: str, rewritten_query: str | No
             )
             .returning(Message.id)
         )
-        # INSERT ... RETURNING 必然回一行；None 只可能是驱动异常，显式拦下而不是写 0
-        assert new_id is not None
-        return int(new_id)
+        # INSERT ... RETURNING 必然回一行；None 或非 int 只可能是驱动异常，显式拦下而不是写 0
+        assert isinstance(new_id, int)
+        return new_id
 
 
 async def set_rewritten_query(message_id: int, rewritten: str) -> None:
@@ -244,9 +244,9 @@ async def replace_turn(conv_id: str, message_id: int, content: str) -> int:
             )
             .returning(Message.id)
         )
-        # INSERT ... RETURNING 必然回一行；None 只可能是驱动异常
-        assert new_id is not None
-        return int(new_id)
+        # INSERT ... RETURNING 必然回一行；None 或非 int 只可能是驱动异常
+        assert isinstance(new_id, int)
+        return new_id
 
 
 async def delete_message(message_id: int) -> None:

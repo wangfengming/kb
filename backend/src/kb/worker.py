@@ -1,6 +1,9 @@
 """解析 worker：arq，并发 2（见文档 §10.2）。"""
 
+from typing import cast
+
 from arq import cron, func
+from arq.typing import WorkerCoroutine
 
 from kb.chat.db import conversation_index
 from kb.common import es, observability
@@ -30,16 +33,19 @@ async def on_shutdown(ctx: dict) -> None:
 class WorkerSettings:
     # 函数级超时/重试次数：解析失败不重试，可重试的供应商错误最多跑 ingest_max_tries 次
     functions = [
+        # arq 的 WorkerCoroutine 把额外参数写成 *args/**kwargs，比任务签名宽；
+        # mypy/pyright 有特例放过，PyCharm 严格判「形参列表不兼容」，这里显式收窄。
         func(
-            ingest_document,
+            cast(WorkerCoroutine, ingest_document),
             timeout=settings.ingest_job_timeout_s,
             max_tries=settings.ingest_max_tries,
         )
     ]
     # 每 15 分钟对账一次：任务已被 arq 丢弃、状态还停在中间态的文档标 failed
     cron_jobs = [
+        # 同上：协议允许任意额外参数，严格检查器判任务签名不兼容
         cron(
-            reap_stale_documents,
+            cast(WorkerCoroutine, reap_stale_documents),
             minute={0, 15, 30, 45},
             run_at_startup=True,
             max_tries=1,

@@ -204,8 +204,10 @@ async def _iter_titles(conn: AsyncConnection) -> AsyncIterator[list[tuple[str, d
         ).fetchall()
         if not rows:
             return
-        yield [
+        batch = [
             (str(row.id), {"title": row.title or "", "first_message": row.first_message or ""})
             for row in rows
         ]
-        after = str(rows[-1].id)
+        # 下一页水位取本批最后一条：复用已转换的 payload，不在结果集上取下标
+        after = batch[-1][0]
+        yield batch

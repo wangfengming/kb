@@ -42,12 +42,12 @@ class _PIIFilter(logging.Filter):
         if record.args is not None:
             record.args = _redact_args(record.args)
         if record.exc_info:
-            if not record.exc_text:
-                record.exc_text = logging.Formatter().formatException(record.exc_info)
+            exc_text = record.exc_text or logging.Formatter().formatException(record.exc_info)
             # 前面的 handler 可能已经格式化过异常栈；再次脱敏保证它不带 PII
-            record.exc_text = redact_text(record.exc_text)
-        if record.stack_info:
-            record.stack_info = redact_text(record.stack_info)
+            record.exc_text = redact_text(exc_text)
+        stack_info = record.stack_info
+        if stack_info:
+            record.stack_info = redact_text(stack_info)
         return True
 
 

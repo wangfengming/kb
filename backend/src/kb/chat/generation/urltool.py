@@ -84,7 +84,9 @@ async def _validate_url(url: str) -> str:
         parsed = urlparse(url)
     except ValueError as exc:
         raise FetchError("链接格式不合法") from exc
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+    # hostname 是可空属性，先取成局部变量，判空之后当 str 用
+    hostname = parsed.hostname
+    if parsed.scheme not in {"http", "https"} or not hostname:
         raise FetchError("只支持 http/https 链接")
     if parsed.username or parsed.password:
         raise FetchError("链接不能包含用户名或密码")
@@ -95,8 +97,8 @@ async def _validate_url(url: str) -> str:
     if port not in ALLOWED_PORTS:
         raise FetchError("只支持 80/443 端口")
     # getaddrinfo 是阻塞系统调用，不能直接跑在事件循环里
-    await asyncio.to_thread(_check_host, parsed.hostname)
-    return parsed.hostname
+    await asyncio.to_thread(_check_host, hostname)
+    return hostname
 
 
 @observability.observed("url.fetch", capture_input=False)

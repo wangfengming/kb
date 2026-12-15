@@ -122,7 +122,9 @@ def _handler() -> Any | None:
 def langchain_config() -> RunnableConfig:
     """LangChain 调用配置；未启用返回空字典，调用方不需要分支。"""
     handler = _handler()
-    return {"callbacks": [handler]} if handler is not None else {}
+    if handler is None:
+        return {}
+    return {"callbacks": [handler]}
 
 
 @asynccontextmanager

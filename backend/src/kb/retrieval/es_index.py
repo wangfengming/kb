@@ -168,8 +168,10 @@ async def _iter_ready_rows(conn: AsyncConnection) -> AsyncIterator[list[tuple[in
         ).fetchall()
         if not rows:
             return
-        yield [(row.id, str(row.doc_id), row.text, row.version) for row in rows]
-        after = rows[-1].id
+        batch = [(row.id, str(row.doc_id), row.text, row.version) for row in rows]
+        # 下一页水位取本批最后一条：复用已转换的 payload，不在结果集上取下标
+        after = batch[-1][0]
+        yield batch
 
 
 async def _bulk(rows: list[tuple[int, str, str, int]]) -> None:

@@ -10,6 +10,7 @@ from kb.common import es, observability
 from kb.common.capabilities import log_capabilities
 from kb.common.config import settings
 from kb.common.db import close_engine, wait_for_db
+from kb.common.lifecycle import release_all
 from kb.common.logs import setup_logging
 from kb.common.redis import redis_settings as tuned_redis_settings
 from kb.documents.worker.ingest import ingest_document, reap_stale_documents
@@ -25,9 +26,13 @@ async def on_startup(ctx: dict) -> None:
 
 
 async def on_shutdown(ctx: dict) -> None:
-    await observability.shutdown()
-    await es.close()
-    await close_engine()
+    await release_all(
+        [
+            ("Langfuse 观测", observability.shutdown),
+            ("ES 客户端", es.close),
+            ("数据库连接池", close_engine),
+        ]
+    )
 
 
 class WorkerSettings:

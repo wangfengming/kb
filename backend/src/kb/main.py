@@ -1,6 +1,5 @@
 """应用装配：生命周期、异常映射、路由注册。"""
 
-import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -16,14 +15,13 @@ from kb.common import es, observability
 from kb.common.capabilities import log_capabilities
 from kb.common.db import close_engine, wait_for_db
 from kb.common.errors import NotFound, Rejected
+from kb.common.lifecycle import release_all
 from kb.common.logs import setup_logging
 from kb.common.redis import create_redis
 from kb.documents.api import router as documents_router
 from kb.memory.api import router as memory_router
 from kb.retrieval import es_index
 from kb.retrieval.api import router as search_router
-
-log = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -38,13 +36,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
-        # 先放连接池：任一外部客户端关闭失败都不该漏掉引擎释放
-        await close_engine()
-        await app.state.redis.aclose()
-        await es.close()
-        await providers.close_client()
-        await providers.close_models()
-        await observability.shutdown()
+        await release_all(
+            [
+                ("数据库连接池", close_engine),
+                ("Redis", app.state.redis.aclose),
+                ("ES 客户端", es.close),
+                ("HTTP 客户端", providers.close_client),
+                ("模型客户端", providers.close_models),
+                ("Langfuse 观测", observability.shutdown),
+            ]
+        )
 
 
 app = FastAPI(title="知识库问答", lifespan=lifespan)

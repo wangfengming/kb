@@ -15,3 +15,30 @@ jobs:
       - name: 后端全量校验（装齐全部 extra，防止可选依赖腐烂）
         run: ./scripts/check-backend.sh
 
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.19.4
+          cache: pnpm
+      # 锁文件里不含内网源地址，默认就能在 GitHub runner 上装起来
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+      - name: 前端 lint
+        run: pnpm --dir web lint
+      - name: 前端格式检查
+        run: pnpm --dir web format
+      - name: 前端类型检查
+        run: pnpm --dir web typecheck
+      # install 阶段不碰 rollup 平台原生包，缺了只有打包时才报错；build 内部会再跑一次 tsc
+      - name: 前端构建
+        run: pnpm --dir web build
+      - name: 前端单元测试
+        run: pnpm --dir web test
+

@@ -287,6 +287,11 @@ cd web && pnpm lint && pnpm format && pnpm typecheck && pnpm test
 提交时根目录 Husky + lint-staged 会先修复暂存文件：前端 Prettier / ESLint，后端 Ruff；
 这只是提交前的自动修复，不能替代上面的校验命令。
 
+CI（`.github/workflows/ci.yml`）在 push / PR 上跑后端严格版 `./scripts/check-backend.sh` 和前端上面那条链，
+前端额外多一步 `pnpm --dir web build`（覆盖 rollup 平台原生包这类只在打包时才暴露的问题）。
+锁文件按公共 npm 源生成，本地 `pnpm add` 别再使用内网源，否则 tarball 地址会写回
+`pnpm-lock.yaml`，GitHub runner 拉不到。
+
 改动检索、分块或提示词后，先跑一次离线评测并附前后对比（详见 `backend/evals/README.md`）：
 
 ```bash

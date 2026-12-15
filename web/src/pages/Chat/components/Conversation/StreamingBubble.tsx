@@ -1,7 +1,7 @@
 import { useEffect, useMemo, type RefObject } from "react";
 
-import { Markdown } from "@/components/Markdown/Markdown";
-import { splitStream } from "@/utils/streamMarkdown";
+import { MarkdownStream } from "@/components/Markdown/MarkdownStream";
+import { splitStream, splitTail } from "@/utils/streamMarkdown";
 
 import { hasTextSelection } from "../../utils";
 import { useStream } from "../../stream";
@@ -18,7 +18,10 @@ interface Props {
 
 export function StreamingBubble({ scrollRef, followRef, isContinuing }: Props) {
   const { active, text, trace } = useStream();
-  const { stable, tail } = useMemo(() => splitStream(text), [text]);
+  const { blocks, head, line } = useMemo(() => {
+    const chunks = splitStream(text);
+    return { blocks: chunks.blocks, ...splitTail(chunks.rest, chunks.isRestInFence) };
+  }, [text]);
 
   useEffect(() => {
     const node = scrollRef.current;
@@ -31,9 +34,9 @@ export function StreamingBubble({ scrollRef, followRef, isContinuing }: Props) {
   return (
     <article className={styles.root}>
       {trace && <Trace steps={trace.steps} isStreaming />}
-      <Markdown text={stable} />
+      <MarkdownStream blocks={blocks} pending={head} />
       <p className={styles.tail}>
-        {tail}
+        {line}
         <span className={styles.cursor} aria-hidden="true" />
       </p>
     </article>

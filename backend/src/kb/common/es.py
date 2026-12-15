@@ -20,13 +20,22 @@ BULK_BATCH = 500
 SYNC_LOCK_KEY = 27492
 
 _client: httpx.AsyncClient | None = None
+# 退出阶段关掉之后不再重建：后台任务仍可能查 ES，重建出来的客户端没人回收
+_closed = False
 
 
 async def get_client() -> httpx.AsyncClient:
-    """复用长连接客户端；默认超时按读路径给，写路径逐次覆盖成写超时。"""
+    """复用长连接客户端；默认超时按读路径给，写路径逐次覆盖成写超时。
+
+    首次调用才建客户端；close() 之后抛 RuntimeError，不再重建。
+    """
     global _client
-    if _client is None:
-        _client = httpx.AsyncClient(
+    if _closed:
+        raise RuntimeError("ES 客户端已关闭，进程正在退出")
+    # 先落局部变量：全局变量在分支里赋值后，部分检查器仍按 AsyncClient | None 看待
+    client = _client
+    if client is None:
+        client = httpx.AsyncClient(
             base_url=settings.elasticsearch_url.rstrip("/"),
             timeout=settings.es_search_timeout_s,
             # ES 是本地/内网 HTTP：连接池主要用来限制并发和复用 TCP。
@@ -40,15 +49,18 @@ async def get_client() -> httpx.AsyncClient:
             # 转发到代理，启动对账直接失败。ES 是本地/内网地址，不该走系统代理。
             trust_env=False,
         )
-    return _client
+        _client = client
+    return client
 
 
 async def close() -> None:
-    """关闭连接客户端。"""
-    global _client
-    if _client is not None:
-        await _client.aclose()
-        _client = None
+    """关闭连接客户端并停止重建。"""
+    global _client, _closed
+    _closed = True
+    client = _client
+    _client = None
+    if client is not None:
+        await client.aclose()
 
 
 # ES 重启后池里可能留着已断的连接：换一条重发一次就成功。

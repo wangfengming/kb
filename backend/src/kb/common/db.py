@@ -14,21 +14,30 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_en
 from kb.common.config import settings
 
 _engine: AsyncEngine | None = None
+# 退出阶段关池之后不再重建：后台任务仍可能写库，重建出来的池没人回收
+_closed = False
 # 脚本位置在导入期算好：init_schema 是 async 函数，Path.resolve 属阻塞调用
 _SCHEMA_PATH = Path(__file__).resolve().parent.parent / "schema.sql"
 
 
 async def get_engine() -> AsyncEngine:
-    """返回全局 async 引擎；底层驱动仍是 asyncpg。"""
+    """返回全局 async 引擎；底层驱动仍是 asyncpg。
+
+    首次调用才建池；close_engine() 之后抛 RuntimeError，不再重建。
+    """
     global _engine
-    if _engine is None:
+    if _closed:
+        raise RuntimeError("数据库连接池已关闭，进程正在退出")
+    # 先落局部变量：全局变量在分支里赋值后，部分检查器仍按 AsyncEngine | None 看待
+    engine = _engine
+    if engine is None:
         dsn = settings.database_url
         if dsn.startswith("postgresql://"):
             dsn = dsn.replace("postgresql://", "postgresql+asyncpg://", 1)
         # 常驻 4 + 溢出 4 = 8 条，和迁移前 asyncpg 的 max_size=8 对齐。
         # pool_size 同时是“留在池里的条数上限”，溢出连接归还即断开，
         # 写成 1 会让每条并发请求都现场建连（实测建连 3.7ms，复用查询 0.34ms）
-        _engine = create_async_engine(
+        engine = create_async_engine(
             dsn,
             pool_size=4,
             max_overflow=4,
@@ -40,7 +49,8 @@ async def get_engine() -> AsyncEngine:
             # 病态查询最多占连接 30s，别无限期钉住一条
             connect_args={"command_timeout": 30},
         )
-    return _engine
+        _engine = engine
+    return engine
 
 
 @asynccontextmanager
@@ -84,11 +94,13 @@ async def init_schema() -> None:
 
 
 async def close_engine() -> None:
-    """释放连接池；进程退出时调用。"""
-    global _engine
-    if _engine is not None:
-        await _engine.dispose()
-        _engine = None
+    """释放连接池并停止重建；进程退出时调用。"""
+    global _engine, _closed
+    _closed = True
+    engine = _engine
+    _engine = None
+    if engine is not None:
+        await engine.dispose()
 
 
 # 参数是跨重试的总预算：每一轮已用 asyncio.timeout(remaining) 分片包裹，

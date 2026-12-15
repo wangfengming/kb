@@ -100,3 +100,21 @@ def test_wait_for_db_retries_invalidated_connection(monkeypatch):
         asyncio.run(db_module.wait_for_db(timeout=0.05, retry_interval=0.01))
 
     assert len(attempts) >= 1
+
+
+def test_close_engine_stops_recreation(monkeypatch):
+    """退出阶段后台任务仍可能写库：关池之后不能再建新池。"""
+    disposed: list[bool] = []
+
+    class _FakeEngine:
+        async def dispose(self) -> None:
+            disposed.append(True)
+
+    monkeypatch.setattr(db_module, "_engine", _FakeEngine())
+    monkeypatch.setattr(db_module, "_closed", False)
+
+    asyncio.run(db_module.close_engine())
+
+    assert disposed == [True]
+    with pytest.raises(RuntimeError, match="已关闭"):
+        asyncio.run(db_module.get_engine())

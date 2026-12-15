@@ -118,3 +118,21 @@ def test_request_does_not_retry_client_error():
 
     assert resp.status_code == 404
     assert len(calls) == 1
+
+
+def test_close_stops_client_recreation(monkeypatch):
+    """退出阶段后台任务仍可能查 ES：关掉之后不能再建客户端。"""
+    closed: list[bool] = []
+
+    class _FakeClient:
+        async def aclose(self) -> None:
+            closed.append(True)
+
+    monkeypatch.setattr(es, "_client", _FakeClient())
+    monkeypatch.setattr(es, "_closed", False)
+
+    asyncio.run(es.close())
+
+    assert closed == [True]
+    with pytest.raises(RuntimeError, match="已关闭"):
+        asyncio.run(es.get_client())

@@ -118,10 +118,17 @@ def test_kb_mode_hint_reads_document_only_when_search_misses_ending():
     assert "第一次 search_knowledge" in hint
     assert "已经包含最终结果" in hint
     assert "才用 read_document" in hint
-    assert "中间状态" in hint
-    assert "起点和终点" in hint
     assert "不要直接复用提问原句" in hint
     assert "收尾词" in hint
+
+
+def test_kb_mode_hint_follows_evidence_granularity():
+    """回答粒度跟随证据，且提示词不能混入某一部作品的专属词。"""
+    hint = MODE_HINTS["kb"]
+    assert "回答粒度跟随证据" in hint
+    assert "证据写到哪一层就答到哪一层" in hint
+    assert "不要只写最终结果" in hint
+    assert "更笼统的概括" in hint
     for word in ("西游记", "收服", "宝物", "葫芦"):
         assert word not in hint
 

@@ -45,6 +45,17 @@ def test_format_hits_keeps_score_only_for_ranked_blocks():
     assert "score" not in citations.items[1]
 
 
+def test_format_hits_keeps_full_chunk_text_for_citation_panel(monkeypatch):
+    """引用面板要能展开整段切片：snippet 给全文，不跟随给模型用的截断长度。"""
+    monkeypatch.setattr(settings, "tool_hit_chars", 100)
+    citations = Citations()
+    text = "切" * 500
+    rendered = format_hits([_hit(1, "a", text)], citations)
+
+    assert citations.items[0]["snippet"] == text
+    assert text not in rendered
+
+
 def test_quality_note_reports_weak_and_strong_scores():
     """重排分是唯一可比的置信度：刚过门槛要提示偏弱，高分不额外制造犹豫。"""
     weak = quality_note(SearchOutcome([_hit(1, "a", score=0.32)], "命中 1 段", reranked=True))

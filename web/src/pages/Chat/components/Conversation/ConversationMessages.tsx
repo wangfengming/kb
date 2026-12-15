@@ -27,7 +27,8 @@ export function ConversationMessages({ messages, scrollRef, isEmpty, children }:
       {!sources && <TurnIndicator messages={messages} scrollRef={scrollRef} />}
       {sources && (
         <div className={styles.side}>
-          <SourcePanel sources={sources} onClose={() => setSourceMessageId(null)} />
+          {/* 按消息重建：展开状态是面板内部 state，换一条消息的引用不能沿用上一条的展开项 */}
+          <SourcePanel key={sourceMessageId} sources={sources} onClose={() => setSourceMessageId(null)} />
         </div>
       )}
     </>

@@ -102,7 +102,8 @@ def _hit_source(hit: Hit) -> dict:
         "doc_name": hit.doc_name,
         "page": hit.page,
         "heading_path": hit.heading_path,
-        "snippet": hit.text[:300],
+        # 引用面板要能展开看完整切片：给全文，模型侧仍由 format_hits 按 tool_hit_chars 截断
+        "snippet": hit.text,
     }
     # 后文补读的切片没有 rerank 分：不带这个字段，前端才不会显示“相关度 0”
     if hit.score > 0:

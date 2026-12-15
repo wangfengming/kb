@@ -45,17 +45,40 @@ def _source_key(source: dict) -> tuple:
     return ("doc", source.get("doc_id"), (source.get("snippet") or "")[:120])
 
 
-def format_hits(hits: list[Hit], citations: Citations, *, quality: str = "") -> str:
+def format_hits(
+    hits: list[Hit],
+    citations: Citations,
+    *,
+    quality: str = "",
+    seen_ids: set[int] | None = None,
+) -> str:
     """把命中切片格式化成带引用编号的证据块；问答与评测共用。
 
     按条累加而不是最后整体截断：整体截断会把最后一段切在半句上，
     模型看不到后半段，容易把“没读到”当成“原文到这里就结束”。
     quality 是检索层给出的相关度说明，放在证据块之前，让模型知道这批证据有多可信。
+    传入 seen_ids 时跳过已展示切片，并把本次实际展示的切片写回；超预算未展示的不写回，
+    留给后续工具再试。
     """
+    blocks, notes = _collect_blocks(hits, citations, seen_ids)
+    text = "\n\n".join([*blocks, *notes])
+    if quality:
+        return f"{quality}\n\n{text}" if text else quality
+    return text
+
+
+def _collect_blocks(
+    hits: list[Hit], citations: Citations, seen_ids: set[int] | None
+) -> tuple[list[str], list[str]]:
+    """逐条渲染证据块并返回块与说明；seen_ids 只提交实际展示的切片。"""
     blocks: list[str] = []
-    used = 0
-    skipped = 0
+    notes: list[str] = []
+    used = skipped = duplicates = 0
+    shown = set(seen_ids) if seen_ids is not None else None
     for hit in hits:
+        if shown is not None and hit.id in shown:
+            duplicates += 1
+            continue
         label = _hit_label(hit)
         body = hit.text[: settings.tool_hit_chars]
         # 编号最多三位再加上方括号与换行，先按固定开销估算
@@ -65,13 +88,17 @@ def format_hits(hits: list[Hit], citations: Citations, *, quality: str = "") -> 
             continue
         index = citations.add(_hit_source(hit))
         blocks.append(f"[{index}] {label}\n{body}")
+        if shown is not None:
+            shown.add(hit.id)
         used += cost
-    text = "\n\n".join(blocks)
+    if seen_ids is not None and shown is not None:
+        # 循环结束后再提交：中途异常不会留下“已展示”但正文没发出去的切片
+        seen_ids.update(shown)
     if skipped:
-        text += f"\n\n（另有 {skipped} 条命中因长度未展示，需要更多证据时请缩小检索词后重查）"
-    if quality:
-        return f"{quality}\n\n{text}" if text else quality
-    return text
+        notes.append(f"（另有 {skipped} 条命中因长度未展示，需要更多证据时请缩小检索词后重查）")
+    if duplicates:
+        notes.append(f"（另有 {duplicates} 段与前文重复，已省略）")
+    return blocks, notes
 
 
 def quality_note(outcome: SearchOutcome) -> str:

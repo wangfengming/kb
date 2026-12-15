@@ -70,25 +70,34 @@ async def recall_with_vector(vector: list[float] | None) -> list[Memory]:
 
 
 @observability.observed("memory.remember", capture_input=False)
-async def remember_turn(question: str, conversation_id: str, context: str = "") -> tuple[int, int]:
-    """从用户这句话抽取记忆，返回（新增条数，更新条数）。
+async def remember_turn(
+    question: str,
+    conversation_id: str,
+    context: str = "",
+    usage_out: dict | None = None,
+) -> tuple[int, int, dict]:
+    """从用户这句话抽取记忆，返回（新增条数，更新条数，模型用量）。
 
+    传入 usage_out 时在抽取成功后立即写入：后续写库失败，调用方仍能记这笔模型用量。
     与已有记忆重复或冲突时按模型给出的 replace_id 原地更新。
     模型或向量服务失败抛 ProviderError / 其它异常，由对话层降级，不影响回答。
     """
     if not settings.memory_enabled:
-        return 0, 0
+        return 0, 0, {}
     candidates = await _similar(question)
-    payload = await extract.extract_drafts(
+    payload, usage = await extract.extract_drafts(
         question[:1500], context[:900] or "（无）", render_existing(candidates)
     )
+    if usage_out is not None:
+        usage_out.update(usage)
     drafts = parse_drafts(payload, {item.id for item in candidates})
     if not drafts:
-        return 0, 0
+        return 0, 0, usage
     drafts = await guard.filter_drafts(drafts)
     if not drafts:
-        return 0, 0
-    return await _write_drafts(drafts, conversation_id)
+        return 0, 0, usage
+    added, updated = await _write_drafts(drafts, conversation_id)
+    return added, updated, usage
 
 
 async def _write_drafts(drafts: list[MemoryDraft], conversation_id: str) -> tuple[int, int]:

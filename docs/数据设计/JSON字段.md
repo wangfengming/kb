@@ -110,7 +110,7 @@
 }
 ```
 
-- 一次回答内的意图识别 + agent 各次调用合并后的总量，不是单次模型请求。
+- 一次回答内的意图识别 + agent 各次调用合并后的总量，不是单次模型请求；`conversation_usage` 还会累加首次起名、记忆抽取等后台调用。
 - `total_tokens` 统一按 `prompt + completion` 重算，避免供应商重复计入缓存或推理 token。
 - `prompt_cache_miss_tokens` 缺失时用 `prompt_tokens - prompt_cache_hit_tokens` 补。
 - stub 模型或供应商不返回用量时各计数为 0，键集仍完整；`conversation_usage` 对应累加 0。

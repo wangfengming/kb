@@ -31,6 +31,8 @@ class SearchOutcome:
     hits: list[Hit]
     summary: str
     reranked: bool = False
+    # 收尾类问题补读进证据的后文块数；0 表示没有补读
+    follow_up: int = 0
 
 
 @dataclass

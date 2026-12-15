@@ -75,19 +75,26 @@ def _chain_instance() -> Runnable:
         max_retries=2,
         timeout=settings.memory_extract_timeout_s,
     )
-    return PROMPT | chat.with_structured_output(ExtractedMemories, method="json_schema")
+    # include_raw 保留原始 AIMessage：结构化结果本身不带 token 用量
+    return PROMPT | chat.with_structured_output(
+        ExtractedMemories, method="json_schema", include_raw=True
+    )
 
 
 @observability.observed("memory.extract", capture_input=False)
-async def extract_drafts(question: str, context: str, existing: str) -> dict:
-    """抽取长期记忆，返回 parse_drafts 可消费的 payload；不可用时返回空。
+async def extract_drafts(question: str, context: str, existing: str) -> tuple[dict, dict]:
+    """抽取长期记忆，返回（payload，usage）；不可用时返回两个空字典。
 
     模型不可用、超时或结构化输出校验失败时抛出，由后台任务记录日志，不影响回答。
     """
     if settings.llm_provider == "stub" or not settings.deepseek_api_key:
-        return {}
+        return {}, {}
     result = await _chain_instance().ainvoke(
         {"question": question, "context": context, "existing": existing},
         config=observability.langchain_config(),
     )
-    return result.model_dump() if isinstance(result, ExtractedMemories) else {}
+    if not isinstance(result, dict):
+        return {}, {}
+    parsed = result.get("parsed")
+    payload = parsed.model_dump() if isinstance(parsed, ExtractedMemories) else {}
+    return payload, llm.token_usage(result.get("raw"))

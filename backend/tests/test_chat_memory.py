@@ -1,6 +1,8 @@
 import asyncio
 from types import SimpleNamespace
 
+import pytest
+
 from kb.chat.generation import context
 from kb.chat.generation.intent import IntentResult
 from kb.chat.service import chat as service
@@ -394,3 +396,48 @@ def test_memory_step_handles_cancelled_task():
     trace = Trace()
     service._settle_memory(Cancelled(), trace)  # type: ignore[arg-type]
     assert "已取消" in (trace.steps[-1].detail or "")
+
+
+def test_remember_and_record_writes_usage(monkeypatch):
+    """记忆抽取的模型调用也要进会话累计，不能只写记忆条数。"""
+    recorded: list[tuple[str, dict]] = []
+
+    async def fake_remember(
+        message: str, conv_id: str, context: str, usage_out: dict | None = None
+    ) -> tuple[int, int, dict]:
+        usage = {"prompt_tokens": 10, "completion_tokens": 3}
+        if usage_out is not None:
+            usage_out.update(usage)
+        return 1, 2, usage
+
+    async def fake_record(conv_id: str, usage: dict) -> None:
+        recorded.append((conv_id, usage))
+
+    monkeypatch.setattr(service.memory_service, "remember_turn", fake_remember)
+    monkeypatch.setattr(service.usage_service, "record", fake_record)
+
+    assert asyncio.run(service._remember_and_record("c1", "问题", "上下文")) == (1, 2)
+    assert recorded == [("c1", {"prompt_tokens": 10, "completion_tokens": 3})]
+
+
+def test_remember_records_usage_even_when_write_fails(monkeypatch):
+    """抽取成功、写记忆失败时，模型已经花了 token，用量仍要记。"""
+    recorded: list[tuple[str, dict]] = []
+
+    async def fake_remember(
+        message: str, conv_id: str, context: str, usage_out: dict | None = None
+    ) -> tuple[int, int, dict]:
+        usage = {"prompt_tokens": 10, "completion_tokens": 3}
+        if usage_out is not None:
+            usage_out.update(usage)
+        raise RuntimeError("写记忆失败")
+
+    async def fake_record(conv_id: str, usage: dict) -> None:
+        recorded.append((conv_id, usage))
+
+    monkeypatch.setattr(service.memory_service, "remember_turn", fake_remember)
+    monkeypatch.setattr(service.usage_service, "record", fake_record)
+
+    with pytest.raises(RuntimeError):
+        asyncio.run(service._remember_and_record("c1", "问题", "上下文"))
+    assert recorded == [("c1", {"prompt_tokens": 10, "completion_tokens": 3})]

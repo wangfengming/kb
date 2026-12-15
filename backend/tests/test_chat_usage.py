@@ -98,6 +98,53 @@ def test_cumulative_payload_without_usage_is_all_zero():
     assert payload["cache_hit_ratio"] == 0.0
 
 
+def test_record_skips_empty_usage(monkeypatch):
+    called: list[tuple[str, dict]] = []
+
+    async def fake_add(conv_id: str, payload: dict) -> None:
+        called.append((conv_id, payload))
+
+    monkeypatch.setattr(usage.db, "add_usage", fake_add)
+
+    asyncio.run(usage.record("conv", {}))
+    asyncio.run(usage.record("conv", {"prompt_tokens": 0, "completion_tokens": 0}))
+
+    assert called == []
+
+
+def test_record_forwards_background_usage(monkeypatch):
+    called: list[tuple[str, dict]] = []
+
+    async def fake_add(conv_id: str, payload: dict) -> None:
+        called.append((conv_id, payload))
+
+    monkeypatch.setattr(usage.db, "add_usage", fake_add)
+    payload = {"prompt_tokens": 10, "completion_tokens": 2}
+
+    asyncio.run(usage.record("conv", payload))
+
+    assert called == [("conv", payload)]
+
+
+def test_add_usage_skips_missing_conversation(monkeypatch):
+    """后台任务比会话删除晚结束时，不能留下孤儿用量。"""
+
+    class Conn:
+        async def scalar(self, stmt: object) -> None:
+            return None
+
+        async def execute(self, stmt: object) -> None:
+            raise AssertionError("会话不存在时不应写用量")
+
+    @asynccontextmanager
+    async def fake_begin():
+        yield Conn()
+
+    monkeypatch.setattr(messages_db, "begin_conn", fake_begin)
+
+    asyncio.run(messages_db.add_usage("missing", {"prompt_tokens": 1}))
+
+
 def test_snapshot_returns_none_when_conversation_missing(monkeypatch):
     async def fake_context(conv_id: str):
         return None

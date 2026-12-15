@@ -11,6 +11,7 @@ from kb.chat.db import conversation_index
 from kb.chat.db import conversations as conversations_db
 from kb.chat.db import messages as db
 from kb.chat.service import title as title_service
+from kb.chat.service import usage as usage_service
 
 log = logging.getLogger(__name__)
 
@@ -84,7 +85,11 @@ def start_title_generation(conv_id: str, message: str) -> asyncio.Task[str | Non
 
 async def _generate_and_store_title(conv_id: str, message: str) -> str | None:
     """起名失败保留派生标题；用户改过名或会话已删则不覆盖，也不写索引。"""
-    title = await title_service.generate_title(message)
+    title, usage = await title_service.generate_title(message)
+    try:
+        await usage_service.record(conv_id, usage)
+    except Exception as exc:  # noqa: BLE001 - 记账失败不能影响标题落库
+        log.warning("标题用量记账失败：%s", exc)
     if title is None:
         return None
     if not await conversations_db.set_generated_title(conv_id, title):

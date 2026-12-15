@@ -4,6 +4,8 @@ import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
+from langchain_core.messages import AIMessage
+
 from kb.chat.db import conversation_index
 from kb.chat.db import conversations as conversations_db
 from kb.chat.service import conversations
@@ -37,7 +39,7 @@ def test_clean_title_respects_configured_length(monkeypatch):
 
 def test_generate_title_returns_none_without_model(monkeypatch):
     monkeypatch.setattr(settings, "deepseek_api_key", "")
-    assert asyncio.run(generate_title("住宿标准是多少")) is None
+    assert asyncio.run(generate_title("住宿标准是多少"))[0] is None
 
 
 def test_generate_title_swallows_model_errors(monkeypatch):
@@ -49,7 +51,28 @@ def test_generate_title_swallows_model_errors(monkeypatch):
     monkeypatch.setattr(settings, "deepseek_api_key", "sk-test")
     monkeypatch.setattr(llm, "chat_model", lambda *args, **kwargs: Broken())
 
-    assert asyncio.run(generate_title("住宿标准是多少")) is None
+    assert asyncio.run(generate_title("住宿标准是多少"))[0] is None
+
+
+def test_generate_title_returns_model_usage(monkeypatch):
+    """起名调用要带回用量，供会话累计记账。"""
+
+    class Fake:
+        async def ainvoke(self, *args: object, **kwargs: object) -> AIMessage:
+            return AIMessage(
+                content="差旅标准",
+                usage_metadata={"input_tokens": 10, "output_tokens": 2, "total_tokens": 12},
+            )
+
+    monkeypatch.setattr(settings, "llm_provider", "deepseek")
+    monkeypatch.setattr(settings, "deepseek_api_key", "sk-test")
+    monkeypatch.setattr(llm, "chat_model", lambda *args, **kwargs: Fake())
+
+    title, usage = asyncio.run(generate_title("住宿标准是多少"))
+
+    assert title == "差旅标准"
+    assert usage["prompt_tokens"] == 10
+    assert usage["completion_tokens"] == 2
 
 
 def test_existing_conversation_skips_index(monkeypatch):

@@ -125,6 +125,42 @@ def test_run_tools_writes_call_id_and_artifact_summary():
     assert turn.trace.steps[-1].duration_ms is not None
 
 
+def test_run_tools_rolls_back_seen_hits_when_text_is_truncated(monkeypatch):
+    """工具正文被上下文硬上限截断时，不能让后续检索误以为这些切片已展示。"""
+    turn = _turn("kb", "q")
+
+    async def fake_search(query: str) -> tuple[str, str]:
+        turn.memo.shown_hits.add(1)
+        return "正文" * 1000, "命中 1 段"
+
+    tool = StructuredTool.from_function(
+        coroutine=fake_search,
+        name="search_knowledge",
+        description="检索知识库",
+        response_format="content_and_artifact",
+    )
+    calls = [
+        {
+            "id": "call_1",
+            "type": "function",
+            "function": {"name": "search_knowledge", "arguments": '{"query": "q"}'},
+        }
+    ]
+    monkeypatch.setattr(settings, "context_hard_ceiling_tokens", 100)
+
+    async def collect() -> list[ChatEvent]:
+        return [
+            event
+            async for event in agent._run_tools(
+                turn, calls, [{"role": "user", "content": "q"}], {"search_knowledge": tool}
+            )
+        ]
+
+    asyncio.run(collect())
+
+    assert turn.memo.shown_hits == set()
+
+
 def test_read_document_tool_reports_truncation(monkeypatch):
     """正文被截断时必须告诉模型，否则它会拿半篇断言“文档里没有”。"""
     row = SimpleNamespace(id="d1", name="简历.pdf", markdown="x" * 7000)
@@ -200,6 +236,46 @@ def test_last_round_asks_model_to_name_the_gap():
     assert agent._note_sufficiency(turn, messages, 0, is_final=True) is True
     assert turn.trace.steps[-1].title == "证据不足"
     assert "明确说明缺哪一部分" in messages[-1]["content"]
+
+
+def test_stream_accumulates_usage_from_tool_rounds(monkeypatch):
+    """工具调用轮的用量也要累计，不能只记最终回答那一轮。"""
+    rounds: list[int] = []
+
+    async def fake_stream(messages, specs, **kwargs):
+        rounds.append(len(rounds) + 1)
+        if len(rounds) == 1:
+            yield ("usage", {"prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110})
+            yield (
+                "tool_calls",
+                [
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "search_knowledge", "arguments": '{"query": "制度"}'},
+                    }
+                ],
+            )
+            return
+        yield ("usage", {"prompt_tokens": 200, "completion_tokens": 20, "total_tokens": 220})
+        yield ("content", "答")
+
+    def fake_build(citations, doc_ids, ledger=None, memo=None):
+        return {"search_knowledge": _search_tool()}
+
+    monkeypatch.setattr(agent.providers, "stream_chat_with_tools", fake_stream)
+    monkeypatch.setattr(tools, "build", fake_build)
+    turn = _turn("kb", "制度")
+
+    async def drain() -> None:
+        async for _ in agent.stream(turn):
+            pass
+
+    asyncio.run(drain())
+
+    assert turn.usage["prompt_tokens"] == 300
+    assert turn.usage["completion_tokens"] == 30
+    assert turn.usage["total_tokens"] == 330
 
 
 def test_same_gap_is_noted_once():

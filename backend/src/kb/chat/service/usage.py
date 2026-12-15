@@ -82,6 +82,13 @@ def cumulative_payload(row: dict | None) -> dict:
     }
 
 
+async def record(conv_id: str, usage: dict | None) -> None:
+    """后台任务只记用量：标题、记忆抽取等不写消息的模型调用也要进会话累计。"""
+    if not usage or not (usage.get("prompt_tokens") or usage.get("completion_tokens")):
+        return
+    await db.add_usage(conv_id, usage)
+
+
 async def snapshot(conv_id: str) -> dict | None:
     """当前上下文水位与本会话累计用量；会话不存在返回 None。"""
     context_row, usage_row = await asyncio.gather(

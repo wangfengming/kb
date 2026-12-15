@@ -54,7 +54,7 @@ erDiagram
 ```
 确认会话 → 写 user 消息 → 意图识别 → 召回（ES BM25 ∥ pgvector）
         → 生成 assistant 回答 → 同事务写 assistant 消息 + conversation_usage 累加
-        → 后台：起名（首次）、记忆抽取、长对话摘要
+        → 后台：起名（首次）、记忆抽取、长对话摘要；完成后累加各自模型用量
 ```
 
 **记忆**
@@ -71,7 +71,7 @@ erDiagram
 1. `documents.content_hash` 唯一：同一份文件只对应一篇文档，重复上传返回已有记录。
 2. 切片的写入与删除只在 `documents.version` 匹配时发生；过期任务不能改当前文档。
 3. 同一文档的 `chunks` 整篇替换，不做逐条增量更新；引用编号 `chunk.id` 在替换后失效。
-4. 助手消息与 `conversation_usage` 的累加在同一事务；消息写失败时用量不能先记。
+4. 本轮对话用量与助手消息的累加在同一事务；消息写失败时用量不能先记。后台起名/记忆抽取的用量在任务完成后单独累加，会话已删除时跳过。
 5. `conversations.memory_ids` 只存 id，不存内容；每轮从 `memories` 现读当前值。
 6. ES 的目标状态是只含 `status='ready'` 文档的切片；回表时再次按 `status` 过滤，残留条目不会进入答案。
 7. 向量统一为 `halfvec(1024)`；换 embedding 模型或维度必须全量重算，不能只改配置。

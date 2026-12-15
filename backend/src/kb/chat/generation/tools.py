@@ -28,6 +28,7 @@ from kb.common.singleflight import SingleFlight
 from kb.common.utils.messages import text_of
 from kb.documents import db as documents_db
 from kb.retrieval.retrieval import search_knowledge as search_documents
+from kb.retrieval.types import SearchOutcome
 
 log = logging.getLogger(__name__)
 
@@ -37,6 +38,11 @@ TOOL_LABELS = {
     "web_search": "联网搜索",
     "read_url": "读取链接",
 }
+
+FOLLOW_UP_HINT = (
+    "（检索层已按命中位置补读后文；如果上面已经包含当前问题的最终结果，直接作答，"
+    "不要再为同一问题检索或读文档。）"
+)
 
 # 联网结果在进程内短时复用：重跑整轮、多轮读同一链接时，不必再等外部请求。
 # 知识库检索不做进程级缓存：文档增删会让结果立刻过期；只在同一轮内复用，
@@ -61,29 +67,42 @@ class ToolOutcome:
     summary: str
 
 
+@dataclass(frozen=True)
+class MemoEntry:
+    """一次检索的可复用结果；shown_ids 用于重复调用时恢复去重标记。"""
+
+    text: str
+    hits: int
+    shown_ids: tuple[int, ...] = ()
+
+
 @dataclass
 class RetrievalMemo:
-    """同一轮内的检索复用表。
+    """同一轮内的检索复用与去重表。
 
     一轮里文档集合不变（上传、删除是分钟级动作），同一查询重跑只是白花一次
-    embedding + ES + pgvector + rerank；跨轮不缓存，文档增删立即生效。
+    embedding + ES + pgvector + rerank；不同查询命中同一段时，正文也只发一次。
+    跨轮不缓存，文档增删立即生效。
     """
 
-    # 键由工具名、文档范围与归一化查询组成；值是上次给模型的正文与命中条数
-    results: dict[tuple[str, ...], tuple[str, int]] = field(default_factory=dict)
+    # 键由工具名、文档范围与归一化查询组成；值含正文、命中条数与本次展示过的切片
+    results: dict[tuple[str, ...], MemoEntry] = field(default_factory=dict)
+    # 已发给模型的切片 id：不同查询命中同一段时只保留第一次的正文
+    shown_hits: set[int] = field(default_factory=set)
 
-    def reuse(self, key: tuple[str, ...]) -> tuple[str, int] | None:
+    def reuse(self, key: tuple[str, ...]) -> MemoEntry | None:
         return self.results.get(key)
 
-    def remember(self, key: tuple[str, ...], text: str, hits: int) -> None:
-        self.results.setdefault(key, (text, hits))
+    def remember(
+        self, key: tuple[str, ...], text: str, hits: int, shown_ids: set[int] | None = None
+    ) -> None:
+        self.results.setdefault(key, MemoEntry(text, hits, tuple(shown_ids or ())))
 
 
-def _reused(cached: tuple[str, int]) -> tuple[str, str]:
+def _reused(cached: MemoEntry) -> tuple[str, str]:
     """重复调用直接返回上次结果：模型要的是证据，不是再等一次检索。"""
-    text, hits = cached
     note = "这次调用与之前完全相同，结果没有变化，已省略重复检索；换检索词或换文档才能拿到新证据"
-    return f"{text}\n\n（{note}）", f"重复调用，复用上次 {hits} 段"
+    return f"{cached.text}\n\n（{note}）", f"重复调用，复用上次 {cached.hits} 段"
 
 
 class SearchKnowledgeArgs(BaseModel):
@@ -165,18 +184,58 @@ async def _search_knowledge(scope: _ToolScope, query: str, limit: int) -> tuple[
     key = ("knowledge", sufficiency.normalize(query), str(limit))
     cached = scope.memo.reuse(key) if scope.memo is not None else None
     if cached is not None:
+        if scope.memo is not None:
+            scope.memo.shown_hits.update(cached.shown_ids)
         return _reused(cached)
     outcome = await search_documents(query, scope.doc_ids, limit=limit, follow_up=True)
     if scope.ledger is not None:
         scope.ledger.add(sufficiency.RetrievalFact(query=query, hits=len(outcome.hits)))
-    text = (
-        format_hits(outcome.hits, scope.citations, quality=quality_note(outcome))
-        if outcome.hits
-        else "没有命中任何切片"
-    )
+    before = set(scope.memo.shown_hits) if scope.memo is not None else set()
+    text, added = _search_text(scope, outcome)
     if scope.memo is not None:
-        scope.memo.remember(key, text, len(outcome.hits))
-    return text, outcome.summary
+        scope.memo.remember(key, text, len(outcome.hits), scope.memo.shown_hits - before)
+    return text, _summary(outcome, added)
+
+
+def _search_text(scope: _ToolScope, outcome: SearchOutcome) -> tuple[str, int]:
+    """检索结果正文：跳过已展示切片；全为旧证据时直接告诉模型不用再查。"""
+    if not outcome.hits:
+        return "没有命中任何切片", 0
+    note = "这次命中的切片都在前面展示过，不重复发送；直接使用已有证据作答。"
+    return _evidence_text(scope, outcome, repeat_note=note)
+
+
+def _evidence_text(
+    scope: _ToolScope,
+    outcome: SearchOutcome,
+    *,
+    lead: str = "",
+    repeat_note: str,
+) -> tuple[str, int]:
+    """按请求级去重表渲染证据；返回正文与本次新增的切片数。"""
+    shown = scope.memo.shown_hits if scope.memo is not None else None
+    before = len(shown) if shown is not None else 0
+    text = format_hits(
+        outcome.hits,
+        scope.citations,
+        quality=quality_note(outcome),
+        seen_ids=shown,
+    )
+    added = len(shown) - before if shown is not None else len(outcome.hits)
+    if added == 0:
+        text = repeat_note
+    elif lead:
+        text = f"{lead}{text}"
+    if outcome.follow_up:
+        text = f"{text}\n\n{FOLLOW_UP_HINT}"
+    return text, added
+
+
+def _summary(outcome: SearchOutcome, added: int) -> str:
+    """轨迹摘要：本次只新增一部分时把新增数说清，避免看起来像又拿了全量证据。"""
+    if added == len(outcome.hits):
+        return outcome.summary
+    return f"{outcome.summary}；本次新增 {added} 段"
 
 
 def _document_tool(scope: _ToolScope) -> BaseTool:
@@ -215,24 +274,33 @@ async def _search_in_document(scope: _ToolScope, row: Row, query: str) -> tuple[
     key = ("document", str(row.id), sufficiency.normalize(query))
     cached = scope.memo.reuse(key) if scope.memo is not None else None
     if cached is not None:
+        if scope.memo is not None:
+            scope.memo.shown_hits.update(cached.shown_ids)
         return _reused(cached)
     outcome = await search_documents(query, [str(row.id)], limit=6, follow_up=True)
     if scope.ledger is not None:
         scope.ledger.add(
             sufficiency.RetrievalFact(query=query, hits=len(outcome.hits), is_document_read=True)
         )
+    before = set(scope.memo.shown_hits) if scope.memo is not None else set()
     if outcome.hits:
-        text = (
-            f"《{row.name}》中与「{query}」最相关的段落：\n"
-            f"{format_hits(outcome.hits, scope.citations, quality=quality_note(outcome))}"
+        note = (
+            f"《{row.name}》中与「{query}」相关的段落都已展示过，不重复发送；直接使用已有证据作答。"
+        )
+        text, added = _evidence_text(
+            scope,
+            outcome,
+            lead=f"《{row.name}》中与「{query}」最相关的段落：\n",
+            repeat_note=note,
         )
     else:
+        added = 0
         text = (
             f"《{row.name}》里没有找到与「{query}」相关的段落；可以换实体名、关键术语或收尾词再试。"
         )
     if scope.memo is not None:
-        scope.memo.remember(key, text, len(outcome.hits))
-    return text, outcome.summary if outcome.hits else "没有匹配段落"
+        scope.memo.remember(key, text, len(outcome.hits), scope.memo.shown_hits - before)
+    return text, _summary(outcome, added) if outcome.hits else "没有匹配段落"
 
 
 def _whole_document(scope: _ToolScope, row: Row, markdown: str) -> tuple[str, str]:

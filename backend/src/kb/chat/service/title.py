@@ -42,12 +42,12 @@ def clean_title(raw: str) -> str:
     return line[: settings.title_max_chars].strip()
 
 
-async def generate_title(message: str) -> str | None:
-    """首问 → 标题；未配置模型或调用失败都返回 None，侧栏继续显示占位词。"""
+async def generate_title(message: str) -> tuple[str | None, dict]:
+    """首问 → 标题与本次模型用量；失败返回 (None, {})，侧栏继续显示占位词。"""
     if not message.strip():
-        return None
+        return None, {}
     if settings.llm_provider == "stub" or not settings.deepseek_api_key:
-        return None
+        return None, {}
     # 模型实例由 llm.chat_model 缓存，同一个配置复用连接池
     model = llm.chat_model(
         settings.title_model,
@@ -63,6 +63,7 @@ async def generate_title(message: str) -> str | None:
         )
     except Exception as exc:  # noqa: BLE001 - 标题是增强项，失败不能影响会话
         log.warning("会话标题生成失败：%s", exc)
-        return None
+        return None, {}
+    usage = llm.token_usage(reply)
     title = clean_title(text_of(reply))
-    return title if len(title) >= 2 else None
+    return (title if len(title) >= 2 else None), usage

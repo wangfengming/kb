@@ -261,19 +261,19 @@ async def _run_tools(
 
         started = time.perf_counter()
         call_id = str(call.get("id") or "tool")
+        shown_before = set(turn.memo.shown_hits)
         outcome = await tools.run(available.get(name), call["function"]["arguments"], call_id)
         step.detail = f"{args}\n{outcome.summary}"
         duration = elapsed_ms(started)
         step.finish(duration)
         if name in {"search_knowledge", "read_document"}:
             turn.retrieval_ms += duration
-        messages.append(
-            {
-                "role": "tool",
-                "tool_call_id": call_id,
-                "content": _fit_tool_text(messages, outcome.text),
-            }
-        )
+        fitted = _fit_tool_text(messages, outcome.text)
+        if fitted != outcome.text:
+            # 正文被截断时模型没看到完整证据，本次新标记的切片不能算已展示，
+            # 否则后续检索会误跳过这些切片。
+            turn.memo.shown_hits.intersection_update(shown_before)
+        messages.append({"role": "tool", "tool_call_id": call_id, "content": fitted})
         if name in {"web_search", "read_url"}:
             turn.decision.intent = "web"
         yield ChatEvent("trace", turn.trace.payload())

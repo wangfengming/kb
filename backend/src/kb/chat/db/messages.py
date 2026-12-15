@@ -73,6 +73,18 @@ async def add_assistant_message(
         await conn.execute(upsert_usage(conv_id, usage))
 
 
+async def add_usage(conv_id: str, usage: dict) -> None:
+    """只累加会话用量，不写消息；后台起名与记忆抽取用。
+
+    后台任务可能比会话删除晚结束，会话已不存在时直接跳过，不留下孤儿用量。
+    """
+    async with begin_conn() as conn:
+        exists = await conn.scalar(select(Conversation.id).where(Conversation.id == conv_id))
+        if exists is None:
+            return
+        await conn.execute(upsert_usage(conv_id, usage))
+
+
 def upsert_usage(conv_id: str, usage: dict) -> Insert:
     """会话累计用量累加；键名是供应商口径，列名是记账口径。续写路径也复用它。"""
     prompt = usage.get("prompt_tokens", 0)

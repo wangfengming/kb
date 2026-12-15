@@ -349,10 +349,26 @@ def _start_memory(conv_id: str, message: str, context: str) -> asyncio.Task[tupl
     """抽取与回答并发跑：不占回答时延，又能在收尾时把结果写进轨迹。"""
     if not settings.memory_enabled:
         return None
-    task = asyncio.create_task(memory_service.remember_turn(message, conv_id, context))
+    task = asyncio.create_task(_remember_and_record(conv_id, message, context))
     _background.add(task)
     task.add_done_callback(_remember_done)
     return task
+
+
+async def _remember_and_record(conv_id: str, message: str, context: str) -> tuple[int, int]:
+    """记忆抽取完成后把模型用量补进会话累计；记账失败不影响抽取结果。"""
+    usage: dict = {}
+    try:
+        added, updated, _ = await memory_service.remember_turn(
+            message, conv_id, context, usage_out=usage
+        )
+    finally:
+        # 抽取完成后写库失败也要记账：模型调用已经发生，用量不能随异常丢掉
+        try:
+            await usage_service.record(conv_id, usage)
+        except Exception as exc:  # noqa: BLE001 - 后台记账失败不能影响记忆落库
+            log.warning("记忆用量记账失败：%s", exc)
+    return added, updated
 
 
 def _settle_memory(task: asyncio.Task[tuple[int, int]] | None, trace: Trace) -> None:

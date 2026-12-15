@@ -92,9 +92,9 @@ def test_run_turns_unexpected_exception_into_text():
     assert outcome.summary == "工具异常"
 
 
-def _hit(text: str) -> Hit:
+def _hit(text: str, chunk_id: int = 1) -> Hit:
     return Hit(
-        id=1,
+        id=chunk_id,
         doc_id="doc-1",
         doc_name="西游记.txt",
         page=None,
@@ -138,6 +138,91 @@ def test_read_document_long_without_query_suggests_query(monkeypatch):
     text, _ = asyncio.run(tool.coroutine("西游记.txt"))
 
     assert "建议带 query" in text
+
+
+def test_search_knowledge_skips_chunks_already_shown(monkeypatch):
+    """不同查询命中同一段时只发一次正文，避免多轮检索重复灌上下文。"""
+
+    async def fake_search(query: str, doc_ids=None, *, limit=None, follow_up=False):
+        return SearchOutcome([_hit("同一段证据")], "命中 1 段", reranked=True)
+
+    monkeypatch.setattr(tools, "search_documents", fake_search)
+    citations = Citations()
+    tool = tools.build(citations, None, memo=tools.RetrievalMemo())["search_knowledge"]
+
+    first = asyncio.run(tool.coroutine("银角大王"))
+    second = asyncio.run(tool.coroutine("银角大王 结局"))
+
+    assert "同一段证据" in first[0]
+    assert "同一段证据" not in second[0]
+    assert "前面展示过" in second[0]
+    assert len(citations.items) == 1
+    assert "本次新增 0 段" in second[1]
+
+
+def test_exact_query_reuse_remarks_seen_chunks(monkeypatch):
+    """工具结果被截断回滚后，重复同一查询要恢复去重标记，不能永久丢掉。"""
+
+    async def fake_search(query: str, doc_ids=None, *, limit=None, follow_up=False):
+        return SearchOutcome([_hit("同一段证据")], "命中 1 段", reranked=True)
+
+    monkeypatch.setattr(tools, "search_documents", fake_search)
+    memo = tools.RetrievalMemo()
+    tool = tools.build(Citations(), None, memo=memo)["search_knowledge"]
+
+    asyncio.run(tool.coroutine("银角大王"))
+    assert memo.shown_hits == {1}
+
+    memo.shown_hits.clear()  # 模拟 agent 因正文截断回滚本次标记
+    _, summary = asyncio.run(tool.coroutine("银角大王"))
+
+    assert memo.shown_hits == {1}
+    assert "复用上次 1 段" in summary
+
+
+def test_search_knowledge_notes_follow_up_evidence(monkeypatch):
+    """已经补读到后文时明确告诉模型可以收尾，不再默认催它读整篇。"""
+
+    async def fake_search(query: str, doc_ids=None, *, limit=None, follow_up=False):
+        return SearchOutcome(
+            [_hit("装进葫芦", 1), _hit("老君收回", 2)],
+            "命中 2 段（rerank，补读后文 1 段）",
+            reranked=True,
+            follow_up=1,
+        )
+
+    monkeypatch.setattr(tools, "search_documents", fake_search)
+    tool = tools.build(Citations(), None, memo=tools.RetrievalMemo())["search_knowledge"]
+
+    text, summary = asyncio.run(tool.coroutine("银角大王 结局"))
+
+    assert "已经包含当前问题的最终结果" in text
+    assert "不要再为同一问题检索或读文档" in text
+    assert "补读后文 1 段" in summary
+
+
+def test_read_document_skips_chunks_already_shown(monkeypatch):
+    """按文档再查一次时，已由 search_knowledge 展示过的切片不再重复发送。"""
+    row = SimpleNamespace(id="doc-1", name="西游记.txt", markdown="开头" * 1000)
+
+    async def fake_find(name: str, doc_ids=None):
+        return row
+
+    async def fake_search(query: str, doc_ids=None, *, limit=None, follow_up=False):
+        return SearchOutcome([_hit("同一段证据")], "命中 1 段", reranked=True)
+
+    monkeypatch.setattr(tools.documents_db, "find_markdown_by_name", fake_find)
+    monkeypatch.setattr(tools, "search_documents", fake_search)
+    citations = Citations()
+    available = tools.build(citations, None, memo=tools.RetrievalMemo())
+
+    asyncio.run(available["search_knowledge"].coroutine("银角大王"))
+    text, summary = asyncio.run(available["read_document"].coroutine("西游记.txt", "银角大王 结局"))
+
+    assert "同一段证据" not in text
+    assert "不重复发送" in text
+    assert len(citations.items) == 1
+    assert "本次新增 0 段" in summary
 
 
 def _enable_web(monkeypatch, *, kb: bool) -> None:

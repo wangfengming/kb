@@ -324,8 +324,8 @@ def test_mapping_is_fresh_when_fields_match(monkeypatch):
 def test_generated_title_is_stored_before_indexing(monkeypatch):
     written: list[str] = []
 
-    async def fake_generate(message: str) -> str | None:
-        return "差旅报销标准"
+    async def fake_generate(message: str) -> tuple[str | None, dict]:
+        return "差旅报销标准", {}
 
     async def stored(conv_id: str, title: str) -> bool:
         return True
@@ -346,11 +346,40 @@ def test_generated_title_is_stored_before_indexing(monkeypatch):
     assert written == ["差旅报销标准"]
 
 
+def test_generated_title_records_model_usage(monkeypatch):
+    """起名是独立模型调用，用量也要进会话累计。"""
+    recorded: list[tuple[str, dict]] = []
+
+    async def fake_generate(message: str) -> tuple[str | None, dict]:
+        return "差旅报销标准", {"prompt_tokens": 10, "completion_tokens": 2}
+
+    async def fake_record(conv_id: str, usage: dict) -> None:
+        recorded.append((conv_id, usage))
+
+    async def stored(conv_id: str, title: str) -> bool:
+        return True
+
+    async def fake_index(*args: object, **kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr(conversations.title_service, "generate_title", fake_generate)
+    monkeypatch.setattr(conversations.usage_service, "record", fake_record)
+    monkeypatch.setattr(conversations_db, "set_generated_title", stored)
+    monkeypatch.setattr(conversation_index, "index_title", fake_index)
+
+    async def run() -> str | None:
+        return await conversations.start_title_generation("c1", "住宿标准是多少")
+
+    asyncio.run(run())
+
+    assert recorded == [("c1", {"prompt_tokens": 10, "completion_tokens": 2})]
+
+
 def test_generated_title_does_not_override_rename(monkeypatch):
     """用户改过名（CAS 没更新到）就不写索引，标题保持用户输入。"""
 
-    async def fake_generate(message: str) -> str | None:
-        return "起名结果"
+    async def fake_generate(message: str) -> tuple[str | None, dict]:
+        return "起名结果", {}
 
     async def kept(conv_id: str, title: str) -> bool:
         return False

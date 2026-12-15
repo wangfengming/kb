@@ -112,9 +112,14 @@ def test_kb_mode_hint_routes_facts_by_source():
     assert "最多三轮工具轮次" in MODE_HINTS["kb"]
 
 
-def test_kb_mode_hint_keeps_closure_query_domain_agnostic():
-    """收尾问题要再读一次文档，但线索词不能取自某一部作品：曾把一部小说的词表写进提示词。"""
+def test_kb_mode_hint_reads_document_only_when_search_misses_ending():
+    """没有补读或补读后仍没读到结局才读文档；首次检索就带收尾词，不先查裸实体。"""
     hint = MODE_HINTS["kb"]
+    assert "第一次 search_knowledge" in hint
+    assert "已经包含最终结果" in hint
+    assert "才用 read_document" in hint
+    assert "中间状态" in hint
+    assert "起点和终点" in hint
     assert "不要直接复用提问原句" in hint
     assert "收尾词" in hint
     for word in ("西游记", "收服", "宝物", "葫芦"):

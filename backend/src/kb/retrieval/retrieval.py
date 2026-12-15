@@ -174,11 +174,17 @@ async def search_knowledge(
     if not selected:
         return SearchOutcome([], "证据相关性不足")
     note = "rerank" if rerank_ok else "本地融合"
+    follow_up_added = 0
     if follow_up and _ENDING_QUERY.search(query):
-        selected, added = await _append_follow_up(engine, selected, context_limit)
-        if added:
-            note += f"，补读后文 {added} 段"
-    return SearchOutcome(selected, summary(selected, note, fallback), reranked=reranked)
+        selected, follow_up_added = await _append_follow_up(engine, selected, context_limit)
+        if follow_up_added:
+            note += f"，补读后文 {follow_up_added} 段"
+    return SearchOutcome(
+        selected,
+        summary(selected, note, fallback),
+        reranked=reranked,
+        follow_up=follow_up_added,
+    )
 
 
 async def _append_follow_up(

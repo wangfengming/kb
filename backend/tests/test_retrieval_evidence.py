@@ -56,6 +56,29 @@ def test_format_hits_keeps_full_chunk_text_for_citation_panel(monkeypatch):
     assert text not in rendered
 
 
+def test_format_hits_skips_seen_chunks_and_marks_only_shown():
+    """跨查询去重：已展示的切片不再发给模型，也不重复分配引用编号。"""
+    seen = {1}
+    citations = Citations()
+    text = format_hits([_hit(1, "a", "旧证据"), _hit(2, "a", "新证据")], citations, seen_ids=seen)
+
+    assert "旧证据" not in text
+    assert "新证据" in text
+    assert "与前文重复" in text
+    assert seen == {1, 2}
+    assert len(citations.items) == 1
+
+
+def test_format_hits_does_not_mark_budget_skipped_as_seen(monkeypatch):
+    """超预算没展示的切片不算已读，后续查询还可以补进来。"""
+    monkeypatch.setattr(settings, "tool_max_chars", 120)
+    seen: set[int] = set()
+
+    format_hits([_hit(1, "a", "x" * 100), _hit(2, "a", "y" * 100)], Citations(), seen_ids=seen)
+
+    assert seen == {1}
+
+
 def test_quality_note_reports_weak_and_strong_scores():
     """重排分是唯一可比的置信度：刚过门槛要提示偏弱，高分不额外制造犹豫。"""
     weak = quality_note(SearchOutcome([_hit(1, "a", score=0.32)], "命中 1 段", reranked=True))
@@ -121,6 +144,27 @@ def test_follow_up_runs_only_for_ending_questions(monkeypatch):
 
     asyncio.run(search_knowledge("银角大王 结局", query_vector=[0.1], reuse_vector=True))
     assert not calls
+
+
+def test_follow_up_count_is_exposed_on_outcome(monkeypatch):
+    """工具层要知道这次是否真的补读到了后文，才能决定还劝不劝模型读整篇。"""
+    _fake_search(monkeypatch, [_hit(i, "a") for i in range(1, 6)], [])
+
+    async def fake_rerank(query: str, candidates: list[Hit]):
+        return candidates, "", True
+
+    async def fake_follow_up(engine, hits, limit):
+        return hits, 1
+
+    monkeypatch.setattr(retrieval, "rerank", fake_rerank)
+    monkeypatch.setattr(retrieval, "_append_follow_up", fake_follow_up)
+
+    outcome = asyncio.run(
+        search_knowledge("银角大王 结局", query_vector=[0.1], reuse_vector=True, follow_up=True)
+    )
+
+    assert outcome.follow_up == 1
+    assert "补读后文 1 段" in outcome.summary
 
 
 def _fake_search(monkeypatch, keyword_hits, vector_hits):

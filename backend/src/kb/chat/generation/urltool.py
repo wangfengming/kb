@@ -108,7 +108,8 @@ async def fetch_page(url: str) -> tuple[str, str]:
     current, body, content_type = await _read_page(url)
     if "html" not in content_type and "xml" not in content_type:
         return current, body[:MAX_CHARS]
-    return _html_title(body) or current, await asyncio.to_thread(_html_text, body)
+    body_text: str = await asyncio.to_thread(_html_text, body)
+    return _html_title(body) or current, body_text
 
 
 async def _read_page(url: str) -> tuple[str, str, str]:

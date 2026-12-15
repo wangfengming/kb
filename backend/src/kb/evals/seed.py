@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import mimetypes
+import os
 import shutil
 import tempfile
 import uuid
@@ -98,12 +99,12 @@ async def _insert_record(path: Path, content_hash: str, suffix: str) -> str:
     """新建文档记录并落盘，返回 doc_id。"""
     doc_id = str(uuid.uuid4())
     await asyncio.to_thread(_store, path, content_hash, suffix)
-    size_bytes = (await asyncio.to_thread(path.stat)).st_size
+    file_stat: os.stat_result = await asyncio.to_thread(path.stat)
     await db.insert_document(
         doc_id=doc_id,
         name=path.name,
         mime=mimetypes.guess_type(path.name)[0] or "",
-        size_bytes=size_bytes,
+        size_bytes=file_stat.st_size,
         storage_key=content_hash + suffix,
         content_hash=content_hash,
         embedding_model=settings.embedding_model,

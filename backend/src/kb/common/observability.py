@@ -17,12 +17,15 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractContextManager, ExitStack, asynccontextmanager
 from functools import cache, wraps
 from types import TracebackType
-from typing import Any, Literal, ParamSpec, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Literal, ParamSpec, TypeVar, cast
 
 from langchain_core.runnables import RunnableConfig
 
 from kb.common.config import settings
 from kb.common.pii import redact_value
+
+if TYPE_CHECKING:
+    from langchain_core.callbacks import BaseCallbackHandler
 
 log = logging.getLogger(__name__)
 P = ParamSpec("P")
@@ -106,7 +109,7 @@ def client() -> Any | None:
 
 
 @cache
-def _handler() -> Any | None:
+def _handler() -> BaseCallbackHandler | None:
     """LangChain 回调；复用一份实例，内部按 run 维护状态。"""
     if client() is None:
         return None
@@ -285,6 +288,7 @@ def _wrapped_call[**P, R](
 
         @wraps(func)
         async def async_wrapper(*args: P.args, **kwargs: P.kwargs) -> Any:
+            # 协程分支上 R 的实际形态是 Awaitable，mypy 推不出来；下面两处 cast 只为告诉它
             return await cast("Callable[..., Awaitable[Any]]", target())(*args, **kwargs)
 
         return cast("Callable[P, R]", async_wrapper)
@@ -318,7 +322,24 @@ def _langfuse_wrapper[**P, R](
         return func
 
 
-_cached_wrapper = cache(_langfuse_wrapper)
+def _cached_wrapper[**P, R](
+    func: Callable[P, R],
+    name: str,
+    as_type: ObservedType,
+    capture_input: bool,
+    capture_output: bool,
+) -> Callable[P, R]:
+    """同一函数 + 同一观测参数只包一次，重复使用同一个 wrapper。"""
+    return _wrap_once((func, name, as_type, capture_input, capture_output))
+
+
+@cache
+def _wrap_once(
+    key: tuple[Callable[..., Any], str, ObservedType, bool, bool],
+) -> Callable[..., Any]:
+    """按定长元组缓存装饰结果：函数对象本身可哈希，同一调用点复用同一个 wrapper。"""
+    func, name, as_type, capture_input, capture_output = key
+    return _langfuse_wrapper(func, name, as_type, capture_input, capture_output)
 
 
 def mark_error(message: str) -> None:

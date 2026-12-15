@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import Any, Protocol, runtime_checkable
 
 from kb.common.config import settings
 from kb.common.utils.ir import Block, ParsedDoc, ParseError
@@ -180,10 +180,21 @@ def _parse_excel(path: Path, suffix: str) -> ParsedDoc:
 # ---------------------------------------------------------------- docling
 
 
+@runtime_checkable
 class _MarkdownTable(Protocol):
     """docling 的 table item 才实现这个导出方法。"""
 
     def export_to_markdown(self) -> str: ...
+
+
+def _table_markdown(item: Any) -> str:
+    """表格导出 markdown；不是表格或导出失败就退回纯文本内容。"""
+    if isinstance(item, _MarkdownTable):
+        try:
+            return item.export_to_markdown()
+        except Exception as exc:  # 单张表导出失败不能拖垮整篇解析，但表格内容会退化成纯文本
+            log.warning("表格导出失败，回退纯文本：%s", exc)
+    return getattr(item, "text", "")
 
 
 # docling 在一页只认出这么点字，基本是版面模型把整页正文判成了图片；
@@ -222,8 +233,9 @@ def _parse_docling(path: Path, suffix: str) -> ParsedDoc:
         raise ParseError(f"文档解析失败：{exc}") from exc
 
     doc = result.document
-    pages = getattr(doc, "pages", None)
-    parsed = ParsedDoc(page_count=len(pages) if pages else None)
+    # pages 是 dict[int, PageItem]；老版本或空文档可能拿不到，按未知页数处理
+    pages: dict[int, Any] = getattr(doc, "pages", None) or {}
+    parsed = ParsedDoc(page_count=len(pages) or None)
 
     for item, level in doc.iterate_items():
         label = str(getattr(item, "label", "")).lower()
@@ -232,12 +244,7 @@ def _parse_docling(path: Path, suffix: str) -> ParsedDoc:
             continue
 
         if label == "table":
-            try:
-                # table item 才有该方法，docling 的 item 类型标注没有收窄
-                text = cast(_MarkdownTable, item).export_to_markdown()
-            except Exception:
-                text = getattr(item, "text", "")
-            blocks = [Block(kind="table", text=text, page=page)]
+            blocks = [Block(kind="table", text=_table_markdown(item), page=page)]
         else:
             text = (getattr(item, "text", "") or "").strip()
             if not text:

@@ -62,7 +62,7 @@ async def _run(doc_id: str, row: Row) -> None:
         async with asyncio.timeout(settings.ingest_soft_timeout_s):
             parsed = await _parse(doc_id, row)
             phase = "切片"
-            chunks = await asyncio.to_thread(build_chunks, parsed.blocks, row.name)
+            chunks: list[Chunk] = await asyncio.to_thread(build_chunks, parsed.blocks, row.name)
             if not chunks:
                 raise ParseError("没有解析出可索引的内容")
             phase = "向量化"
@@ -121,7 +121,9 @@ async def _parse(doc_id: str, row: Row) -> ParsedDoc:
     await db.set_status(doc_id, row.version, "parsing", 10)
     try:
         async with asyncio.timeout(budget):
-            parsed = await asyncio.to_thread(parse_document, path, row.mime or "", row.name)
+            parsed: ParsedDoc = await asyncio.to_thread(
+                parse_document, path, row.mime or "", row.name
+            )
     except TimeoutError as exc:
         # 线程不能被强行终止，这里只是不再等它；进程退出前它会自己跑完
         label = f"{pages} 页" if pages is not None else "页数未知"

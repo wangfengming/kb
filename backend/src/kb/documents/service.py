@@ -166,10 +166,10 @@ async def create_from_upload(
     temp_path, size_bytes = await _write_temp(stream)
     try:
         # 页数与 100MB 级哈希都是阻塞调用，放线程里，别卡住事件循环；
-        # 用零参 lambda 传入：直接写 to_thread(fn, arg) 时部分检查器推不出 ParamSpec
-        pages = await asyncio.to_thread(lambda: count_pages(temp_path, suffix))
+        # 零参 lambda + 显式标注：to_thread 的 ParamSpec 与返回值，部分检查器推不出来
+        pages: int | None = await asyncio.to_thread(lambda: count_pages(temp_path, suffix))
         _check_pages(pages, suffix)
-        content_hash = await asyncio.to_thread(lambda: storage.digest(temp_path))
+        content_hash: str = await asyncio.to_thread(lambda: storage.digest(temp_path))
         existing = await db.find_by_hash(content_hash)
         if existing is not None:
             # 上次可能停在 pending/failed（登记后入队失败、任务被丢弃）：补投一次

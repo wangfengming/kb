@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 
 from kb import providers
 from kb.chat.api import router as chat_router
-from kb.chat.db import conversation_index
+from kb.chat.db import conversation_index, message_index
 from kb.common import api as common_api
 from kb.common import es, observability
 from kb.common.capabilities import log_capabilities
@@ -32,6 +32,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await wait_for_db()
     await es_index.ensure_index()
     await conversation_index.ensure_index()
+    await message_index.ensure_index()
     app.state.redis = await create_redis()
     try:
         yield

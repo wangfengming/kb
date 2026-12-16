@@ -58,8 +58,12 @@ def _clean_standalone(raw: str, original: str, is_question: bool) -> str:
 
 
 def _allow_tools(decision: Decision) -> bool:
-    """agentic：kb/web 都给工具，查不查、查几次交给模型；闲聊不给。"""
-    return decision.intent != "chat"
+    """agentic：三种意图都给工具，查不查、查几次交给模型。
+
+    闲聊也给，但只有 search_history：「上次说的那个」常常被判成 chat，
+    没有历史检索就答不出来。
+    """
+    return True
 
 
 def _memory_candidate(

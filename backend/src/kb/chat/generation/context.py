@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 
 from kb import providers
 from kb.chat.db import conversations as conversations_db
@@ -12,6 +13,10 @@ from kb.common.config import settings
 
 log = logging.getLogger(__name__)
 
+# 摘要输入里单条消息的防爆上限：正常消息全量进摘要，只有用户粘长文、模型吐超长回答时
+# 才切，避免一条消息吃掉整个输入预算。压缩取数和真实 prompt 用同一个值，预算才算得准
+SUMMARY_LINE_CHARS = 8000
+
 
 def history_token_budget(summary: str) -> int:
     """历史预算只随摘要变化：证据多少不再移动历史窗口，前缀缓存才稳定。"""
@@ -19,10 +24,51 @@ def history_token_budget(summary: str) -> int:
     return max(800, budget)
 
 
-async def maybe_summarize(
+def compression_source(
+    rows: list, tail_tokens: int, low_watermark: int, budget_tokens: int
+) -> list:
+    """从最早的消息开始吃，吃到上下文回落到低水位；单次输入不超过 token 预算。
+
+    每次只压固定条数的话，水位线一碰就要再压一次，旧摘要会被反复整体重写，
+    早期细节按重写次数衰减。一次压到低水位，才能把重写次数降到「每几十轮一次」。
+    按 token 而不是字符算预算：同一段代码的字符数约是 token 数的 4 倍，中文约 1 倍，
+    用字符做预算会让代码类会话的容量凭空缩水四分之三。
+    吃不下（单次输入超预算）就停在预算处，剩下的等下次触发再压。
+    """
+    remaining = tail_tokens + sum(estimate_tokens(str(row.content)) for row in rows)
+    picked: list = []
+    used = 0
+    for row in rows:
+        if remaining <= low_watermark:
+            break
+        body = str(row.content)
+        cost = estimate_tokens(body[:SUMMARY_LINE_CHARS])
+        if picked and used + cost > budget_tokens:
+            break
+        picked.append(row)
+        used += cost
+        remaining -= estimate_tokens(body)
+    return picked
+
+
+@dataclass(frozen=True)
+class Compaction:
+    """一次压缩的取数计划：要压哪些消息、它们占多少上下文。
+
+    取计划与执行分开，是为了让调用方在慢调用之前先把「压缩中」推给前端：
+    一次从 128k 压到 16k 要几十秒，不给反馈界面看起来像卡死。
+    """
+
+    conv_id: str
+    rows: list
+    upto: int
+    tokens: int
+
+
+async def plan_compaction(
     conv_id: str, summary: str, upto: int, memory_text: str
-) -> tuple[str, int]:
-    """未摘要历史达到 token 高水位时生成滚动摘要；失败保留旧摘要。
+) -> Compaction | None:
+    """未摘要历史达到 token 高水位时选出要压缩的消息；None 表示本轮不用压。
 
     memory_text（记忆块渲染出来的那段）与摘要一样压缩不掉，但确实占上下文，所以计入触发判断——
     界面上的「距下次压缩」才和这里同口径。
@@ -33,7 +79,7 @@ async def maybe_summarize(
     # 写成 len - keep_recent 而不是 rows[:-keep_recent]：后者在 keep_recent=0 时是 rows[:0]
     source = rows[: len(rows) - keep_recent] if len(rows) > keep_recent else []
     if not source:
-        return summary, upto
+        return None
     projected = (
         estimate_tokens(summary)
         + estimate_tokens(memory_text)
@@ -47,27 +93,54 @@ async def maybe_summarize(
         and projected < settings.context_hard_ceiling_tokens
         and turns < settings.summary_min_new_turns
     ):
-        return summary, upto
+        return None
     # 只按 token 触发：短对话攒满消息条数也不值得多花一次摘要调用
     if not saturated and projected < settings.context_high_watermark_tokens:
-        return summary, upto
-    source = source[: settings.summary_source_messages]
-    text = await _summarize(summary, source)
+        return None
+    tail_tokens = sum(estimate_tokens(str(row.content)) for row in rows[len(source) :])
+    source = compression_source(
+        source,
+        tail_tokens,
+        settings.context_low_watermark_tokens,
+        settings.summary_input_tokens,
+    )
+    if not source:
+        return None
+    tokens = sum(estimate_tokens(str(row.content)) for row in source)
+    return Compaction(conv_id, source, upto, tokens)
+
+
+async def run_compaction(plan: Compaction, summary: str) -> tuple[str, int]:
+    """执行压缩；模型不可用或落库失败时返回旧摘要与旧水位，由调用方标记失败。"""
+    text = await _summarize(summary, plan.rows)
     if not text:
-        return summary, upto
-    next_upto = int(source[-1].id)
+        return summary, plan.upto
+    next_upto = int(plan.rows[-1].id)
     try:
-        await conversations_db.save_summary_state(conv_id, text, next_upto)
+        await conversations_db.save_summary_state(plan.conv_id, text, next_upto)
     except Exception as exc:  # noqa: BLE001 - 摘要失败不影响本轮回答
         log.warning("会话摘要落库失败：%s", exc)
-        return summary, upto
+        return summary, plan.upto
     return text, next_upto
+
+
+def running_detail(plan: Compaction) -> str:
+    """压缩开始时的轨迹文案。"""
+    return f"把最早的 {len(plan.rows)} 条消息（约 {plan.tokens} tokens）压成摘要…"
+
+
+def result_detail(plan: Compaction, summary: str, compressed: str) -> str:
+    """压缩结束时的轨迹文案；没压成（返回旧摘要）时如实说，不显示成已压缩。"""
+    if compressed == summary:
+        return "摘要模型不可用，本轮继续使用旧摘要"
+    return f"压缩 {len(plan.rows)} 条消息（约 {plan.tokens} tokens）→ {len(compressed)} 字摘要"
 
 
 async def _summarize(summary: str, rows: list) -> str:
     """调用小模型压缩旧消息；失败时用有界本地摘要兜底。"""
     lines = [
-        f"{'用户' if row.role == 'user' else '助手'}：{str(row.content)[:600]}" for row in rows
+        f"{'用户' if row.role == 'user' else '助手'}：{str(row.content)[:SUMMARY_LINE_CHARS]}"
+        for row in rows
     ]
     prompt = SUMMARY_PROMPT.format(
         max_chars=settings.summary_max_chars,

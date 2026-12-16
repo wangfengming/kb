@@ -77,6 +77,9 @@ class Turn:
     allow_tools: bool = True
     history_tokens: int = MAX_HISTORY_TOKENS
     conversation_summary: str = ""
+    # 历史检索的作用域：本会话只搜摘要水位之前，跨会话排除本会话
+    conv_id: str = ""
+    summary_upto: int = 0
     memory_block: str = ""
     reply: Reply = field(default_factory=Reply)
     llm_ms: int = 0
@@ -87,7 +90,14 @@ class Turn:
 
 async def stream(turn: Turn) -> AsyncIterator[ChatEvent]:
     """循环到模型给出回答或达到步数上限；最后一步强制不带工具，保证收敛。"""
-    available = tools.build(turn.citations, turn.request.doc_ids, turn.ledger, turn.memo)
+    available = tools.build(
+        turn.citations,
+        turn.request.doc_ids,
+        turn.ledger,
+        turn.memo,
+        conv_id=turn.conv_id,
+        summary_upto=turn.summary_upto,
+    )
     messages = await _seed_messages(turn, available)
     if turn.trace.steps:
         yield ChatEvent("trace", turn.trace.payload())

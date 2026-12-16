@@ -9,8 +9,7 @@ from langchain_core.messages import AIMessage
 from kb.chat.db import conversation_index
 from kb.chat.db import conversations as conversations_db
 from kb.chat.service import conversations
-from kb.chat.service.chat import _finished_title, _late_title
-from kb.chat.service.title import clean_title, generate_title
+from kb.chat.service.title import clean_title, finished_title, generate_title, late_title
 from kb.common.config import settings
 from kb.providers import llm
 
@@ -97,7 +96,7 @@ def test_finished_title_reads_only_completed_tasks():
         ready = asyncio.create_task(asyncio.sleep(0, result="差旅报销标准"))
         pending = asyncio.create_task(asyncio.sleep(10))
         await asyncio.sleep(0.01)
-        result = (_finished_title(ready), _finished_title(pending))
+        result = (finished_title(ready), finished_title(pending))
         pending.cancel()
         try:
             await pending
@@ -115,7 +114,7 @@ def test_finished_title_ignores_failed_task():
     async def run() -> str | None:
         task = asyncio.create_task(boom())
         await asyncio.sleep(0.01)
-        return _finished_title(task)
+        return finished_title(task)
 
     assert asyncio.run(run()) is None
 
@@ -123,7 +122,7 @@ def test_finished_title_ignores_failed_task():
 def test_late_title_returns_when_task_finishes_in_time():
     async def run() -> str | None:
         task = asyncio.create_task(asyncio.sleep(0.01, result="差旅报销标准"))
-        return await _late_title(task)
+        return await late_title(task)
 
     assert asyncio.run(run()) == "差旅报销标准"
 
@@ -134,7 +133,7 @@ def test_late_title_gives_up_but_leaves_task_running(monkeypatch):
 
     async def run() -> tuple[str | None, bool]:
         task = asyncio.create_task(asyncio.sleep(10, result="太慢了"))
-        result = await _late_title(task)
+        result = await late_title(task)
         alive = not task.cancelled()
         task.cancel()
         try:
@@ -151,6 +150,6 @@ def test_late_title_swallows_task_errors():
         raise RuntimeError("起名失败")
 
     async def run() -> str | None:
-        return await _late_title(asyncio.create_task(boom()))
+        return await late_title(asyncio.create_task(boom()))
 
     assert asyncio.run(run()) is None

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from functools import partial
 
 from langchain_core.messages import BaseMessage
@@ -19,8 +19,9 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.engine import Row
 
 from kb import providers
-from kb.chat.generation import sufficiency, urltool
+from kb.chat.generation import history_tool, sufficiency, urltool
 from kb.chat.generation.evidence import Citations, format_hits, quality_note
+from kb.chat.generation.memo import RetrievalMemo, reused
 from kb.common import observability
 from kb.common.cache import TTLCache
 from kb.common.config import settings
@@ -37,6 +38,7 @@ TOOL_LABELS = {
     "read_document": "读取文档",
     "web_search": "联网搜索",
     "read_url": "读取链接",
+    "search_history": "搜索历史会话",
 }
 
 FOLLOW_UP_HINT = (
@@ -65,44 +67,6 @@ class ToolOutcome:
 
     text: str
     summary: str
-
-
-@dataclass(frozen=True)
-class MemoEntry:
-    """一次检索的可复用结果；shown_ids 用于重复调用时恢复去重标记。"""
-
-    text: str
-    hits: int
-    shown_ids: tuple[int, ...] = ()
-
-
-@dataclass
-class RetrievalMemo:
-    """同一轮内的检索复用与去重表。
-
-    一轮里文档集合不变（上传、删除是分钟级动作），同一查询重跑只是白花一次
-    embedding + ES + pgvector + rerank；不同查询命中同一段时，正文也只发一次。
-    跨轮不缓存，文档增删立即生效。
-    """
-
-    # 键由工具名、文档范围与归一化查询组成；值含正文、命中条数与本次展示过的切片
-    results: dict[tuple[str, ...], MemoEntry] = field(default_factory=dict)
-    # 已发给模型的切片 id：不同查询命中同一段时只保留第一次的正文
-    shown_hits: set[int] = field(default_factory=set)
-
-    def reuse(self, key: tuple[str, ...]) -> MemoEntry | None:
-        return self.results.get(key)
-
-    def remember(
-        self, key: tuple[str, ...], text: str, hits: int, shown_ids: set[int] | None = None
-    ) -> None:
-        self.results.setdefault(key, MemoEntry(text, hits, tuple(shown_ids or ())))
-
-
-def _reused(cached: MemoEntry) -> tuple[str, str]:
-    """重复调用直接返回上次结果：模型要的是证据，不是再等一次检索。"""
-    note = "这次调用与之前完全相同，结果没有变化，已省略重复检索；换检索词或换文档才能拿到新证据"
-    return f"{cached.text}\n\n（{note}）", f"重复调用，复用上次 {cached.hits} 段"
 
 
 class SearchKnowledgeArgs(BaseModel):
@@ -143,14 +107,18 @@ def build(
     doc_ids: list[str] | None,
     ledger: sufficiency.RetrievalLedger | None = None,
     memo: RetrievalMemo | None = None,
+    *,
+    conv_id: str = "",
+    summary_upto: int = 0,
 ) -> dict[str, BaseTool]:
     """按本轮请求构造工具：引用编号、文档过滤与检索流水都是请求级状态。"""
-    scope = _ToolScope(citations, doc_ids, ledger, memo)
+    scope = _ToolScope(citations, doc_ids, ledger, memo, conv_id, summary_upto)
     return {
         "search_knowledge": _knowledge_tool(scope),
         "read_document": _document_tool(scope),
         "web_search": _web_tool(citations),
         "read_url": _url_tool(citations),
+        "search_history": history_tool.build(conv_id, summary_upto),
     }
 
 
@@ -162,6 +130,9 @@ class _ToolScope:
     doc_ids: list[str] | None
     ledger: sufficiency.RetrievalLedger | None = None
     memo: RetrievalMemo | None = None
+    # 历史检索的作用域：本会话只搜摘要水位之前，跨会话排除本会话
+    conv_id: str = ""
+    summary_upto: int = 0
 
 
 def _knowledge_tool(scope: _ToolScope) -> BaseTool:
@@ -186,7 +157,7 @@ async def _search_knowledge(scope: _ToolScope, query: str, limit: int) -> tuple[
     if cached is not None:
         if scope.memo is not None:
             scope.memo.shown_hits.update(cached.shown_ids)
-        return _reused(cached)
+        return reused(cached)
     outcome = await search_documents(query, scope.doc_ids, limit=limit, follow_up=True)
     if scope.ledger is not None:
         scope.ledger.add(sufficiency.RetrievalFact(query=query, hits=len(outcome.hits)))
@@ -276,7 +247,7 @@ async def _search_in_document(scope: _ToolScope, row: Row, query: str) -> tuple[
     if cached is not None:
         if scope.memo is not None:
             scope.memo.shown_hits.update(cached.shown_ids)
-        return _reused(cached)
+        return reused(cached)
     outcome = await search_documents(query, [str(row.id)], limit=6, follow_up=True)
     if scope.ledger is not None:
         scope.ledger.add(

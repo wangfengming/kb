@@ -283,9 +283,10 @@ def web_allowed(web_mode: str) -> bool:
 def tool_names(intent: str, web_mode: str) -> list[str]:
     """意图决定给模型哪些工具；kb 先查库，允许联网时再补 web_search。"""
     if intent == "chat":
-        return []
+        # 闲聊里同样会出现「上次说的那个」：只给历史检索，不给知识库与联网
+        return ["search_history"]
     if intent == "kb":
-        names = ["search_knowledge", "read_document"]
+        names = ["search_knowledge", "read_document", "search_history"]
         # KB-first：库内没命中时允许补查；关掉则完全禁止 kb 出网
         if settings.kb_web_search_enabled and web_allowed(web_mode):
             names.append("web_search")

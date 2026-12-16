@@ -18,7 +18,8 @@ from kb.chat.generation import agent, citation_check
 from kb.chat.generation import context as context_service
 from kb.chat.generation import intent as intent_service
 from kb.chat.generation.evidence import Citations
-from kb.chat.service import continuation, conversations
+from kb.chat.service import compaction, continuation, conversations
+from kb.chat.service import title as title_service
 from kb.chat.service import usage as usage_service
 from kb.chat.service.decisions import (
     _allow_tools,
@@ -91,9 +92,11 @@ async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
     # 这里先按上一轮结束时的集合估一次上下文占用，给下面的压缩判断用。
     memory_map = await _memory_map() if not greeting else {}
     memory_text = _memory_block(memory_ids, memory_map or {})
-    conversation_summary, summary_upto = await context_service.maybe_summarize(
-        conv_id, summary, summary_upto, memory_text
-    )
+    # 压缩是生成前的同步慢调用（可到几十秒）：先推一条 running 轨迹再压，别让界面只剩光标
+    compacted = compaction.CompactedTurn(summary, summary_upto)
+    async for event in compaction.stream_compaction(compacted, conv_id, memory_text, trace):
+        yield event
+    conversation_summary, summary_upto = compacted.summary, compacted.upto
     history = await db.load_history(conv_id, after_id=summary_upto, before_id=user_message_id)
     user_context = format_user_context(history)
 
@@ -179,6 +182,8 @@ async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
             allow_tools=_allow_tools(decision),
             history_tokens=context_service.history_token_budget(conversation_summary),
             conversation_summary=conversation_summary,
+            conv_id=conv_id,
+            summary_upto=summary_upto,
             memory_block=memory_block,
         )
         # 进入落库之后不再补写「已停止」：取消刚好落在写入中间时，宁可少一条也不能写重
@@ -214,13 +219,15 @@ async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
                     yield ChatEvent("usage", snapshot)
             except Exception as exc:  # noqa: BLE001 - 记账失败不影响本轮回答
                 log.warning("会话用量读取失败：%s", exc)
-            generated_title = _finished_title(title_task) if title_task is not None else None
+            generated_title = (
+                title_service.finished_title(title_task) if title_task is not None else None
+            )
             if generated_title:
                 yield ChatEvent("title", {"conversation_id": conv_id, "title": generated_title})
             yield ChatEvent("done", {"conversation_id": conv_id, "content": content})
             # done 之后最多再等一小段：起名比回答慢时补推一次，侧栏不必等用户刷新
             if title_task is not None and not generated_title:
-                late_title = await _late_title(title_task)
+                late_title = await title_service.late_title(title_task)
                 if late_title:
                     yield ChatEvent("title", {"conversation_id": conv_id, "title": late_title})
         except asyncio.CancelledError:
@@ -237,28 +244,6 @@ async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
         yield ChatEvent("error", {"message": str(exc)})
     finally:
         span.close()
-
-
-def _finished_title(task: asyncio.Task[str | None]) -> str | None:
-    """done 之前只读已完成的任务；没赶上的交给 `_late_title` 补推。"""
-    if not task.done() or task.cancelled():
-        return None
-    if task.exception() is not None:
-        return None
-    return task.result()
-
-
-async def _late_title(task: asyncio.Task[str | None]) -> str | None:
-    """done 之后再等一小段，把迟到的起名结果补推给前端；超时就留给列表刷新。
-
-    shield 包住任务：客户端在等待期间断开，标题仍然会落库。
-    """
-    try:
-        return await asyncio.wait_for(asyncio.shield(task), timeout=settings.title_late_wait_s)
-    except TimeoutError:
-        return None
-    except Exception:  # noqa: BLE001 - 任务异常已由 done callback 记日志
-        return None
 
 
 def _span_metadata(request: ChatRequest, route: str) -> dict:

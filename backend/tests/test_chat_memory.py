@@ -6,9 +6,24 @@ import pytest
 from kb.chat.generation import context
 from kb.chat.generation.intent import IntentResult
 from kb.chat.service import chat as service
-from kb.chat.utils import Decision, Trace, format_user_context
+from kb.chat.utils import ChatEvent, ChatRequest, Decision, Trace, format_user_context, tool_names
 from kb.common.config import settings
 from kb.memory.service import Memory
+
+
+async def _summarize_once(
+    conv_id: str, summary: str, upto: int, memory_text: str
+) -> tuple[str, int]:
+    """与生产同一条路径：先取计划再执行，不需要压时原样返回。"""
+    plan = await context.plan_compaction(conv_id, summary, upto, memory_text)
+    if plan is None:
+        return summary, upto
+    return await context.run_compaction(plan, summary)
+
+
+async def _collect(events):
+    """把流式事件收成列表，便于按顺序断言。"""
+    return [event async for event in events]
 
 
 def test_rule_decision_short_circuits_greeting_and_url(monkeypatch):
@@ -89,11 +104,13 @@ def _intent(multi_hop: bool) -> IntentResult:
     )
 
 
-def test_allow_tools_is_decided_by_intent_only():
-    """agentic 下不再用“有没有命中 / multi_hop”关工具，查不查交给模型。"""
+def test_allow_tools_is_always_on_but_chat_only_gets_history():
+    """agentic 下工具全开；闲聊只有历史检索，既不能查库也不能联网。"""
     assert service._allow_tools(Decision("kb", "内部资料", 0.9))
     assert service._allow_tools(Decision("web", "联网", 1.0))
-    assert not service._allow_tools(Decision("chat", "闲聊", 0.9))
+    assert service._allow_tools(Decision("chat", "闲聊", 0.9))
+    assert tool_names("chat", "auto") == ["search_history"]
+    assert "search_knowledge" not in tool_names("chat", "auto")
 
 
 def test_memory_candidate_prefers_semantic_flag():
@@ -145,7 +162,8 @@ def test_maybe_summarize_triggers_on_token_watermark(monkeypatch):
     monkeypatch.setattr(context.db, "load_retained_messages", fake_load)
     monkeypatch.setattr(context.conversations_db, "save_summary_state", fake_save)
     monkeypatch.setattr(context.providers, "complete_text", fake_text)
-    monkeypatch.setattr(settings, "summary_source_messages", 5)
+    # 压到低水位为止：尾部 2 条（800）+ 前 4 条（1600）刚好落到 800
+    monkeypatch.setattr(settings, "context_low_watermark_tokens", 800)
     monkeypatch.setattr(settings, "context_high_watermark_tokens", 10)
     monkeypatch.setattr(settings, "context_hard_ceiling_tokens", 10_000)
     monkeypatch.setattr(settings, "summary_min_new_turns", 1)
@@ -153,7 +171,7 @@ def test_maybe_summarize_triggers_on_token_watermark(monkeypatch):
     monkeypatch.setattr(settings, "context_target_tokens", 100)
     monkeypatch.setattr(settings, "summary_max_chars", 100)
 
-    result, upto = asyncio.run(context.maybe_summarize("conv", "", 0, ""))
+    result, upto = asyncio.run(_summarize_once("conv", "", 0, ""))
     assert result == "较早对话的摘要"
     # 最近 2 条保留原文，进入摘要的最后一条是 id=4
     assert upto == 4
@@ -178,7 +196,7 @@ def test_maybe_summarize_ignores_many_short_turns(monkeypatch):
     monkeypatch.setattr(settings, "summary_min_new_turns", 1)
     monkeypatch.setattr(settings, "summary_raw_tail_turns", 1)
 
-    result, upto = asyncio.run(context.maybe_summarize("conv", "", 0, ""))
+    result, upto = asyncio.run(_summarize_once("conv", "", 0, ""))
 
     assert (result, upto) == ("", 0)
     assert saved == {}
@@ -206,17 +224,53 @@ def test_maybe_summarize_fires_when_retained_window_is_saturated(monkeypatch):
     monkeypatch.setattr(context.providers, "complete_text", fake_text)
     monkeypatch.setattr(settings, "summary_raw_tail_turns", 2)
     monkeypatch.setattr(settings, "summary_min_new_turns", 99)
-    monkeypatch.setattr(settings, "summary_source_messages", 20)
+    monkeypatch.setattr(settings, "context_low_watermark_tokens", 4)
     monkeypatch.setattr(settings, "summary_max_chars", 100)
     # token 远低于水位：不靠"窗口读满"这条规则就不会触发
     monkeypatch.setattr(settings, "context_high_watermark_tokens", 10**9)
     monkeypatch.setattr(settings, "context_hard_ceiling_tokens", 10**9)
 
-    result, upto = asyncio.run(context.maybe_summarize("conv", "", 0, ""))
+    result, upto = asyncio.run(_summarize_once("conv", "", 0, ""))
 
     assert result == "较早对话的摘要"
-    # 压掉的是窗口最前面的 20 条
-    assert upto == 20
+    # 短消息也要压到低水位：尾部 4 条留下，其余全部压掉
+    assert upto == context.db.HISTORY_LIMIT - 4
+
+
+def test_maybe_summarize_stops_at_input_budget(monkeypatch):
+    """单次摘要输入有上限：长消息吃到预算就停，剩下的等下次触发再压。"""
+    rows = [
+        SimpleNamespace(id=index, role="user" if index % 2 else "assistant", content="长" * 1000)
+        for index in range(1, 11)
+    ]
+
+    async def fake_load(conv_id: str, upto: int):
+        return rows
+
+    saved: dict[str, object] = {}
+
+    async def fake_save(conv_id: str, summary: str, upto: int) -> None:
+        saved.update({"summary": summary, "upto": upto})
+
+    async def fake_text(prompt: str, model: str | None = None, max_tokens: int = 128) -> str:
+        return "较早对话的摘要"
+
+    monkeypatch.setattr(context.db, "load_retained_messages", fake_load)
+    monkeypatch.setattr(context.conversations_db, "save_summary_state", fake_save)
+    monkeypatch.setattr(context.providers, "complete_text", fake_text)
+    monkeypatch.setattr(settings, "context_high_watermark_tokens", 10)
+    monkeypatch.setattr(settings, "context_low_watermark_tokens", 1)
+    monkeypatch.setattr(settings, "summary_raw_tail_turns", 0)
+    monkeypatch.setattr(settings, "summary_min_new_turns", 1)
+    # 每条 1000 token 进摘要，预算 1500 只放得下一条
+    monkeypatch.setattr(settings, "summary_input_tokens", 1500)
+    monkeypatch.setattr(settings, "summary_max_chars", 100)
+
+    result, upto = asyncio.run(_summarize_once("conv", "", 0, ""))
+
+    assert result == "较早对话的摘要"
+    assert upto == 1
+    assert saved["upto"] == 1
 
 
 def test_maybe_summarize_counts_memory_block(monkeypatch):
@@ -242,17 +296,17 @@ def test_maybe_summarize_counts_memory_block(monkeypatch):
     # 尾部 0 轮也要能压：rows[:-0] 会切成空列表，是这类边界最容易踩的写法
     monkeypatch.setattr(settings, "summary_raw_tail_turns", 0)
     monkeypatch.setattr(settings, "summary_min_new_turns", 1)
-    monkeypatch.setattr(settings, "summary_source_messages", 10)
+    monkeypatch.setattr(settings, "context_low_watermark_tokens", 0)
     monkeypatch.setattr(settings, "summary_max_chars", 100)
     monkeypatch.setattr(settings, "context_high_watermark_tokens", 50)
     monkeypatch.setattr(settings, "context_hard_ceiling_tokens", 10_000)
     monkeypatch.setattr(settings, "context_target_tokens", 100)
 
     # 对话本身只有 4 个字，够不上 50，不该触发
-    assert asyncio.run(context.maybe_summarize("conv", "", 0, "")) == ("", 0)
+    assert asyncio.run(_summarize_once("conv", "", 0, "")) == ("", 0)
     assert saved == {}
 
-    result, upto = asyncio.run(context.maybe_summarize("conv", "", 0, "记忆" * 50))
+    result, upto = asyncio.run(_summarize_once("conv", "", 0, "记忆" * 50))
     assert result == "较早对话的摘要"
     assert upto == 4
 
@@ -441,3 +495,61 @@ def test_remember_records_usage_even_when_write_fails(monkeypatch):
     with pytest.raises(RuntimeError):
         asyncio.run(service._remember_and_record("c1", "问题", "上下文"))
     assert recorded == [("c1", {"prompt_tokens": 10, "completion_tokens": 3})]
+
+
+def test_compaction_emits_running_trace_step(monkeypatch):
+    """压缩是生成前的同步慢调用：先推 running 轨迹，结束再补压了多少。"""
+
+    async def ensure_conversation(*_args, **_kwargs):
+        return "c1", False
+
+    async def load_state(_conv_id: str):
+        return "旧摘要", 99, []
+
+    async def fake_plan(*_args, **_kwargs):
+        rows = [SimpleNamespace(id=100), SimpleNamespace(id=101)]
+        return context.Compaction("c1", rows, 99, 1234)
+
+    async def fake_run(_plan, _summary: str):
+        return "新摘要", 101
+
+    async def load_history(*_args, **_kwargs):
+        return []
+
+    async def add_user_message(*_args, **_kwargs):
+        return 9
+
+    async def fake_stream(turn):
+        turn.reply.parts.append("好的")
+        turn.usage["total_tokens"] = 1
+        if False:
+            yield ChatEvent("token", {"text": ""})
+
+    async def persist(*_args, **_kwargs):
+        return None
+
+    async def snapshot(_conv_id: str):
+        return None
+
+    monkeypatch.setattr(service.conversations, "ensure_conversation", ensure_conversation)
+    monkeypatch.setattr(service.conversations_db, "load_context_state", load_state)
+    monkeypatch.setattr(service.context_service, "plan_compaction", fake_plan)
+    monkeypatch.setattr(service.context_service, "run_compaction", fake_run)
+    monkeypatch.setattr(service.db, "load_history", load_history)
+    monkeypatch.setattr(service.db, "add_user_message", add_user_message)
+    monkeypatch.setattr(service.agent, "stream", fake_stream)
+    monkeypatch.setattr(service, "persist_turn", persist)
+    monkeypatch.setattr(service.usage_service, "snapshot", snapshot)
+
+    events = asyncio.run(_collect(service.stream_reply(ChatRequest(message="你好"))))
+
+    traces = [event.payload for event in events if event.kind == "trace"]
+    # 第一条 trace 在压缩之前就推出去：界面能立刻显示「压缩中」，不用干等几十秒
+    assert events[1].kind == "trace"
+    assert traces[0]["steps"][0]["title"] == "压缩上下文"
+    assert traces[0]["steps"][0]["running"] is True
+    # 压缩结束后同一轮再推的 trace 里，这一步已收尾并带上统计
+    step = traces[-1]["steps"][0]
+    assert step["running"] is False
+    assert "2 条" in step["detail"]
+    assert "1234 tokens" in step["detail"]

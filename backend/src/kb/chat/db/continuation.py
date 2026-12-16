@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from sqlalchemy import func, select, update
 
+from kb.chat.db import message_index
 from kb.chat.db.messages import upsert_usage
 from kb.chat.models import Message
 from kb.common.db import begin_conn, get_conn
@@ -108,7 +109,11 @@ async def append_answer(
             values["stopped"] = False
         await conn.execute(update(Message).where(Message.id == message_id).values(**values))
         await conn.execute(upsert_usage(str(row.conversation_id), usage))
-        return True
+        conv_id = str(row.conversation_id)
+        content = values["content"]
+    # 续写改的是同一条消息的正文：索引不跟着更新的话，搜到的还是半截回答
+    await message_index.index_message(conv_id, message_id, "assistant", str(content))
+    return True
 
 
 def _sum_usage(existing: dict, delta: dict) -> dict:

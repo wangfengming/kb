@@ -1,0 +1,258 @@
+"""搜历史会话：ES 查询的范围过滤、回表排序，以及工具结果的排版与空态。"""
+
+import asyncio
+import json
+
+from kb.chat.db import message_index
+from kb.chat.generation import tools
+from kb.chat.generation.evidence import Citations
+from kb.common.config import settings
+
+
+class _FakeResp:
+    """ES 响应替身：只实现 raise_for_status 与 json 两个方法。"""
+
+    def __init__(self, payload: dict):
+        self._payload = payload
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def json(self) -> dict:
+        return self._payload
+
+
+def _es(pairs: list[tuple[int, float]]) -> _FakeResp:
+    return _FakeResp(
+        {
+            "hits": {
+                "hits": [{"_score": score, "_source": {"message_id": mid}} for mid, score in pairs]
+            }
+        }
+    )
+
+
+def _hit(message_id: int, *, content: str = "正文", created_at: float = 1_700_000_000_000):
+    return message_index.HistoryHit(
+        message_id=message_id,
+        conversation_id="c2",
+        conversation_title="排障记录",
+        role="user",
+        content=content,
+        created_at=created_at,
+    )
+
+
+def test_session_scope_filters_to_compressed_history(monkeypatch):
+    """本会话检索只看摘要水位之前：上下文里已有的消息不再返回。"""
+    captured: dict = {}
+
+    async def fake_client():
+        return object()
+
+    async def fake_request(_client, _method, _url, **kwargs):
+        captured["body"] = kwargs["json"]
+        return _es([])
+
+    async def fake_load(_ids):
+        return {}
+
+    monkeypatch.setattr(message_index.es, "get_client", fake_client)
+    monkeypatch.setattr(message_index.es, "request", fake_request)
+    monkeypatch.setattr(message_index, "_load", fake_load)
+
+    asyncio.run(message_index.search("pnpm", conversation_id="c1", before_id=42, limit=5))
+
+    bool_query = captured["body"]["query"]["bool"]
+    assert {"term": {"conversation_id": "c1"}} in bool_query["filter"]
+    assert {"range": {"message_id": {"lte": 42}}} in bool_query["filter"]
+    assert bool_query["must_not"] == []
+    assert {"match": {"content": {"query": "pnpm"}}} in bool_query["must"]
+
+
+def test_cross_session_scope_excludes_current(monkeypatch):
+    captured: dict = {}
+
+    async def fake_client():
+        return object()
+
+    async def fake_request(_client, _method, _url, **kwargs):
+        captured["body"] = kwargs["json"]
+        return _es([])
+
+    monkeypatch.setattr(message_index.es, "get_client", fake_client)
+    monkeypatch.setattr(message_index.es, "request", fake_request)
+
+    hits = asyncio.run(message_index.search("merge queue", exclude_conversation_id="c1", limit=5))
+
+    assert hits == []
+    bool_query = captured["body"]["query"]["bool"]
+    assert bool_query["must_not"] == [{"term": {"conversation_id": "c1"}}]
+    assert bool_query["filter"] == []
+
+
+def test_search_orders_by_score_then_pg_time(monkeypatch):
+    """同分时新的在前，时间取 PG 的 created_at，不看 ES 与写入时间。"""
+
+    async def fake_search_ids(_query, **_kwargs):
+        return [(1, 2.0), (2, 2.0), (3, 1.0)]
+
+    async def fake_load(ids):
+        assert ids == [1, 2, 3]
+        return {
+            1: _hit(1, created_at=100),
+            2: _hit(2, created_at=900),
+            3: _hit(3, created_at=999),
+        }
+
+    monkeypatch.setattr(message_index, "_search_ids", fake_search_ids)
+    monkeypatch.setattr(message_index, "_load", fake_load)
+    monkeypatch.setattr(settings, "history_rerank_enabled", False)
+
+    hits = asyncio.run(message_index.search("x", conversation_id="c1", before_id=9, limit=5))
+
+    assert [hit.message_id for hit in hits] == [2, 1, 3]
+
+
+def test_load_drops_rows_missing_in_pg(monkeypatch):
+    """ES 残留（编辑重发、删会话）回表查不到就跳过，不把幽灵消息给模型。"""
+
+    async def fake_search_ids(_query, **_kwargs):
+        return [(1, 2.0), (2, 1.0)]
+
+    async def fake_load(_ids):
+        return {2: _hit(2)}
+
+    monkeypatch.setattr(message_index, "_search_ids", fake_search_ids)
+    monkeypatch.setattr(message_index, "_load", fake_load)
+    monkeypatch.setattr(settings, "history_rerank_enabled", False)
+
+    hits = asyncio.run(message_index.search("x", conversation_id="c1", before_id=9, limit=5))
+
+    assert [hit.message_id for hit in hits] == [2]
+
+
+def test_rerank_reorders_candidates_with_time_and_role_prefix(monkeypatch):
+    """BM25 排在后面的命中，rerank 能按「跟问题更相关」提上来。"""
+
+    async def fake_search_ids(_query, **_kwargs):
+        return [(1, 2.0), (2, 1.0)]
+
+    async def fake_load(_ids):
+        return {1: _hit(1, content="随便聊聊"), 2: _hit(2, content="导出报表报了 137 退出码")}
+
+    captured: dict = {}
+
+    async def fake_rerank(_query, docs, _top_n):
+        captured["docs"] = docs
+        return [(1, 0.91), (0, 0.1)]
+
+    monkeypatch.setattr(message_index, "_search_ids", fake_search_ids)
+    monkeypatch.setattr(message_index, "_load", fake_load)
+    monkeypatch.setattr(message_index.providers, "rerank", fake_rerank)
+    monkeypatch.setattr(settings, "history_rerank_enabled", True)
+
+    hits = asyncio.run(message_index.search("退出码", conversation_id="c2", before_id=9, limit=1))
+
+    assert [hit.message_id for hit in hits] == [2]
+    # 候选文本带时间与角色：「上次说的」这类指代才有判断依据
+    assert captured["docs"][0].startswith("[")
+    assert "用户" in captured["docs"][0]
+    assert "137" in captured["docs"][1]
+
+
+def test_rerank_failure_falls_back_to_bm25_order(monkeypatch):
+    """rerank 超时/不可用时退回 BM25 顺序，检索本身不能因此失败。"""
+
+    async def fake_search_ids(_query, **_kwargs):
+        return [(1, 2.0), (2, 1.0)]
+
+    async def fake_load(_ids):
+        return {1: _hit(1), 2: _hit(2)}
+
+    async def broken_rerank(*_args, **_kwargs):
+        raise RuntimeError("rerank 超时")
+
+    monkeypatch.setattr(message_index, "_search_ids", fake_search_ids)
+    monkeypatch.setattr(message_index, "_load", fake_load)
+    monkeypatch.setattr(message_index.providers, "rerank", broken_rerank)
+    monkeypatch.setattr(settings, "history_rerank_enabled", True)
+
+    hits = asyncio.run(message_index.search("x", conversation_id="c2", before_id=9, limit=1))
+
+    assert [hit.message_id for hit in hits] == [1]
+
+
+def test_rerank_skipped_when_disabled(monkeypatch):
+    async def fake_search_ids(_query, **_kwargs):
+        return [(1, 2.0), (2, 1.0)]
+
+    async def fake_load(_ids):
+        return {1: _hit(1), 2: _hit(2)}
+
+    async def never_called(*_args, **_kwargs):
+        raise AssertionError("关闭后不该调用 rerank")
+
+    monkeypatch.setattr(message_index, "_search_ids", fake_search_ids)
+    monkeypatch.setattr(message_index, "_load", fake_load)
+    monkeypatch.setattr(message_index.providers, "rerank", never_called)
+    monkeypatch.setattr(settings, "history_rerank_enabled", False)
+
+    hits = asyncio.run(message_index.search("x", conversation_id="c2", before_id=9, limit=1))
+
+    assert [hit.message_id for hit in hits] == [1]
+
+
+def _history_tool(*, conv_id: str = "c1", summary_upto: int = 100):
+    built = tools.build(Citations(), None, conv_id=conv_id, summary_upto=summary_upto)
+    return built["search_history"]
+
+
+def test_history_tool_formats_hits_without_citation_numbers(monkeypatch):
+    """历史命中不占引用编号：它不是文档证据，混进引用面板会模糊「哪句来自资料」。"""
+
+    async def fake_search(_query, **_kwargs):
+        return [_hit(7, content="这个仓库统一用 pnpm，别用 npm")]
+
+    monkeypatch.setattr(message_index, "search", fake_search)
+
+    outcome = asyncio.run(tools.run(_history_tool(), json.dumps({"query": "pnpm", "scope": "all"})))
+
+    assert "《排障记录》" in outcome.text
+    assert "用户：" in outcome.text
+    assert "统一用 pnpm" in outcome.text
+    assert "[1]" not in outcome.text
+    assert outcome.summary == "命中 1 条历史"
+
+
+def test_history_tool_skips_es_when_nothing_compressed(monkeypatch):
+    """还没压过就没有「上下文之外」的历史：直接说明，不白打一次 ES。"""
+    calls: list[str] = []
+
+    async def fake_search(query, **_kwargs):
+        calls.append(query)
+        return []
+
+    monkeypatch.setattr(message_index, "search", fake_search)
+
+    outcome = asyncio.run(tools.run(_history_tool(summary_upto=0), json.dumps({"query": "pnpm"})))
+
+    assert "还没有被压缩掉的历史" in outcome.text
+    assert calls == []
+    assert outcome.summary == "没有可搜的历史"
+
+
+def test_history_tool_rejects_empty_query(monkeypatch):
+    """空查询在 ES 里等价于 match_all，会把整段会话原文塞进 prompt。"""
+    calls: list[str] = []
+
+    async def fake_search(query, **_kwargs):
+        calls.append(query)
+        return []
+
+    monkeypatch.setattr(message_index, "search", fake_search)
+
+    outcome = asyncio.run(tools.run(_history_tool(), json.dumps({"query": "   "})))
+
+    assert "检索词为空" in outcome.text
+    assert calls == []

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from kb.common import observability
@@ -67,3 +68,25 @@ async def generate_title(message: str) -> tuple[str | None, dict]:
     usage = llm.token_usage(reply)
     title = clean_title(text_of(reply))
     return (title if len(title) >= 2 else None), usage
+
+
+def finished_title(task: asyncio.Task[str | None]) -> str | None:
+    """done 之前只读已完成的任务；没赶上的交给 late_title 补推。"""
+    if not task.done() or task.cancelled():
+        return None
+    if task.exception() is not None:
+        return None
+    return task.result()
+
+
+async def late_title(task: asyncio.Task[str | None]) -> str | None:
+    """done 之后再等一小段，把迟到的起名结果补推给前端；超时就留给列表刷新。
+
+    shield 包住任务：客户端在等待期间断开，标题仍然会落库。
+    """
+    try:
+        return await asyncio.wait_for(asyncio.shield(task), timeout=settings.title_late_wait_s)
+    except TimeoutError:
+        return None
+    except Exception:  # noqa: BLE001 - 任务异常已由 done callback 记日志
+        return None

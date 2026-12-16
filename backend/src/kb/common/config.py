@@ -47,8 +47,19 @@ class Settings(BaseSettings):
     es_index: str = "kb_chunks"
     # 会话标题单独一个索引：与切片正文的字段和重建节奏都不同
     es_conversation_index: str = "kb_conversations"
+    # 会话消息索引：给「搜历史会话」用；只做关键词，命中后一律回 PG 取正文
+    es_message_index: str = "kb_messages"
+    # 历史检索：候选条数、默认返回条数与单条片段长度（消息可能很长，不整条塞进工具结果）
+    history_search_candidates: int = 20
+    history_search_top_k: int = 5
+    history_snippet_chars: int = 400
+    # 历史检索的精排：候选多于返回条数时用 rerank 重排，模型不可用就退回 BM25 顺序。
+    # 它只解决「候选里有但排得靠后」；召回不到的（换了说法）rerank 无能为力
+    history_rerank_enabled: bool = True
     # 读超时决定一次问答最多等多久；写超时要覆盖 refresh=wait_for，入库在后台重试，可以给宽
     es_search_timeout_s: float = 5.0
+    # 消息索引写在请求路径上（提问/回答落库之后）：给短预算，ES 卡住也不能拖着不回答
+    es_index_timeout_s: float = 2.0
     es_write_timeout_s: float = 30.0
     # agentic：最多三轮工具轮次，最后一步强制回答
     agent_max_steps: int = 4
@@ -61,15 +72,24 @@ class Settings(BaseSettings):
     tool_hit_chars: int = 1000
     # 整篇读取的预算：聚合/通读类问题需要跨切片，不能只给 4 段
     tool_document_chars: int = 6000
-    # 长对话滚动摘要：token 高水位触发，最近 raw_tail_turns 轮保留原文。
-    # 这两个数是「每轮愿意付多少 prefill」的预算，不是模型窗口，别按窗口上限设
-    context_high_watermark_tokens: int = 32000
-    context_hard_ceiling_tokens: int = 64000
+    # 长对话滚动摘要：token 高水位触发，一次压到低水位，最近 raw_tail_turns 轮保留原文。
+    # 这一对不是模型窗口（模型窗口 1M），是「每轮愿意付多少 prefill」的成本预算：
+    # 触发线高一点、压得狠一点，摘要被重写的次数才少，早期细节衰减才慢。
+    context_high_watermark_tokens: int = 128000
+    context_low_watermark_tokens: int = 16000
+    # 工具循环的 prompt 天花板，只管证据截断（_fit_tool_text），不是模型窗口。
+    # 必须高于高水位：硬上限低于触发线时 `hard_ceiling - used - target` 是负数，证据会被截到 400 字
+    context_hard_ceiling_tokens: int = 192000
     context_target_tokens: int = 3000
     summary_raw_tail_turns: int = 2
     summary_min_new_turns: int = 4
-    summary_max_chars: int = 1200
-    summary_source_messages: int = 20
+    # 一次要压掉高水位到低水位的差（约 112k token），摘要上限跟着放大到 3000 字，
+    # 否则压缩比会被拉到 90:1 以上，摘要必然只剩骨架
+    summary_max_chars: int = 3000
+    # 单次摘要调用的输入上限（token）：按 token 而不是字符，中英文/代码才可比。
+    # 要压掉的差值是 112k（128k-16k），这里留一点余量，让低水位而不是预算成为真正的停止条件；
+    # 超出就停在预算处，下次触发再压
+    summary_input_tokens: int = 120000
 
     # 长期记忆：跨会话保留用户画像/偏好/关注点，按问题向量召回注入提示词
     memory_enabled: bool = True

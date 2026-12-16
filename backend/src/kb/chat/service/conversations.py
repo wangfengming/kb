@@ -7,7 +7,7 @@ import logging
 
 from sqlalchemy.engine import Row
 
-from kb.chat.db import conversation_index
+from kb.chat.db import conversation_index, message_index
 from kb.chat.db import conversations as conversations_db
 from kb.chat.db import messages as db
 from kb.chat.service import title as title_service
@@ -124,6 +124,7 @@ async def delete_conversation(conv_id: str) -> bool:
     deleted = await conversations_db.delete_conversation(conv_id)
     if deleted:
         await _remove_title(conv_id)
+        await _remove_messages(conv_id)
     return deleted
 
 
@@ -145,6 +146,14 @@ async def _remove_title(conv_id: str) -> None:
         await conversation_index.remove_title(conv_id)
     except Exception as exc:  # noqa: BLE001 - 会话已经删掉，索引失败不该回滚删除
         log.warning("会话标题从 ES 删除失败（%s）：%s", conv_id, exc)
+
+
+async def _remove_messages(conv_id: str) -> None:
+    """清消息索引；不清也不影响正确性（回表查不到就跳过），只是别让残留越积越多。"""
+    try:
+        await message_index.remove_conversation(conv_id)
+    except Exception as exc:  # noqa: BLE001 - 会话已经删掉，索引失败不该回滚删除
+        log.warning("会话消息从 ES 删除失败（%s）：%s", conv_id, exc)
 
 
 async def list_messages(conv_id: str, limit: int, before: int | None) -> dict:

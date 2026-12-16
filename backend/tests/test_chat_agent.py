@@ -260,7 +260,7 @@ def test_stream_accumulates_usage_from_tool_rounds(monkeypatch):
         yield ("usage", {"prompt_tokens": 200, "completion_tokens": 20, "total_tokens": 220})
         yield ("content", "答")
 
-    def fake_build(citations, doc_ids, ledger=None, memo=None):
+    def fake_build(citations, doc_ids, ledger=None, memo=None, **_kwargs):
         return {"search_knowledge": _search_tool()}
 
     monkeypatch.setattr(agent.providers, "stream_chat_with_tools", fake_stream)
@@ -317,7 +317,7 @@ def test_terminal_round_says_tools_are_gone(monkeypatch):
             ],
         )
 
-    def fake_build(citations, doc_ids, ledger=None, memo=None):
+    def fake_build(citations, doc_ids, ledger=None, memo=None, **_kwargs):
         return {"search_knowledge": _search_tool()}
 
     monkeypatch.setattr(agent.providers, "stream_chat_with_tools", fake_stream)

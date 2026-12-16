@@ -7,12 +7,13 @@ from sqlalchemy.dialects.postgresql import Insert
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import Row
 
+from kb.chat.db import message_index
 from kb.chat.models import Conversation, ConversationUsage, Message
 from kb.common.db import begin_conn, get_conn
 
-# 单次加载的消息条数上限。按"300 条 × 约 200 字 ≈ 硬上限"取值：
+# 单次加载的消息条数上限。按"700 条 × 约 190 字 ≈ 128k token 高水位"取值：
 # 让 token 预算先于条数生效，否则会出现「预算还没用完，更早的消息已经读不到」的盲区
-HISTORY_LIMIT = 300
+HISTORY_LIMIT = 700
 
 
 async def add_user_message(conv_id: str, content: str, rewritten_query: str | None) -> int:
@@ -30,7 +31,9 @@ async def add_user_message(conv_id: str, content: str, rewritten_query: str | No
         )
         # INSERT ... RETURNING 必然回一行；None 或非 int 只可能是驱动异常，显式拦下而不是写 0
         assert isinstance(new_id, int)
-        return new_id
+    # 写库提交后再进索引：ES 是派生数据，失败只影响搜历史，不影响这条消息本身
+    await message_index.index_message(conv_id, new_id, "user", content)
+    return new_id
 
 
 async def set_rewritten_query(message_id: int, rewritten: str) -> None:
@@ -48,14 +51,16 @@ async def add_assistant_message(
     meta: dict,
     usage: dict,
     stopped: bool = False,
-) -> None:
+) -> int:
     """助手消息与本轮用量同事务；消息写失败时不能把用量计入会话。
 
     stopped=True 表示用户主动停止，content 是已经流出去的那一段。
+    返回消息 id，供写索引用（回答也要能被「搜历史」找到）。
     """
     async with begin_conn() as conn:
-        await conn.execute(
-            insert(Message).values(
+        new_id = await conn.scalar(
+            insert(Message)
+            .values(
                 conversation_id=conv_id,
                 role="assistant",
                 content=content,
@@ -69,8 +74,12 @@ async def add_assistant_message(
                 usage=usage,
                 stopped=stopped,
             )
+            .returning(Message.id)
         )
         await conn.execute(upsert_usage(conv_id, usage))
+        assert isinstance(new_id, int)
+    await message_index.index_message(conv_id, new_id, "assistant", content)
+    return new_id
 
 
 async def add_usage(conv_id: str, usage: dict) -> None:
@@ -246,7 +255,9 @@ async def replace_turn(conv_id: str, message_id: int, content: str) -> int:
         )
         # INSERT ... RETURNING 必然回一行；None 或非 int 只可能是驱动异常
         assert isinstance(new_id, int)
-        return new_id
+    # 被删掉的旧轮次会留在 ES 里：回表时查不到就自动跳过，下次对账重建时消失
+    await message_index.index_message(conv_id, new_id, "user", content)
+    return new_id
 
 
 async def delete_message(message_id: int) -> None:

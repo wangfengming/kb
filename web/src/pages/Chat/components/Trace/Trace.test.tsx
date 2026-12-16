@@ -80,6 +80,10 @@ describe("Trace", () => {
     expect(TOOL_ICONS.read_url).toBe(TOOL_ICONS.web_search);
     expect(TOOL_ICONS.search_history).not.toBe(TOOL_ICONS.search_knowledge);
     expect(toolIconName(toolStep("search_history"))).toBe("search_history");
+    expect(toolIconName(toolStep("search_history_session"))).toBe("search_history_session");
+    expect(toolIconName(toolStep("search_history_all"))).toBe("search_history_all");
+    // 本会话历史与其他会话必须能一眼分开
+    expect(TOOL_ICONS.search_history_session).not.toBe(TOOL_ICONS.search_history_all);
     expect(toolIconName(toolStep("compact_history"))).toBe("compact_history");
     // 旧轨迹没有 name、未来新增工具都退回通用图标
     expect(toolIconName(toolStep())).toBe("tool");

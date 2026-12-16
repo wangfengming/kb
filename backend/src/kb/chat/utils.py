@@ -211,7 +211,7 @@ class Step:
     duration_ms: int | None = None
     # 只有真正在跑的步骤才为 True：瞬时记录没有耗时，不能靠 duration_ms 为空判断
     running: bool = False
-    # 工具步骤的具体工具名：前端按它区分图标（检索知识库 / 联网 / 历史 / 压缩）
+    # 工具步骤的展示键：一般是工具名；同一工具按参数细分时带后缀（search_history_session）
     name: str | None = None
 
     def finish(self, duration_ms: int | None = None) -> None:

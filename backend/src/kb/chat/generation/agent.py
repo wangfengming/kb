@@ -263,16 +263,17 @@ async def _run_tools(
 ) -> AsyncIterator[ChatEvent]:
     for call in calls:
         name = call["function"]["name"]
-        label = tools.TOOL_LABELS.get(name, name)
-        args = _args_label(call["function"]["arguments"])
+        raw_args = call["function"]["arguments"]
+        label, step_key = tools.step_label(name, raw_args)
+        args = _args_label(raw_args)
         # 先推一条"执行中"，工具一结束再推最终耗时：前端能看到这一步正在进行
-        step = turn.trace.add("tool", label, f"{args}\n正在执行…", running=True, name=name)
+        step = turn.trace.add("tool", label, f"{args}\n正在执行…", running=True, name=step_key)
         yield ChatEvent("trace", turn.trace.payload())
 
         started = time.perf_counter()
         call_id = str(call.get("id") or "tool")
         shown_before = set(turn.memo.shown_hits)
-        outcome = await tools.run(available.get(name), call["function"]["arguments"], call_id)
+        outcome = await tools.run(available.get(name), raw_args, call_id)
         step.detail = f"{args}\n{outcome.summary}"
         duration = elapsed_ms(started)
         step.finish(duration)

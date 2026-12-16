@@ -49,10 +49,10 @@ class Settings(BaseSettings):
     es_conversation_index: str = "kb_conversations"
     # 会话消息索引：给「搜历史会话」用；只做关键词，命中后一律回 PG 取正文
     es_message_index: str = "kb_messages"
-    # 历史检索：候选条数、默认返回条数与单条片段长度（消息可能很长，不整条塞进工具结果）
+    # 历史检索：候选条数与返回上限。单条不再设固定字数上限：
+    # 总长放得下就给全文，放不下时短的优先保留、长的均分剩余预算
     history_search_candidates: int = 20
-    history_search_top_k: int = 5
-    history_snippet_chars: int = 400
+    history_search_top_k: int = 6
     # 历史检索的精排：候选多于返回条数时用 rerank 重排，模型不可用就退回 BM25 顺序。
     # 它只解决「候选里有但排得靠后」；召回不到的（换了说法）rerank 无能为力
     history_rerank_enabled: bool = True

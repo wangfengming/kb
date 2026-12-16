@@ -77,7 +77,7 @@ export interface ChatStep {
   duration_ms: number | null;
   /** 仅当前正在执行的步骤为 true；旧消息没有这个字段，按已完成处理 */
   running?: boolean;
-  /** 工具步骤的具体工具名；旧消息没有这个字段，图标退回通用样式 */
+  /** 工具步骤的展示键：一般是工具名，按参数细分时带后缀；旧消息缺字段时图标退回通用样式 */
   name?: string | null;
 }
 

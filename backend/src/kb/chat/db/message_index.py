@@ -54,6 +54,14 @@ INDEX_BODY: dict = {
 
 
 @dataclass(frozen=True)
+class HistorySearch:
+    """一次历史检索的结果；total 是过滤条件下的真实命中数，用来说明「还有多少没给」。"""
+
+    hits: list[HistoryHit]
+    total: int
+
+
+@dataclass(frozen=True)
 class HistoryHit:
     """一条历史命中；正文与标题都是回 PG 现读的，不是 ES 的副本。"""
 
@@ -120,14 +128,14 @@ async def search(
     exclude_conversation_id: str | None = None,
     before_id: int | None = None,
     limit: int,
-) -> list[HistoryHit]:
+) -> HistorySearch:
     """关键词检索后回 PG 取正文与标题，按「分数、时间」排序后截断。
 
     本会话检索传 conversation_id + before_id（摘要水位）：上下文里还在的消息不再返回，
     省的是模型已经看得到的东西。跨会话检索传 exclude_conversation_id。
     候选多取一些：回表可能因为编辑重发、重新生成、删会话而少几条。
     """
-    scores = await _search_ids(
+    scores, total = await _search_ids(
         query,
         conversation_id=conversation_id,
         exclude_conversation_id=exclude_conversation_id,
@@ -138,7 +146,7 @@ async def search(
         else limit,
     )
     if not scores:
-        return []
+        return HistorySearch([], total)
     loaded = await _load([message_id for message_id, _ in scores])
     # 同分时新的在前：时间统一取 PG 的 created_at，不与写入时间各算一份
     pairs = [(score, loaded[mid]) for mid, score in scores if mid in loaded]
@@ -146,7 +154,7 @@ async def search(
     hits = [hit for _, hit in pairs]
     if settings.history_rerank_enabled and len(hits) > limit:
         hits = await _rerank(query, hits)
-    return hits[:limit]
+    return HistorySearch(hits[:limit], total)
 
 
 async def search_conversations(query: str, limit: int) -> list[tuple[str, str]]:
@@ -249,7 +257,8 @@ def _search_body(
     )
     return {
         "size": limit,
-        "track_total_hits": False,
+        # 总数要准：结果被上限截断时，模型得知道「还有多少条没给」
+        "track_total_hits": True,
         "_source": ["message_id"],
         "query": {
             "bool": {
@@ -268,8 +277,8 @@ async def _search_ids(
     exclude_conversation_id: str | None,
     before_id: int | None,
     limit: int,
-) -> list[tuple[int, float]]:
-    """只取 id 与 BM25 分数；ES 里不存第二份可编辑文本。"""
+) -> tuple[list[tuple[int, float]], int]:
+    """只取 id 与分数，同时带回真实命中总数；正文回 PG 读。"""
     client = await es.get_client()
     resp = await es.request(
         client,
@@ -285,10 +294,12 @@ async def _search_ids(
         timeout=settings.es_search_timeout_s,
     )
     resp.raise_for_status()
-    return [
-        (int(hit["_source"]["message_id"]), float(hit["_score"]))
-        for hit in resp.json()["hits"]["hits"]
+    payload = resp.json()
+    total = int(payload["hits"]["total"]["value"])
+    scores = [
+        (int(hit["_source"]["message_id"]), float(hit["_score"])) for hit in payload["hits"]["hits"]
     ]
+    return scores, total
 
 
 async def _load(ids: list[int]) -> dict[int, HistoryHit]:

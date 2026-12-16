@@ -1,6 +1,7 @@
 import type { ChatStep } from "@/api/types";
 import { ChatIcon } from "@/icons/ChatIcon";
 import { GlobeIcon } from "@/icons/GlobeIcon";
+import { HistoryIcon } from "@/icons/HistoryIcon";
 import { LayersIcon } from "@/icons/LayersIcon";
 import { PanelIcon } from "@/icons/PanelIcon";
 import { SearchIcon } from "@/icons/SearchIcon";
@@ -14,6 +15,9 @@ export const TOOL_ICONS = {
   web_search: GlobeIcon,
   read_url: GlobeIcon,
   search_history: ChatIcon,
+  // 按范围细分：本会话历史用时钟，其他会话用气泡；旧的 search_history 仍走气泡
+  search_history_session: HistoryIcon,
+  search_history_all: ChatIcon,
   compact_history: LayersIcon,
 } as const;
 

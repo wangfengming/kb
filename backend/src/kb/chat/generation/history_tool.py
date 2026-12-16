@@ -19,7 +19,12 @@ class SearchHistoryArgs(BaseModel):
         default="session",
         description="session：只搜本会话已被压缩掉的历史；all：搜其它会话",
     )
-    top_k: int = Field(default=5, ge=1, le=10, description="返回条数，默认 5")
+    top_k: int = Field(
+        default=5,
+        ge=1,
+        le=10,
+        description="返回条数，默认 5；服务端另有上限，超出会按上限返回并说明命中总数",
+    )
 
 
 def build(conv_id: str, summary_upto: int) -> BaseTool:
@@ -43,7 +48,7 @@ def build(conv_id: str, summary_upto: int) -> BaseTool:
                     "本会话还没有被压缩掉的历史：所有内容都在当前上下文里，不必再搜。",
                     "没有可搜的历史",
                 )
-            hits = await message_index.search(
+            found = await message_index.search(
                 query, conversation_id=conv_id, before_id=summary_upto, limit=limit
             )
             empty = (
@@ -51,21 +56,29 @@ def build(conv_id: str, summary_upto: int) -> BaseTool:
                 "换实体名或原话里的术语再试，或改用 scope=all 搜其它会话。"
             )
         else:
-            hits = await message_index.search(
+            found = await message_index.search(
                 query, exclude_conversation_id=conv_id or None, limit=limit
             )
             empty = f"其它会话里没有与「{query}」相关的原文。换实体名或原话里的术语再试。"
-        if not hits:
+        if not found.hits:
             return empty, "没有命中"
-        return _render(hits), f"命中 {len(hits)} 条历史"
+        return _render(found), _summary(found)
+
+    # 描述按本轮是否压缩过动态生成：没压缩时全部内容都在上下文里，session 搜不出东西
+    if summary_upto > 0:
+        scope_hint = (
+            "scope=session 搜本会话已被压缩掉的历史（上下文里已经看不到的部分），"
+            "scope=all 搜其它会话。"
+        )
+    else:
+        scope_hint = "本会话还没有被压缩过，全部内容都在上下文里；只用 scope=all 搜其它会话。"
 
     return StructuredTool.from_function(
         coroutine=search_history,
         name="search_history",
         description=(
-            "搜索历史对话原文。用户提到「之前/上次/我们说过/你上次讲的」，"
-            "或需要本会话已被压缩掉的细节时用它；"
-            "scope=session 搜本会话（只返回上下文里已经看不到的部分），scope=all 搜其它会话。"
+            "搜索历史对话原文。用户提到「之前/上次/我们说过/你上次讲的」时用它。"
+            f"{scope_hint}"
             "它只按关键词命中原文，不能替代知识库检索。"
         ),
         args_schema=SearchHistoryArgs,
@@ -73,11 +86,62 @@ def build(conv_id: str, summary_upto: int) -> BaseTool:
     )
 
 
-def _render(hits: list[message_index.HistoryHit]) -> str:
-    """逐条排版并受工具预算约束；单条过长只说截断，不悄悄少给半句。"""
-    lines: list[str] = []
-    for hit in hits:
-        body = hit.content[: settings.history_snippet_chars]
-        cut = "…（片段已截断）" if len(hit.content) > len(body) else ""
-        lines.append(f"{message_index.label(hit)}：\n{body}{cut}")
-    return "\n\n".join(lines)[: settings.tool_max_chars]
+def _summary(found: message_index.HistorySearch) -> str:
+    """轨迹摘要；被上限截断时把真实命中数也写出来，界面上一眼看出没给全。"""
+    if found.total > len(found.hits):
+        return f"取前 {len(found.hits)} 条（共 {found.total} 条命中）"
+    return f"命中 {len(found.hits)} 条历史"
+
+
+def _footer(found: message_index.HistorySearch) -> str:
+    """条数被上限截断时的说明；没截断就什么都不加。"""
+    if found.total <= len(found.hits):
+        return ""
+    return (
+        f"（只返回最相关的前 {len(found.hits)} 条；本次共命中 {found.total} 条消息，"
+        "要更多就换更具体的说法再搜。）"
+    )
+
+
+def _caps(lengths: list[int], budget: int) -> list[int]:
+    """把总预算分给各条：短的照原样，剩下的在长的之间均分。
+
+    只砍最长的那一条会把全部损失压在单个命中上（而它往往正是最相关的那条），
+    均分后每条都还读得下去，短消息（多数情况）完全不受影响。
+    """
+    caps = list(lengths)
+    remaining = budget
+    order = sorted(range(len(lengths)), key=lambda index: lengths[index])
+    for pos, index in enumerate(order):
+        share = remaining // (len(order) - pos)
+        if lengths[index] <= share:
+            caps[index] = lengths[index]
+            remaining -= lengths[index]
+            continue
+        for rest in order[pos:]:
+            caps[rest] = share
+        break
+    return caps
+
+
+def _render(found: message_index.HistorySearch) -> str:
+    """逐条排版：总长放得下就给全文，放不下才按比例截断，并写清每条原文多长。
+
+    截断必须说清「本条共多少字、给到多少字」：否则模型会把工具的限制
+    讲成「历史原文本身残缺」，把我们的预算问题说成用户的损失。
+    """
+    footer = _footer(found)
+    labels = [f"{message_index.label(hit)}：" for hit in found.hits]
+    # 每条还要留换行、段间空行和截断说明的位置，预算先扣掉
+    overhead = sum(len(label) + 1 for label in labels) + 2 * len(labels) + 30 * len(labels)
+    budget = max(200, settings.tool_max_chars - len(footer) - overhead)
+    contents = [hit.content for hit in found.hits]
+    blocks: list[str] = []
+    for label, content, cap in zip(
+        labels, contents, _caps([len(c) for c in contents], budget), strict=True
+    ):
+        body = content[:cap]
+        cut = "" if cap >= len(content) else f"…（本条共 {len(content)} 字，已给到前 {cap} 字）"
+        blocks.append(f"{label}\n{body}{cut}")
+    text = "\n\n".join(blocks)
+    return f"{text}\n\n{footer}" if footer else text

@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from kb.common.config import settings
 from kb.common.utils.ir import Block, ParsedDoc, ParseError
 from kb.common.utils.pdf import OCR_TEXT_MIN, OcrFallback, parse_pdf
 from kb.common.utils.text_parsing import TEXT_SUFFIXES, parse_text_document
+
+if TYPE_CHECKING:
+    from pypdf import PdfReader
 
 log = logging.getLogger(__name__)
 
@@ -18,7 +21,8 @@ log = logging.getLogger(__name__)
 SUPPORTED_SUFFIX = {".pdf", ".docx", ".pptx", ".xlsx", ".xlsm"} | TEXT_SUFFIXES
 
 
-def parse_document(path: Path, mime: str, name: str) -> ParsedDoc:
+def parse_document(path: Path, name: str) -> ParsedDoc:
+    """把上传文件解析成统一 IR；按文件名后缀分发，解析不出内容抛 ParseError。"""
     suffix = Path(name).suffix.lower()
     if suffix in {".xlsx", ".xlsm", ".xls"}:
         return _parse_excel(path, suffix)
@@ -27,7 +31,7 @@ def parse_document(path: Path, mime: str, name: str) -> ParsedDoc:
     if suffix == ".pptx":
         return _parse_pptx(path)
     if suffix == ".pdf" and settings.pdf_parser == "docling":
-        return _parse_docling(path, suffix)
+        return _parse_docling(path)
     if suffix == ".pdf":
         return parse_pdf(path)
     if suffix in TEXT_SUFFIXES:
@@ -98,7 +102,8 @@ def _parse_docx(path: Path) -> ParsedDoc:
             if not text:
                 continue
             # python-docx 对缺少样式定义的段落会给 None，不能直接取 .name
-            style_name = element.style.name if element.style is not None else None
+            paragraph_style = element.style
+            style_name = paragraph_style.name if paragraph_style is not None else None
             style = (style_name or "").lower()
             if style.startswith("heading"):
                 digits = "".join(ch for ch in style if ch.isdigit())
@@ -202,7 +207,7 @@ def _table_markdown(item: Any) -> str:
 DOCLING_LOW_PAGE_CHARS = 200
 
 
-def _parse_docling(path: Path, suffix: str) -> ParsedDoc:
+def _parse_docling(path: Path) -> ParsedDoc:
     try:
         from docling.datamodel.base_models import InputFormat
         from docling.datamodel.pipeline_options import PdfPipelineOptions
@@ -210,13 +215,16 @@ def _parse_docling(path: Path, suffix: str) -> ParsedDoc:
     except ImportError as exc:  # pragma: no cover
         raise ParseError("缺少 docling 依赖，请执行 uv sync") from exc
 
+    # noinspection argument-list
     pipeline = PdfPipelineOptions()
     pipeline.do_table_structure = True
     pipeline.do_ocr = settings.ocr_enabled
     if settings.ocr_enabled:
+        # noinspection broad-exception
         try:  # RapidOCR：onnx，无 torch，中文够用
             from docling.datamodel.pipeline_options import RapidOcrOptions
 
+            # noinspection argument-list
             pipeline.ocr_options = RapidOcrOptions()
         except Exception:  # 版本不支持时用 docling 默认引擎
             log.warning("当前 docling 不支持 RapidOCR，回退默认 OCR 引擎")
@@ -303,7 +311,7 @@ def _recover_textless_pages(path: Path, parsed: ParsedDoc) -> None:
         _replace_pages(parsed.blocks, recovered)
 
 
-def _open_pdf(path: Path) -> Any | None:
+def _open_pdf(path: Path) -> PdfReader | None:
     """打开 PDF 读文字层；打不开只记日志，让补页跳过。"""
     try:
         from pypdf import PdfReader
@@ -338,6 +346,7 @@ def _ocr_page_if_missing(
 
 def _text_layer(page: Any) -> str:
     """单页可提取的文字；取不到按无文字处理，交给 OCR 判断。"""
+    # noinspection broad-exception
     try:
         return (page.extract_text() or "").strip()
     except Exception:  # noqa: BLE001 —— 取不到文字层按无文字处理
@@ -366,6 +375,7 @@ def _page_of(item: object) -> int | None:
 
 def count_pages(path: Path, suffix: str) -> int | None:
     """解析前的快速校验（不加载全文）。"""
+    # noinspection broad-exception
     try:
         if suffix == ".pdf":
             from pypdf import PdfReader

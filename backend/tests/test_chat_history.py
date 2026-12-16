@@ -2,8 +2,10 @@
 
 import asyncio
 import json
+from contextlib import asynccontextmanager
 
 from kb.chat.db import message_index
+from kb.chat.db import messages as messages_db
 from kb.chat.generation import tools
 from kb.chat.generation.evidence import Citations
 from kb.common.config import settings
@@ -390,3 +392,95 @@ def test_history_tool_description_reflects_compaction():
 
     assert "还没有被压缩过" in (fresh.description or "")
     assert "已被压缩掉" in (compacted.description or "")
+
+
+def test_remove_messages_clears_range_without_refresh(monkeypatch):
+    """编辑重发要按区间清旧条目；顺带关掉强制刷新，省一次段合并。"""
+    calls: list[dict] = []
+
+    async def fake_delete(index, query, *, refresh=True):
+        calls.append({"index": index, "query": query, "refresh": refresh})
+
+    monkeypatch.setattr(message_index.es, "delete_by_query", fake_delete)
+
+    asyncio.run(message_index.remove_messages("c1", 42))
+
+    assert calls[0]["refresh"] is False
+    filters = calls[0]["query"]["bool"]["filter"]
+    assert {"term": {"conversation_id": "c1"}} in filters
+    assert {"range": {"message_id": {"gte": 42}}} in filters
+
+
+def test_remove_message_targets_single_id(monkeypatch):
+    calls: list[dict] = []
+
+    async def fake_delete(index, query, *, refresh=True):
+        calls.append({"query": query})
+
+    monkeypatch.setattr(message_index.es, "delete_by_query", fake_delete)
+
+    asyncio.run(message_index.remove_message(7))
+
+    assert calls[0]["query"] == {"term": {"message_id": 7}}
+
+
+def test_index_cleanup_never_breaks_the_write_path(monkeypatch):
+    """索引是派生数据：清理失败只能记日志，不能让编辑/重新生成跟着失败。"""
+
+    async def boom(*_args, **_kwargs):
+        raise RuntimeError("ES 挂了")
+
+    monkeypatch.setattr(message_index.es, "delete_by_query", boom)
+
+    asyncio.run(message_index.remove_messages("c1", 1))
+    asyncio.run(message_index.remove_message(1))
+
+
+class _Conn:
+    """replace_turn / delete_message 只用到 execute 与 scalar 两个方法。"""
+
+    async def execute(self, _stmt: object) -> None:
+        return None
+
+    async def scalar(self, _stmt: object) -> int:
+        return 101
+
+
+@asynccontextmanager
+async def _fake_begin():
+    yield _Conn()
+
+
+def test_replace_turn_clears_index_before_writing(monkeypatch):
+    """先清旧区间再写新条目：顺序反了会把刚写入的新消息一起删掉。"""
+    calls: list[tuple] = []
+
+    async def fake_remove(conv_id: str, from_id: int) -> None:
+        calls.append(("remove", conv_id, from_id))
+
+    async def fake_index(conv_id: str, message_id: int, role: str, content: str) -> None:
+        calls.append(("index", message_id, role))
+
+    monkeypatch.setattr(messages_db, "begin_conn", _fake_begin)
+    monkeypatch.setattr(messages_db.message_index, "remove_messages", fake_remove)
+    monkeypatch.setattr(messages_db.message_index, "index_message", fake_index)
+
+    new_id = asyncio.run(messages_db.replace_turn("c1", 42, "新问题"))
+
+    assert new_id == 101
+    assert calls == [("remove", "c1", 42), ("index", 101, "user")]
+
+
+def test_delete_message_clears_index(monkeypatch):
+    """重新生成丢掉旧回答时，索引条目也要跟着删。"""
+    removed: list[int] = []
+
+    async def fake_remove(message_id: int) -> None:
+        removed.append(message_id)
+
+    monkeypatch.setattr(messages_db, "begin_conn", _fake_begin)
+    monkeypatch.setattr(messages_db.message_index, "remove_message", fake_remove)
+
+    asyncio.run(messages_db.delete_message(77))
+
+    assert removed == [77]

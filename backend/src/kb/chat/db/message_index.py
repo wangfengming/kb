@@ -333,8 +333,52 @@ async def _load(ids: list[int]) -> dict[int, HistoryHit]:
 
 
 async def remove_conversation(conv_id: str) -> None:
-    """删会话后清掉它的消息条目；索引不存在视为已清空。"""
-    await es.delete_by_query(settings.es_message_index, {"term": {"conversation_id": conv_id}})
+    """删会话后清掉它的消息条目；索引不存在视为已清空。
+
+    走短超时：删除已经落在 PG 上了，ES 卡住不能把删会话这个动作一起拖住。
+    """
+    try:
+        await asyncio.wait_for(
+            es.delete_by_query(settings.es_message_index, {"term": {"conversation_id": conv_id}}),
+            timeout=settings.es_index_timeout_s,
+        )
+    except Exception as exc:  # noqa: BLE001 - 残留由回表过滤与启动对账兜底
+        log.warning("会话消息清理失败（%s）：%s", conv_id, exc)
+
+
+async def remove_messages(conv_id: str, from_id: int) -> None:
+    """清掉本会话里 id ≥ from_id 的条目：编辑重发是整段替换，旧条目不删就会继续参与检索。
+
+    删不掉的残留仍会被回表过滤挡住，但那会让命中总数虚高、还占候选位，所以按区间主动清。
+    """
+    query = {
+        "bool": {
+            "filter": [
+                {"term": {"conversation_id": conv_id}},
+                {"range": {"message_id": {"gte": from_id}}},
+            ]
+        }
+    }
+    try:
+        await asyncio.wait_for(
+            es.delete_by_query(settings.es_message_index, query, refresh=False),
+            timeout=settings.es_index_timeout_s,
+        )
+    except Exception as exc:  # noqa: BLE001 - 索引是派生数据，不能因为清理失败让编辑失败
+        log.warning("会话消息清理失败（%s ≥ %s）：%s", conv_id, from_id, exc)
+
+
+async def remove_message(message_id: int) -> None:
+    """清单条索引；重新生成会丢弃被覆盖的旧回答。"""
+    try:
+        await asyncio.wait_for(
+            es.delete_by_query(
+                settings.es_message_index, {"term": {"message_id": message_id}}, refresh=False
+            ),
+            timeout=settings.es_index_timeout_s,
+        )
+    except Exception as exc:  # noqa: BLE001 - 同上，索引失败不影响回答落库
+        log.warning("单条消息清理失败（%s）：%s", message_id, exc)
 
 
 async def _rebuild(conn: AsyncConnection) -> None:

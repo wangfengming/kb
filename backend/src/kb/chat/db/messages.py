@@ -255,7 +255,8 @@ async def replace_turn(conv_id: str, message_id: int, content: str) -> int:
         )
         # INSERT ... RETURNING 必然回一行；None 或非 int 只可能是驱动异常
         assert isinstance(new_id, int)
-    # 被删掉的旧轮次会留在 ES 里：回表时查不到就自动跳过，下次对账重建时消失
+    # 旧轮次先从索引里清掉再写新条目：新 id 一定大于旧 id，先删区间不会误删刚写入的这条
+    await message_index.remove_messages(conv_id, message_id)
     await message_index.index_message(conv_id, new_id, "user", content)
     return new_id
 
@@ -264,6 +265,7 @@ async def delete_message(message_id: int) -> None:
     """删单条消息；用于重新生成后丢弃被覆盖的旧回答。"""
     async with begin_conn() as conn:
         await conn.execute(delete(Message).where(Message.id == message_id))
+    await message_index.remove_message(message_id)
 
 
 async def list_messages(conv_id: str, limit: int = 200) -> list[Row]:

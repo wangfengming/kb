@@ -152,14 +152,18 @@ async def bulk_docs(
         raise RuntimeError(f"ES 批量写入失败 {failed} 条（共 {len(docs)} 条）")
 
 
-async def delete_by_query(index: str, query: dict) -> None:
-    """按查询删文档并立即刷新；索引不存在时视为已清空。"""
+async def delete_by_query(index: str, query: dict, *, refresh: bool = True) -> None:
+    """按查询删文档；默认立即刷新。索引不存在时视为已清空。
+
+    清理派生数据的旧条目（编辑重发丢掉的那几轮）可以关掉刷新：紧接着还会写入新条目，
+    没有读方要求此刻可见，而每次强制刷新都是一次段合并开销。
+    """
     client = await get_client()
     resp = await request(
         client,
         "POST",
         f"/{index}/_delete_by_query",
-        params={"refresh": "true", "conflicts": "proceed"},
+        params={"refresh": "true" if refresh else "false", "conflicts": "proceed"},
         json={"query": query},
         timeout=settings.es_write_timeout_s,
     )

@@ -27,6 +27,11 @@ log = logging.getLogger(__name__)
 
 # 送进 rerank 的候选文本长度：够用来看出「这条在讲什么」，不至于让长回答稀释相关度
 _RERANK_DOC_CHARS = 600
+# 会话搜索结果里的命中片段长度：列表只显示一行，给太长会把命中词挤出可视区
+_SNIPPET_CHARS = 60
+# 片段里的命中标记：用正文不会出现的控制字符，前端据此渲染高亮，不做 HTML 解析
+HIT_OPEN = "\u0001"
+HIT_CLOSE = "\u0002"
 
 # 正文与切片用同一套分词：同一句话在两条检索路上切法一致，结果才可比
 INDEX_BODY: dict = {
@@ -142,6 +147,53 @@ async def search(
     if settings.history_rerank_enabled and len(hits) > limit:
         hits = await _rerank(query, hits)
     return hits[:limit]
+
+
+async def search_conversations(query: str, limit: int) -> list[tuple[str, str]]:
+    """按消息内容找会话，返回 (会话 id, 命中片段)，每个会话只留最高分的一条。
+
+    片段用 ES highlight 取：关键词会被 IK 切词，回 PG 找字面位置并不可靠。
+    命中段用 HIT_OPEN/HIT_CLOSE 标出，前端按标记切分渲染高亮；片段只是预览，
+    正文以会话里的原文为准。
+    """
+    client = await es.get_client()
+    body = {
+        # 同一会话可能命中多条消息：多取一些，去重后还要够 limit 个会话
+        "size": limit * 5,
+        "track_total_hits": False,
+        "_source": ["conversation_id"],
+        "query": {"match": {"content": {"query": query}}},
+        "highlight": {
+            "fields": {
+                "content": {
+                    "fragment_size": _SNIPPET_CHARS,
+                    "number_of_fragments": 1,
+                    "pre_tags": [HIT_OPEN],
+                    "post_tags": [HIT_CLOSE],
+                }
+            }
+        },
+    }
+    resp = await es.request(
+        client,
+        "POST",
+        f"/{settings.es_message_index}/_search",
+        json=body,
+        timeout=settings.es_search_timeout_s,
+    )
+    resp.raise_for_status()
+    found: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for hit in resp.json()["hits"]["hits"]:
+        conv_id = str(hit["_source"]["conversation_id"])
+        if conv_id in seen:
+            continue
+        seen.add(conv_id)
+        fragments = (hit.get("highlight") or {}).get("content") or []
+        found.append((conv_id, fragments[0].strip() if fragments else ""))
+        if len(found) >= limit:
+            break
+    return found
 
 
 def label(hit: HistoryHit) -> str:

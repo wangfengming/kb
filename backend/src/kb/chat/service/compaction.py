@@ -31,7 +31,13 @@ async def stream_compaction(
     plan = await context_service.plan_compaction(conv_id, holder.summary, holder.upto, memory_text)
     if plan is None:
         return
-    step = trace.add("tool", "压缩上下文", context_service.running_detail(plan), running=True)
+    step = trace.add(
+        "tool",
+        "压缩上下文",
+        context_service.running_detail(plan),
+        running=True,
+        name="compact_history",
+    )
     yield ChatEvent("trace", trace.payload())
     started = time.perf_counter()
     previous = holder.summary

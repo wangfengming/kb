@@ -134,6 +134,19 @@ async def list_by_title_like(keyword: str, limit: int = 50) -> list[Row]:
         return list((await conn.execute(_list_stmt(limit).where(contains))).fetchall())
 
 
+async def list_by_content_like(keyword: str, limit: int = 50) -> list[Row]:
+    """消息正文包含匹配，ES 不可用时与标题一起降级。
+
+    正文没有 LIKE 索引，这条路扫全表；只在 ES 不可用时走，比直接搜不到更接近预期。
+    """
+    hit_ids = select(Message.conversation_id).where(
+        Message.content.icontains(keyword, autoescape=True)
+    )
+    async with get_conn() as conn:
+        stmt = _list_stmt(limit).where(Conversation.id.in_(hit_ids))
+        return list((await conn.execute(stmt)).fetchall())
+
+
 async def list_by_ids(ids: list[str]) -> list[Row]:
     """按 id 取会话；顺序由调用方按检索相关性重排，这里不排序。"""
     if not ids:

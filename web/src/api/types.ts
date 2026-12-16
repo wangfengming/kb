@@ -77,6 +77,8 @@ export interface ChatStep {
   duration_ms: number | null;
   /** 仅当前正在执行的步骤为 true；旧消息没有这个字段，按已完成处理 */
   running?: boolean;
+  /** 工具步骤的具体工具名；旧消息没有这个字段，图标退回通用样式 */
+  name?: string | null;
 }
 
 export interface TracePayload {
@@ -89,11 +91,16 @@ export interface MessagePage {
   has_more: boolean;
 }
 
+/** 会话搜索范围：仅标题，或同时搜消息正文 */
+export type SearchScope = "title" | "content";
+
 export interface ConversationRow {
   id: string;
   title: string;
   message_count: number;
   last_active_at: string;
+  /** 内容命中时的片段；只搜索标题时不返回 */
+  snippet?: string;
 }
 
 export interface Source {

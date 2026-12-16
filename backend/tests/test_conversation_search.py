@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import httpx
 
-from kb.chat.db import conversation_index
+from kb.chat.db import conversation_index, message_index
 from kb.chat.db import conversations as conversations_db
 from kb.chat.service import conversations
 from kb.common import es
@@ -395,3 +395,53 @@ def test_generated_title_does_not_override_rename(monkeypatch):
         return await conversations.start_title_generation("c1", "住宿标准是多少")
 
     assert asyncio.run(run()) is None
+
+
+def test_content_scope_merges_title_and_message_hits(monkeypatch):
+    """内容命中补在标题命中之后，片段说明为什么命中；同一会话只出现一次。"""
+
+    async def fake_titles(keyword: str, limit: int) -> list[str]:
+        assert (keyword, limit) == ("pnpm", 10)
+        return ["b"]
+
+    async def fake_content(keyword: str, limit: int) -> list[tuple[str, str]]:
+        assert (keyword, limit) == ("pnpm", 10)
+        # 同一会话命中两条时只留第一条片段
+        return [("c", "\u0001统一用 pnpm\u0002，别用 npm"), ("b", "重复命中")]
+
+    async def fake_by_ids(_ids: list[str]):
+        return [_row("b", "乙"), _row("c", "丙")]
+
+    monkeypatch.setattr(conversation_index, "search_titles", fake_titles)
+    monkeypatch.setattr(message_index, "search_conversations", fake_content)
+    monkeypatch.setattr(conversations_db, "list_by_ids", fake_by_ids)
+
+    rows = asyncio.run(conversations.list_conversations(10, "pnpm", "content"))
+
+    assert [row["id"] for row in rows] == ["b", "c"]
+    # 服务层不改写片段：高亮标记要一路传到前端
+    assert rows[1]["snippet"] == "\u0001统一用 pnpm\u0002，别用 npm"
+
+
+def test_content_scope_degrades_to_like_on_both_paths(monkeypatch):
+    """ES 不可用时标题与正文都走 LIKE，合并后去重。"""
+
+    async def down(*_args, **_kwargs):
+        raise RuntimeError("ES 挂了")
+
+    async def title_like(keyword: str, limit: int):
+        assert (keyword, limit) == ("pnpm", 10)
+        return [_row("a", "甲")]
+
+    async def content_like(keyword: str, limit: int):
+        assert (keyword, limit) == ("pnpm", 10)
+        return [_row("a", "甲"), _row("d", "丁")]
+
+    monkeypatch.setattr(conversation_index, "search_titles", down)
+    monkeypatch.setattr(conversations_db, "list_by_title_like", title_like)
+    monkeypatch.setattr(conversations_db, "list_by_content_like", content_like)
+
+    rows = asyncio.run(conversations.list_conversations(10, "pnpm", "content"))
+
+    assert [row["id"] for row in rows] == ["a", "d"]
+    assert "snippet" not in rows[0]

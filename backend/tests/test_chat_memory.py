@@ -548,6 +548,8 @@ def test_compaction_emits_running_trace_step(monkeypatch):
     assert events[1].kind == "trace"
     assert traces[0]["steps"][0]["title"] == "压缩上下文"
     assert traces[0]["steps"][0]["running"] is True
+    # 压缩不是模型工具调用，但也要带名字，前端用层叠图标和检索类工具区分开
+    assert traces[0]["steps"][0]["name"] == "compact_history"
     # 压缩结束后同一轮再推的 trace 里，这一步已收尾并带上统计
     step = traces[-1]["steps"][0]
     assert step["running"] is False

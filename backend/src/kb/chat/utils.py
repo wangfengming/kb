@@ -211,6 +211,8 @@ class Step:
     duration_ms: int | None = None
     # 只有真正在跑的步骤才为 True：瞬时记录没有耗时，不能靠 duration_ms 为空判断
     running: bool = False
+    # 工具步骤的具体工具名：前端按它区分图标（检索知识库 / 联网 / 历史 / 压缩）
+    name: str | None = None
 
     def finish(self, duration_ms: int | None = None) -> None:
         """标记步骤结束并写入耗时；漏掉这一步前端会一直显示「执行中」。"""
@@ -232,8 +234,9 @@ class Trace:
         duration_ms: int | None = None,
         *,
         running: bool = False,
+        name: str | None = None,
     ) -> Step:
-        step = Step(kind, title, detail, duration_ms, running)
+        step = Step(kind, title, detail, duration_ms, running, name)
         self.steps.append(step)
         return step
 
@@ -246,6 +249,7 @@ class Trace:
                     "detail": step.detail,
                     "duration_ms": step.duration_ms,
                     "running": step.running,
+                    "name": step.name,
                 }
                 for step in self.steps
             ],

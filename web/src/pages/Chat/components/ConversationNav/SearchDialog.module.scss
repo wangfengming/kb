@@ -66,6 +66,38 @@
   }
 }
 
+/* 两个互斥范围用单选组：选中项靠白底与描边区分，不抢强调色（强调只给主按钮与焦点） */
+.scope {
+  flex: none;
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-sunken);
+}
+
+.scopeItem {
+  min-height: 0;
+  padding: 3px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  background: none;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+  cursor: pointer;
+
+  &:hover {
+    color: var(--ink-soft);
+  }
+}
+
+.scopeItemOn {
+  border-color: var(--line);
+  background: var(--surface);
+  color: var(--ink);
+}
+
 .results {
   overflow-y: auto;
   padding: var(--space-2);
@@ -81,6 +113,8 @@
 
 .result {
   display: flex;
+  /* 图标对齐整块文本：只有标题时与标题同一行高，有片段时与「标题 + 第一行描述」居中对齐 */
+  align-items: center;
   gap: var(--space-3);
   width: 100%;
   padding: var(--space-3);
@@ -136,4 +170,17 @@
   color: var(--muted);
   font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
+}
+
+/* 内容命中的片段：说清"为什么这条命中"，两行截断不抢标题 */
+.snippet {
+  display: -webkit-box;
+  overflow: hidden;
+  /* 只留一行：再长会把图标挤到文本块中间，也超出"为什么命中"的说明作用 */
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }

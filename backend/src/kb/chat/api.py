@@ -2,7 +2,7 @@
 
 import json
 from collections.abc import AsyncIterator
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query, Response, status
 from fastapi.responses import StreamingResponse
@@ -93,11 +93,14 @@ async def chat(body: ChatIn) -> StreamingResponse:
 
 @router.get("/conversations")
 async def list_conversations(
-    limit: int = Query(50, ge=1, le=200),
-    q: str = Query("", max_length=100),
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    q: Annotated[str, Query(max_length=100)] = "",
+    scope: Annotated[
+        conversations.SearchScope, Query(description="搜索范围：仅标题或含正文")
+    ] = "title",
 ) -> list[dict]:
-    """最近的会话；q 只匹配标题。"""
-    return await conversations.list_conversations(limit, q)
+    """最近的会话；q 匹配标题，scope=content 时同时匹配消息正文。"""
+    return await conversations.list_conversations(limit, q, scope)
 
 
 @router.patch("/conversations/{conv_id}")

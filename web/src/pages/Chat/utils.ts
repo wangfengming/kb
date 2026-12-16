@@ -59,6 +59,62 @@ export function isPersistedId(messageId: string): boolean {
   return /^\d+$/.test(messageId);
 }
 
+/** 高亮切片：hit=true 的部分交给调用方渲染成 mark */
+export interface HighlightPart {
+  text: string;
+  hit: boolean;
+}
+
+/** 与后端 ES highlight 约定的标记字符：正文里不会出现，成对出现时才算命中 */
+const HIT_OPEN = "\u0001";
+const HIT_CLOSE = "\u0002";
+
+/** 标题高亮用的检索词：按空白切分并去重 */
+export function searchTerms(keyword: string): string[] {
+  return [...new Set(keyword.trim().split(/\s+/).filter(Boolean))];
+}
+
+/**
+ * 按检索词切标题；大小写不敏感，长词优先，避免短词把长词切碎。
+ * 只做字面匹配：ES 靠分词命中而字面不重合时不标——宁可不标，也不标错位置。
+ */
+export function splitByTerms(text: string, terms: string[]): HighlightPart[] {
+  const usable = terms.filter(Boolean).sort((a, b) => b.length - a.length);
+  if (usable.length === 0) return [{ text, hit: false }];
+  const pattern = new RegExp(`(${usable.map(escapeRegExp).join("|")})`, "gi");
+  const lowered = usable.map((term) => term.toLowerCase());
+  return text
+    .split(pattern)
+    .filter((part) => part !== "")
+    .map((part) => ({ text: part, hit: lowered.includes(part.toLowerCase()) }));
+}
+
+/** 切后端用 ES highlight 标好的片段；落单的标记字符当普通文本，不显示出来 */
+export function splitByMarks(text: string): HighlightPart[] {
+  const parts: HighlightPart[] = [];
+  let rest = text;
+  while (rest) {
+    const open = rest.indexOf(HIT_OPEN);
+    const close = open < 0 ? -1 : rest.indexOf(HIT_CLOSE, open + 1);
+    if (open < 0 || close < 0) {
+      parts.push({ text: stripMarks(rest), hit: false });
+      break;
+    }
+    if (open > 0) parts.push({ text: stripMarks(rest.slice(0, open)), hit: false });
+    parts.push({ text: rest.slice(open + 1, close), hit: true });
+    rest = rest.slice(close + 1);
+  }
+  return parts.filter((part) => part.text !== "");
+}
+
+function stripMarks(text: string): string {
+  return text.split(HIT_OPEN).join("").split(HIT_CLOSE).join("");
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 export interface ConversationGroup<T> {
   label: string;
   items: T[];

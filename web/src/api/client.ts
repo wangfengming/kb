@@ -8,6 +8,7 @@ import type {
   MemoryKind,
   MemoryRow,
   MessagePage,
+  SearchScope,
   SearchResponse,
   StreamEvent,
 } from "./types";
@@ -32,9 +33,10 @@ export async function getConversationUsage(convId: string): Promise<Conversation
   return (await res.json()) as ConversationUsage;
 }
 
-export async function listConversations(query = ""): Promise<ConversationRow[]> {
+export async function listConversations(query = "", scope: SearchScope = "title"): Promise<ConversationRow[]> {
   const params = new URLSearchParams();
   if (query.trim()) params.set("q", query.trim());
+  if (query.trim() && scope === "content") params.set("scope", scope);
   const suffix = params.size ? `?${params}` : "";
   const res = await fetch(`/api/conversations${suffix}`);
   if (!res.ok) throw new Error("会话列表加载失败");

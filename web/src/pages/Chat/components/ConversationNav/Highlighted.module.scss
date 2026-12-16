@@ -1,0 +1,7 @@
+/* 命中标记只换底色，不加粗：标题行不能因为高亮改变字重和行宽 */
+.hit {
+  padding: 0 1px;
+  border-radius: 2px;
+  background: var(--accent-weak);
+  color: var(--ink);
+}

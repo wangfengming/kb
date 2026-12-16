@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 
 import { deleteConversation, listConversations, renameConversation } from "@/api/client";
-import type { ConversationRow } from "@/api/types";
+import type { ConversationRow, SearchScope } from "@/api/types";
 import { createEmitter } from "@/utils/emitter";
 
 interface ConversationsState {
@@ -59,8 +59,8 @@ export function removeConversationLocal(id: string): void {
 }
 
 /** 搜索走独立请求：不覆盖侧栏列表，也不影响正在浏览的会话 */
-export async function searchConversations(keyword: string): Promise<ConversationRow[]> {
-  return listConversations(keyword);
+export async function searchConversations(keyword: string, scope: SearchScope = "title"): Promise<ConversationRow[]> {
+  return listConversations(keyword, scope);
 }
 
 export async function deleteConversationById(id: string): Promise<void> {

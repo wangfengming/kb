@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
 
 import type { Message } from "./store";
-import { groupByTime, isPersistedId, lastUserIndex, toMessage } from "./utils";
+import { groupByTime, isPersistedId, lastUserIndex, searchTerms, splitByMarks, splitByTerms, toMessage } from "./utils";
 
 function item(id: string, last_active_at: string): { id: string; last_active_at: string } {
   return { id, last_active_at };
@@ -72,5 +72,36 @@ describe("消息映射", () => {
     expect(message.sources).toEqual([]);
     expect(message.stopped).toBe(true);
     expect(message.createdAt).toBe("2026-12-10T10:00:00Z");
+  });
+});
+
+describe("会话搜索高亮", () => {
+  it("检索词按空白切分并去重", () => {
+    expect(searchTerms("  住宿  标准 住宿 ")).toEqual(["住宿", "标准"]);
+    expect(searchTerms("   ")).toEqual([]);
+  });
+
+  it("标题按字面命中切分，大小写不敏感、长词优先", () => {
+    expect(splitByTerms("北京住宿上限与报销时限", ["住宿", "报销"])).toEqual([
+      { text: "北京", hit: false },
+      { text: "住宿", hit: true },
+      { text: "上限与", hit: false },
+      { text: "报销", hit: true },
+      { text: "时限", hit: false },
+    ]);
+    expect(splitByTerms("PNPM 仓库", ["pnpm"])).toEqual([
+      { text: "PNPM", hit: true },
+      { text: " 仓库", hit: false },
+    ]);
+    expect(splitByTerms("没有命中", [])).toEqual([{ text: "没有命中", hit: false }]);
+  });
+
+  it("按后端标记切片段，落单的标记字符不显示", () => {
+    expect(splitByMarks("报了 \u0001137\u0002 退出码")).toEqual([
+      { text: "报了 ", hit: false },
+      { text: "137", hit: true },
+      { text: " 退出码", hit: false },
+    ]);
+    expect(splitByMarks("落单 \u0001 的标记")).toEqual([{ text: "落单  的标记", hit: false }]);
   });
 });

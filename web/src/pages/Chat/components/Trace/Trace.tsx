@@ -4,8 +4,8 @@ import cx from "classnames";
 import type { ChatStep } from "@/api/types";
 import { ChevronIcon } from "@/icons/ChevronIcon";
 import { SparkIcon } from "@/icons/SparkIcon";
-import { ToolIcon } from "@/icons/ToolIcon";
 import { formatDuration } from "@/utils/format";
+import { TraceIcon } from "./TraceIcon";
 
 import styles from "./Trace.module.scss";
 
@@ -111,7 +111,7 @@ export function Trace({ steps, isStreaming = false }: Props) {
                   disabled={!step.detail}
                   onClick={() => toggleStep(index)}
                 >
-                  {step.kind === "tool" ? <ToolIcon className={styles.icon} /> : <SparkIcon className={styles.icon} />}
+                  <TraceIcon step={step} className={styles.icon} />
                   <span className={styles.stepTitle}>{step.title}</span>
                   {!isStepRunning && step.duration_ms !== null && (
                     <span className={styles.stepMeta}>{formatDuration(step.duration_ms)}</span>

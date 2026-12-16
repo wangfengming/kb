@@ -256,3 +256,41 @@ def test_history_tool_rejects_empty_query(monkeypatch):
 
     assert "检索词为空" in outcome.text
     assert calls == []
+
+
+def test_search_conversations_dedupes_by_conversation(monkeypatch):
+    """同一会话命中多条消息时只留最高分那条，片段关掉高亮标记。"""
+    captured: dict = {}
+
+    async def fake_client():
+        return object()
+
+    async def fake_request(_client, _method, _url, **kwargs):
+        captured["body"] = kwargs["json"]
+        return _FakeResp(
+            {
+                "hits": {
+                    "hits": [
+                        {
+                            "_source": {"conversation_id": "c1"},
+                            "highlight": {"content": ["\u0001统一用 pnpm\u0002，别用 npm"]},
+                        },
+                        {"_source": {"conversation_id": "c1"}, "highlight": {"content": ["重复"]}},
+                        {"_source": {"conversation_id": "c2"}, "highlight": {}},
+                    ]
+                }
+            }
+        )
+
+    monkeypatch.setattr(message_index.es, "get_client", fake_client)
+    monkeypatch.setattr(message_index.es, "request", fake_request)
+
+    found = asyncio.run(message_index.search_conversations("pnpm", 5))
+
+    # 命中标记要原样带出去：前端按这一对控制字符切分渲染高亮
+    assert found == [("c1", "\u0001统一用 pnpm\u0002，别用 npm"), ("c2", "")]
+    # 多取一些候选：同一会话可能命中多条，去重后还要够 limit 个会话
+    assert captured["body"]["size"] == 25
+    fields = captured["body"]["highlight"]["fields"]["content"]
+    assert fields["pre_tags"] == ["\u0001"]
+    assert fields["post_tags"] == ["\u0002"]

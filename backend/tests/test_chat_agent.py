@@ -62,6 +62,14 @@ def test_trace_payload_tracks_running_step():
     assert trace.payload()["steps"][0]["duration_ms"] == 120
 
 
+def test_tool_step_carries_tool_name():
+    """轨迹要带上工具名：前端据此区分知识库、联网与历史检索的图标。"""
+    trace = Trace()
+    trace.add("tool", "检索知识库", "query=x", running=True, name="search_knowledge")
+
+    assert trace.payload()["steps"][0]["name"] == "search_knowledge"
+
+
 def test_trace_settle_clears_running_before_persist():
     """停止生成时可能还有步骤在跑，落库的轨迹不能把瞬时状态带进去。"""
     trace = Trace()

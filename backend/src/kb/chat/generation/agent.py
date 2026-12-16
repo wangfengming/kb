@@ -266,7 +266,7 @@ async def _run_tools(
         label = tools.TOOL_LABELS.get(name, name)
         args = _args_label(call["function"]["arguments"])
         # 先推一条"执行中"，工具一结束再推最终耗时：前端能看到这一步正在进行
-        step = turn.trace.add("tool", label, f"{args}\n正在执行…", running=True)
+        step = turn.trace.add("tool", label, f"{args}\n正在执行…", running=True, name=name)
         yield ChatEvent("trace", turn.trace.payload())
 
         started = time.perf_counter()
@@ -362,7 +362,9 @@ async def _prefetch_url(turn: Turn, messages: list[dict], available: dict[str, B
     args = json.dumps({"url": url}, ensure_ascii=False)
     started = time.perf_counter()
     outcome = await tools.run(available.get("read_url"), args, call_id)
-    turn.trace.add("tool", "读取链接", f"{url}\n{outcome.summary}", elapsed_ms(started))
+    turn.trace.add(
+        "tool", "读取链接", f"{url}\n{outcome.summary}", elapsed_ms(started), name="read_url"
+    )
     call = {"id": call_id, "type": "function", "function": {"name": "read_url", "arguments": args}}
     messages.append(_assistant_turn("", [call]))
     messages.append({"role": "tool", "tool_call_id": call_id, "content": outcome.text})

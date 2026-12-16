@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals
 import type { ChatStep } from "@/api/types";
 
 import { Trace } from "./Trace";
+import { TOOL_ICONS, toolIconName } from "./TraceIcon";
 
 const runningStep: ChatStep = {
   kind: "thinking",
@@ -61,5 +62,28 @@ describe("Trace", () => {
     fireEvent.click(screen.getByText("已思考"));
 
     expect(screen.queryByText(/执行中/)).toBeNull();
+  });
+
+  it("按工具名区分图标：知识库、联网、历史与压缩各走各的", () => {
+    const toolStep = (name?: string): ChatStep => ({
+      kind: "tool",
+      title: name ?? "未知工具",
+      detail: null,
+      duration_ms: 12,
+      name,
+    });
+
+    expect(toolIconName(toolStep("search_knowledge"))).toBe("search_knowledge");
+    expect(toolIconName(toolStep("web_search"))).toBe("web_search");
+    expect(toolIconName(toolStep("read_url"))).toBe("read_url");
+    // 联网搜索与读取链接共用一个地球图标，其余类别各不相同
+    expect(TOOL_ICONS.read_url).toBe(TOOL_ICONS.web_search);
+    expect(TOOL_ICONS.search_history).not.toBe(TOOL_ICONS.search_knowledge);
+    expect(toolIconName(toolStep("search_history"))).toBe("search_history");
+    expect(toolIconName(toolStep("compact_history"))).toBe("compact_history");
+    // 旧轨迹没有 name、未来新增工具都退回通用图标
+    expect(toolIconName(toolStep())).toBe("tool");
+    expect(toolIconName(toolStep("brand_new_tool"))).toBe("tool");
+    expect(toolIconName({ ...finishedStep, kind: "thinking" })).toBe("thinking");
   });
 });

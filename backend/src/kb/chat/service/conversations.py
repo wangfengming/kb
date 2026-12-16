@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import Literal
 
 from sqlalchemy.engine import Row
 
@@ -15,28 +16,61 @@ from kb.chat.service import usage as usage_service
 
 log = logging.getLogger(__name__)
 
+# 搜索范围用枚举：以后要加「只搜记忆」「只搜文档」不必再改参数语义
+SearchScope = Literal["title", "content"]
 
-async def list_conversations(limit: int, keyword: str) -> list[dict]:
-    """最近会话列表；keyword 只匹配标题，走 ES，不可用时降级为标题 LIKE。"""
+
+async def list_conversations(limit: int, keyword: str, scope: SearchScope = "title") -> list[dict]:
+    """最近会话列表；keyword 匹配标题，scope=content 时同时匹配消息正文。
+
+    内容命中的会话带一段命中片段，前端据此说明「为什么这条命中」。
+    标题命中排在前面：改过的标题是用户认得的名字，比正文里的一句话更接近他要找的会话。
+    """
     keyword = keyword.strip()
     if not keyword:
-        rows = await conversations_db.list_recent(limit)
-    else:
-        ids = await _search_title_ids(keyword, limit)
-        if ids is None:
-            rows = await conversations_db.list_by_title_like(keyword, limit)
-        else:
-            rows = await _rows_in_es_order(ids)
-    return [_row_payload(row) for row in rows]
+        return [_row_payload(row) for row in await conversations_db.list_recent(limit)]
+    found = await _search_conversation_ids(keyword, limit, scope)
+    if found is None:
+        rows = await conversations_db.list_by_title_like(keyword, limit)
+        if scope == "content":
+            extra = await conversations_db.list_by_content_like(keyword, limit)
+            rows = _merge_rows(rows, extra, limit)
+        return [_row_payload(row) for row in rows]
+    ids, snippets = found
+    rows = await _rows_in_es_order(ids)
+    return [_row_payload(row, snippets.get(str(row.id))) for row in rows]
 
 
-async def _search_title_ids(keyword: str, limit: int) -> list[str] | None:
-    """标题命中的会话 id，保持 ES 的相关性顺序；ES 不可用时返回 None 表示降级。"""
+async def _search_conversation_ids(
+    keyword: str, limit: int, scope: SearchScope
+) -> tuple[list[str], dict[str, str]] | None:
+    """标题命中的会话 id（相关性序）与内容命中片段；ES 不可用返回 None 表示降级。"""
     try:
-        return await conversation_index.search_titles(keyword, limit)
+        ids = await conversation_index.search_titles(keyword, limit)
+        if scope != "content":
+            return ids, {}
+        content_hits = await message_index.search_conversations(keyword, limit)
     except Exception as exc:  # noqa: BLE001 - 搜索是增强项，失败要降级而不是让列表报错
-        log.warning("ES 标题检索不可用，降级为标题 LIKE：%s", exc)
+        log.warning("ES 会话检索不可用，降级为 LIKE：%s", exc)
         return None
+    snippets = dict(content_hits)
+    merged = list(ids)
+    for conv_id, _snippet in content_hits:
+        if conv_id not in merged:
+            merged.append(conv_id)
+    return merged[:limit], snippets
+
+
+def _merge_rows(primary: list[Row], extra: list[Row], limit: int) -> list[Row]:
+    """标题命中在前、内容命中补在后，同一会话只留一条。"""
+    seen = {str(row.id) for row in primary}
+    merged = list(primary)
+    for row in extra:
+        if str(row.id) in seen:
+            continue
+        merged.append(row)
+        seen.add(str(row.id))
+    return merged[:limit]
 
 
 async def _rows_in_es_order(ids: list[str]) -> list[Row]:
@@ -181,11 +215,14 @@ def _message_payload(row: Row) -> dict:
     }
 
 
-def _row_payload(row: Row) -> dict:
-    """单条会话的响应字段。"""
-    return {
+def _row_payload(row: Row, snippet: str | None = None) -> dict:
+    """单条会话的响应字段；内容命中时附带命中片段。"""
+    payload = {
         "id": row.id,
         "title": row.title or "新会话",
         "message_count": row.message_count,
         "last_active_at": row.last_active_at.isoformat(),
     }
+    if snippet:
+        payload["snippet"] = snippet
+    return payload

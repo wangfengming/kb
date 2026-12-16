@@ -36,7 +36,8 @@ export async function getConversationUsage(convId: string): Promise<Conversation
 export async function listConversations(query = "", scope: SearchScope = "title"): Promise<ConversationRow[]> {
   const params = new URLSearchParams();
   if (query.trim()) params.set("q", query.trim());
-  if (query.trim() && scope === "content") params.set("scope", scope);
+  // 只把默认值省掉：新增范围时这里不必再改，也不会静默退化成只搜标题
+  if (query.trim() && scope !== "title") params.set("scope", scope);
   const suffix = params.size ? `?${params}` : "";
   const res = await fetch(`/api/conversations${suffix}`);
   if (!res.ok) throw new Error("会话列表加载失败");

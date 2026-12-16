@@ -259,7 +259,7 @@ embedding / rerank 默认指向百炼（`bailian`）；没有 `DASHSCOPE_API_KEY
 | GET | /api/documents/{id}/file | 原始文件：PDF / 图片 / 文本内联预览，其余类型下载 |
 | POST | /api/chat | SSE：session → trace/meta → user → token… → done；另有 title / usage / error / retract |
 | GET | /api/search | 直接检索切片（ES + pgvector + RRF + rerank），返回高亮词、rerank 标记与降级说明 |
-| GET | /api/conversations | 会话列表（消息数、最后活动时间）；q 匹配标题与首条提问（ES，标题权重更高），`scope=content` 时同时搜消息正文 |
+| GET | /api/conversations | 会话列表（消息数、最后活动时间）；q 匹配标题与首条提问（ES，标题权重更高），`scope=title_and_content` 时同时搜消息正文 |
 | PATCH | /api/conversations/{id} | 改会话标题 |
 | DELETE | /api/conversations/{id} | 删除会话及其消息 |
 | GET | /api/conversations/{id}/usage | 上下文水位与本会话累计 token |

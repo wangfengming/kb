@@ -34,12 +34,12 @@ const EMPTY_SEARCH: SearchState = {
 
 const SCOPES: { value: SearchScope; label: string }[] = [
   { value: "title", label: "仅标题" },
-  { value: "content", label: "含内容" },
+  { value: "title_and_content", label: "含内容" },
 ];
 
 const HINTS: Record<SearchScope, string> = {
   title: "输入关键词，搜索会话标题。",
-  content: "输入关键词，同时搜索标题与对话内容。",
+  title_and_content: "输入关键词，同时搜索标题与对话内容。",
 };
 
 /** 搜索会话：输入即查后端；范围可切「仅标题 / 含内容」，内容命中带回片段 */
@@ -52,7 +52,7 @@ export function SearchDialog({ onClose }: Props) {
   const requestSeqRef = useRef(0);
   const scopeRefs = useRef<Record<SearchScope, HTMLButtonElement | null>>({
     title: null,
-    content: null,
+    title_and_content: null,
   });
 
   function clearScheduledSearch(): void {
@@ -117,7 +117,7 @@ export function SearchDialog({ onClose }: Props) {
   function onScopeKeyDown(event: React.KeyboardEvent<HTMLDivElement>): void {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     event.preventDefault();
-    const next: SearchScope = scope === "title" ? "content" : "title";
+    const next: SearchScope = scope === "title" ? "title_and_content" : "title";
     changeScope(next);
     scopeRefs.current[next]?.focus();
   }

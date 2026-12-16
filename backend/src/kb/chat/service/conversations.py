@@ -16,12 +16,13 @@ from kb.chat.service import usage as usage_service
 
 log = logging.getLogger(__name__)
 
-# 搜索范围用枚举：以后要加「只搜记忆」「只搜文档」不必再改参数语义
-SearchScope = Literal["title", "content"]
+# 搜索范围用枚举：带标题也要带正文时值写成 title_and_content，
+# 免得 "content" 被读成「只搜正文」
+SearchScope = Literal["title", "title_and_content"]
 
 
 async def list_conversations(limit: int, keyword: str, scope: SearchScope = "title") -> list[dict]:
-    """最近会话列表；keyword 匹配标题，scope=content 时同时匹配消息正文。
+    """最近会话列表；keyword 匹配标题，scope=title_and_content 时同时匹配消息正文。
 
     内容命中的会话带一段命中片段，前端据此说明「为什么这条命中」。
     标题命中排在前面：改过的标题是用户认得的名字，比正文里的一句话更接近他要找的会话。
@@ -32,7 +33,7 @@ async def list_conversations(limit: int, keyword: str, scope: SearchScope = "tit
     found = await _search_conversation_ids(keyword, limit, scope)
     if found is None:
         rows = await conversations_db.list_by_title_like(keyword, limit)
-        if scope == "content":
+        if scope == "title_and_content":
             extra = await conversations_db.list_by_content_like(keyword, limit)
             rows = _merge_rows(rows, extra, limit)
         return [_row_payload(row) for row in rows]
@@ -47,7 +48,7 @@ async def _search_conversation_ids(
     """标题命中的会话 id（相关性序）与内容命中片段；ES 不可用返回 None 表示降级。"""
     try:
         ids = await conversation_index.search_titles(keyword, limit)
-        if scope != "content":
+        if scope != "title_and_content":
             return ids, {}
         content_hits = await message_index.search_conversations(keyword, limit)
     except Exception as exc:  # noqa: BLE001 - 搜索是增强项，失败要降级而不是让列表报错

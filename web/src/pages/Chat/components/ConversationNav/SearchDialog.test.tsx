@@ -110,7 +110,7 @@ describe("SearchDialog", () => {
     });
 
     expect(contentOption.getAttribute("aria-checked")).toBe("true");
-    expect(searchMock).toHaveBeenLastCalledWith("退出码", "content");
+    expect(searchMock).toHaveBeenLastCalledWith("退出码", "title_and_content");
     expect(screen.getByText("137").tagName).toBe("MARK");
   });
 
@@ -132,7 +132,7 @@ describe("SearchDialog", () => {
     const first = renderDialog();
     fireEvent.click(screen.getByRole("radio", { name: "含内容" }));
 
-    expect(localStorage.getItem("kb.chat.searchScope")).toBe("content");
+    expect(localStorage.getItem("kb.chat.searchScope")).toBe("title_and_content");
 
     first.unmount();
     renderDialog();

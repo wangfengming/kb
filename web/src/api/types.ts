@@ -91,8 +91,8 @@ export interface MessagePage {
   has_more: boolean;
 }
 
-/** 会话搜索范围：仅标题，或同时搜消息正文 */
-export type SearchScope = "title" | "content";
+/** 会话搜索范围：仅标题，或标题 + 消息正文（不是「只搜正文」） */
+export type SearchScope = "title" | "title_and_content";
 
 export interface ConversationRow {
   id: string;

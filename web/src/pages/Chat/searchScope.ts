@@ -7,7 +7,7 @@ const SEARCH_SCOPE_KEY = "kb.chat.searchScope";
 /** 读取上次选的范围；隐私模式下 localStorage 会抛错，一律退回仅标题 */
 export function readSearchScope(): SearchScope {
   try {
-    if (localStorage.getItem(SEARCH_SCOPE_KEY) === "content") return "content";
+    if (localStorage.getItem(SEARCH_SCOPE_KEY) === "title_and_content") return "title_and_content";
   } catch {
     return "title";
   }

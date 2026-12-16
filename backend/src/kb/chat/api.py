@@ -99,7 +99,7 @@ async def list_conversations(
         conversations.SearchScope, Query(description="搜索范围：仅标题或含正文")
     ] = "title",
 ) -> list[dict]:
-    """最近的会话；q 匹配标题，scope=content 时同时匹配消息正文。"""
+    """最近的会话；q 匹配标题，scope=title_and_content 时同时匹配消息正文。"""
     return await conversations.list_conversations(limit, q, scope)
 
 

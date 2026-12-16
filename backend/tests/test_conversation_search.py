@@ -416,7 +416,7 @@ def test_content_scope_merges_title_and_message_hits(monkeypatch):
     monkeypatch.setattr(message_index, "search_conversations", fake_content)
     monkeypatch.setattr(conversations_db, "list_by_ids", fake_by_ids)
 
-    rows = asyncio.run(conversations.list_conversations(10, "pnpm", "content"))
+    rows = asyncio.run(conversations.list_conversations(10, "pnpm", "title_and_content"))
 
     assert [row["id"] for row in rows] == ["b", "c"]
     # 服务层不改写片段：高亮标记要一路传到前端
@@ -441,7 +441,7 @@ def test_content_scope_degrades_to_like_on_both_paths(monkeypatch):
     monkeypatch.setattr(conversations_db, "list_by_title_like", title_like)
     monkeypatch.setattr(conversations_db, "list_by_content_like", content_like)
 
-    rows = asyncio.run(conversations.list_conversations(10, "pnpm", "content"))
+    rows = asyncio.run(conversations.list_conversations(10, "pnpm", "title_and_content"))
 
     assert [row["id"] for row in rows] == ["a", "d"]
     assert "snippet" not in rows[0]

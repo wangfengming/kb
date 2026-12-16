@@ -72,3 +72,21 @@ def test_post_json_gives_up_after_three_attempts(monkeypatch):
 
     assert caught.value.retryable is True
     assert client.calls == 3
+
+
+def test_close_client_stops_recreation(monkeypatch):
+    """退出阶段后台任务仍可能发请求：关掉之后不能再建客户端。"""
+    closed: list[bool] = []
+
+    class _FakeClient:
+        async def aclose(self) -> None:
+            closed.append(True)
+
+    monkeypatch.setattr(http, "_client", _FakeClient())
+    monkeypatch.setattr(http, "_closed", False)
+
+    asyncio.run(http.close_client())
+
+    assert closed == [True]
+    with pytest.raises(ProviderError, match="已关闭"):
+        http.client()

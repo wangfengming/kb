@@ -18,12 +18,19 @@ RETRY_BASE_DELAY_S = 0.5
 log = logging.getLogger(__name__)
 
 _client: httpx.AsyncClient | None = None
+# 退出阶段关掉之后不再重建：后台任务仍可能发请求，重建出来的池没人回收
+_closed = False
 
 
 def client() -> httpx.AsyncClient:
+    """复用共享长连接客户端；close_client() 之后抛 ProviderError，不再重建。"""
     global _client
-    if _client is None:
-        _client = httpx.AsyncClient(
+    if _closed:
+        raise ProviderError("HTTP 客户端已关闭，进程正在退出")
+    # 先落局部变量：全局变量在分支里赋值后，部分检查器仍按 AsyncClient | None 看待
+    http_client = _client
+    if http_client is None:
+        http_client = httpx.AsyncClient(
             timeout=httpx.Timeout(60, connect=10),
             # httpx 默认的 keep-alive 很短：检索空闲一两分钟后，下一条 query 要重新
             # 建连（DNS + TCP + TLS）；解析抖动或网络慢时会把首条检索拖到 1s 以上。
@@ -33,14 +40,18 @@ def client() -> httpx.AsyncClient:
                 keepalive_expiry=300,
             ),
         )
-    return _client
+        _client = http_client
+    return http_client
 
 
 async def close_client() -> None:
-    global _client
-    if _client is not None:
-        await _client.aclose()
-        _client = None
+    """关闭共享客户端并停止重建；进程退出时调用。"""
+    global _client, _closed
+    _closed = True
+    http_client = _client
+    _client = None
+    if http_client is not None:
+        await http_client.aclose()
 
 
 async def _post_json(url: str, body: dict, headers: dict, what: str) -> dict:

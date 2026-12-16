@@ -83,6 +83,15 @@ def test_invalid_tool_calls_keep_raw_arguments_for_retry():
     assert calls[0]["id"] == "call_2"
 
 
+def test_tool_call_payload_only_trusts_string_id_and_name():
+    """非字符串的 id / name 不拼成垃圾，按序号补 id、名字置空。"""
+    assert llm._call_payload(None, 123, {}, 3) == {
+        "id": "call_3",
+        "type": "function",
+        "function": {"name": "", "arguments": "{}"},
+    }
+
+
 def test_text_of_reads_content_blocks():
     message = AIMessage(content=[{"type": "text", "text": "结论"}, {"type": "image"}])
 
@@ -234,18 +243,22 @@ def test_error_message_scrubs_api_key(monkeypatch):
     assert "***" in message
 
 
-def test_close_models_clears_cached_instances(monkeypatch):
+def test_close_models_refuses_to_rebuild(monkeypatch):
+    """退出阶段后台任务仍可能起模型调用：关掉之后不能再建客户端。"""
     monkeypatch.setattr(settings, "llm_provider", "stub")
+    monkeypatch.setattr(llm, "_closed", False)
     llm._build.cache_clear()
-    first = llm.chat_model("stub-model")
+    llm.chat_model("stub-model")
 
     asyncio.run(llm.close_models())
 
-    assert llm.chat_model("stub-model") is not first
+    with pytest.raises(ProviderError, match="已关闭"):
+        llm.chat_model("stub-model")
     llm._build.cache_clear()
 
 
-def test_close_models_closes_underlying_client():
+def test_close_models_closes_underlying_client(monkeypatch):
+    monkeypatch.setattr(llm, "_closed", False)
     model = llm._DeepSeekChat(model_name="deepseek-chat", api_key=SecretStr("sk-test"))
     client = model.root_async_client
     llm._instances.append(model)

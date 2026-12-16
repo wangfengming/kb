@@ -89,6 +89,7 @@ class StubChatModel(BaseChatModel):
         text = _stub_text(messages)
         for start in range(0, len(text), 12):
             await asyncio.sleep(0.01)
+            # noinspection argument-list
             chunk = ChatGenerationChunk(message=AIMessageChunk(content=text[start : start + 12]))
             if run_manager:
                 await run_manager.on_llm_new_token(chunk.text, chunk=chunk)
@@ -136,16 +137,16 @@ def token_usage(message: BaseMessage | None) -> dict[str, int]:
     vendor: dict = dict((message.response_metadata or {}).get("token_usage") or {})
     prompt = _as_int(meta.get("input_tokens")) or _as_int(vendor.get("prompt_tokens"))
     completion = _as_int(meta.get("output_tokens")) or _as_int(vendor.get("completion_tokens"))
-    cache = _as_int(details.get("cache_read")) or _as_int(vendor.get("prompt_cache_hit_tokens"))
+    cache_hit = _as_int(details.get("cache_read")) or _as_int(vendor.get("prompt_cache_hit_tokens"))
     if not (prompt or completion):
         return {}
     return {
         "prompt_tokens": prompt,
         "completion_tokens": completion,
         "total_tokens": prompt + completion,
-        "prompt_cache_hit_tokens": cache,
+        "prompt_cache_hit_tokens": cache_hit,
         "prompt_cache_miss_tokens": _as_int(vendor.get("prompt_cache_miss_tokens"))
-        or max(0, prompt - cache),
+        or max(0, prompt - cache_hit),
     }
 
 
@@ -169,11 +170,12 @@ def tool_calls_of(message: BaseMessage) -> list[dict]:
 
 
 def _call_payload(call_id: object, name: object, args: object, index: int) -> dict:
+    """工具调用归一：id 与 name 只认字符串，缺失时按序号补，不把任意对象 str 成垃圾。"""
     raw = args if isinstance(args, str) else json.dumps(args or {}, ensure_ascii=False)
     return {
-        "id": str(call_id or f"call_{index}"),
+        "id": call_id if isinstance(call_id, str) and call_id else f"call_{index}",
         "type": "function",
-        "function": {"name": str(name or ""), "arguments": raw},
+        "function": {"name": name if isinstance(name, str) else "", "arguments": raw},
     }
 
 
@@ -189,7 +191,9 @@ def error_message(exc: Exception) -> str:
 
 
 # 真实模型持有 HTTP 连接池；退出时按实例关闭，stub 不在其中
-_instances: list[BaseChatModel] = []
+_instances: list[_DeepSeekChat] = []
+# 退出阶段关完之后不再重建：后台任务仍可能起新的模型调用，重建的连接池没人回收
+_closed = False
 
 
 @cache
@@ -200,18 +204,21 @@ def _build(
     timeout: float | None,
     max_retries: int,
 ) -> BaseChatModel:
+    if _closed:
+        raise ProviderError("模型已关闭，进程正在退出")
     if settings.llm_provider == "stub":
         return StubChatModel()
     if not settings.deepseek_api_key:
         raise ProviderError("未配置 DEEPSEEK_API_KEY")
-    # pydantic 模型字段名是 model_name，alias 为 model；用字段名让 mypy 能校验
+    # 一律用 pydantic 字段名（model_name / api_base / request_timeout），不用 alias
+    # （model / base_url / timeout）：运行时等价，但 alias 在 IDE 合成的签名里对不上
     model_instance = _DeepSeekChat(
         model_name=model,
         api_key=SecretStr(settings.deepseek_api_key),
-        base_url=settings.llm_base_url.rstrip("/"),
+        api_base=settings.llm_base_url.rstrip("/"),
         temperature=temperature,
         max_tokens=max_tokens,
-        timeout=timeout,
+        request_timeout=timeout,
         max_retries=max_retries,
         # DeepSeek 的缓存命中字段只在原始 usage 里，必须显式打开流式用量
         stream_usage=True,
@@ -233,9 +240,12 @@ def chat_model(
 
 
 async def close_models() -> None:
-    """进程退出时释放模型自带的连接池；未被缓存的配置无需关闭。"""
+    """进程退出时释放每个模型自带的连接池并清空缓存；之后不再重建。"""
+    global _closed
+    _closed = True
     for model in _instances:
-        client = getattr(model, "root_async_client", None)
+        # root_async_client 在 langchain 里标注是 Any，实际是 AsyncOpenAI；未初始化时跳过
+        client = model.root_async_client
         if client is not None:
             await client.close()
     _instances.clear()
@@ -278,20 +288,20 @@ async def stream_chat_with_tools(
 
     calls = tool_calls_of(accumulated) if accumulated is not None else []
     if calls:
-        yield ("tool_calls", calls)
+        yield "tool_calls", calls
 
 
 def _chunk_events(chunk: BaseMessage) -> Iterator[tuple[str, object]]:
     """一条流式分片 → 零到多条事件；正文与推理分开，用量单独透出。"""
     reasoning = chunk.additional_kwargs.get("reasoning_content")
     if reasoning:
-        yield ("reasoning", str(reasoning))
+        yield "reasoning", str(reasoning)
     text = text_of(chunk)
     if text:
-        yield ("content", text)
+        yield "content", text
     usage = token_usage(chunk)
     if usage:
-        yield ("usage", usage)
+        yield "usage", usage
 
 
 async def complete_text(prompt: str, model: str | None = None, max_tokens: int = 128) -> str:

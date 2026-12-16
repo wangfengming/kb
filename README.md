@@ -25,30 +25,33 @@
 
 ### 界面
 
-<table>
-  <tr>
-    <td width="50%"><a href="docs/assets/chat.png"><img src="docs/assets/chat.png" width="100%" alt="问答页：流式回答、思考轨迹与引用" /></a></td>
-    <td width="50%"><a href="docs/assets/search.png"><img src="docs/assets/search.png" width="100%" alt="检索页：切片级命中与关键词高亮" /></a></td>
-  </tr>
-  <tr>
-    <td><sub><b>问答</b>：流式回答，思考 / 检索步骤可展开，引用回到原文</sub></td>
-    <td><sub><b>检索</b>：不经过对话，直接看切片命中与关键词高亮</sub></td>
-  </tr>
-  <tr>
-    <td width="50%"><a href="docs/assets/documents.png"><img src="docs/assets/documents.png" width="100%" alt="文档页：上传与解析进度" /></a></td>
-    <td width="50%"><a href="docs/assets/doc.png"><img src="docs/assets/doc.png" width="100%" alt="文档详情：按原结构还原正文" /></a></td>
-  </tr>
-  <tr>
-    <td><sub><b>文档</b>：拖拽上传，排队 / 解析 / 向量化进度实时更新</sub></td>
-    <td><sub><b>文档详情</b>：按解析出的 markdown 展示正文与元信息</sub></td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center">
-      <a href="docs/assets/memories.png"><img src="docs/assets/memories.png" width="50%" alt="记忆页：画像、偏好与背景" /></a>
-      <br /><sub><b>记忆</b>：自动抽取 + 人工维护，跨会话注入</sub>
-    </td>
-  </tr>
-</table>
+![问答页：流式回答、思考轨迹与引用](docs/assets/chat.png)
+
+<sub><b>问答</b>：流式回答，思考 / 检索步骤可展开，引用回到原文</sub>
+
+![检索页：切片级命中与关键词高亮](docs/assets/search.png)
+
+<sub><b>检索</b>：不经过对话，直接看切片命中与关键词高亮</sub>
+
+![文档页：上传与解析进度](docs/assets/documents.png)
+
+<sub><b>文档</b>：拖拽上传，排队 / 解析 / 向量化进度实时更新</sub>
+
+![文档详情：按原结构还原正文](docs/assets/doc.png)
+
+<sub><b>文档详情</b>：按解析出的 markdown 展示正文与元信息</sub>
+
+![记忆页：画像、偏好与背景](docs/assets/memories.png)
+
+<sub><b>记忆</b>：自动抽取 + 人工维护，跨会话注入</sub>
+
+![问答页：历史会话检索的工具步骤与命中说明](docs/assets/search_history.png)
+
+<sub><b>历史检索</b>：模型按需翻本会话或其他会话的原文，轨迹写明取了几条、共命中多少</sub>
+
+<a href="docs/assets/usage.png"><img src="docs/assets/usage.png" width="55%" alt="上下文用量浮层：水位、压缩余量与累计 token" /></a>
+
+<sub><b>上下文用量</b>：已用水位、距自动压缩的余量、本会话累计 token 与缓存命中率</sub>
 
 ## 目录
 

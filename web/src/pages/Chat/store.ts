@@ -94,17 +94,16 @@ export async function sendMessage(text: string): Promise<void> {
   await runStream(message);
 }
 
-/** 重新生成：丢掉最后一条回答，用同一个问题再要一次；停止生成留下的提问也从这里重试 */
+/** 重试末轮时，只有已落库的提问能使用服务端的重新生成路径。 */
 export async function regenerate(): Promise<void> {
   if (state.pending || state.isLoadingConversation) return;
-  const lastUser = [...state.messages].reverse().find((item) => item.role === "user");
-  if (!lastUser) return;
-  const messages = [...state.messages];
-  while (messages.length && messages[messages.length - 1].role === "assistant") {
-    messages.pop();
-  }
+  const index = lastUserIndex(state.messages);
+  if (index < 0) return;
+  const lastUser = state.messages[index];
+  const messages = state.messages.slice(0, index + 1);
+  const previousAnswers = state.messages.slice(index + 1);
   commit({ messages, pending: true, error: null, editingId: null });
-  await runStream(lastUser.content, { regenerate: true });
+  await runStream(lastUser.content, { regenerate: isPersistedId(lastUser.id), previousAnswers });
 }
 
 /** 继续生成：沿用被停止那条回答的半截内容续写，不重新检索、不从头再来 */
@@ -126,7 +125,7 @@ export function cancelEdit(): void {
   commit({ editingId: null });
 }
 
-/** 编辑重发：截断这条提问之后的本地消息，服务端会删掉对应记录后重新生成 */
+/** 已保存的旧轮次保留到服务端确认替换，准备阶段失败时仍可继续编辑。 */
 export async function sendEdited(text: string): Promise<void> {
   const editingId = state.editingId;
   if (!editingId || state.pending || state.isLoadingConversation) return;
@@ -137,16 +136,16 @@ export async function sendEdited(text: string): Promise<void> {
     commit({ editingId: null });
     return;
   }
-  const messages = [...state.messages.slice(0, index + 1)];
-  messages[index] = { ...messages[index], content: message, createdAt: new Date().toISOString() };
-  commit({ messages, editingId: null, pending: true, error: null });
   // 乐观插入、还没拿到库 id 的提问没有服务端记录，按普通提问重发即可
   const editMessageId = isPersistedId(editingId) ? editingId : undefined;
+  if (!editMessageId) adoptUserMessageId(editingId, message);
+  commit({ editingId: null, pending: true, error: null });
   await runStream(message, { editMessageId });
 }
 
 interface StreamOptions {
   regenerate?: boolean;
+  previousAnswers?: Message[];
   /** 编辑重发：被改写的提问 id（库里的数字 id） */
   editMessageId?: string;
   /** 续写：目标回答 id（库里的数字 id） */
@@ -172,7 +171,12 @@ async function runStream(message: string, options: StreamOptions = {}): Promise<
         continue_message_id: options.continueMessageId ? Number(options.continueMessageId) : undefined,
       },
       (event) => {
-        if (runId === runSeq) handleEvent(event);
+        if (runId !== runSeq) return;
+        if (event.type === "user") {
+          adoptUserMessageId(String(event.message_id), options.editMessageId ? message : undefined);
+        } else {
+          handleEvent(event, options.previousAnswers);
+        }
       },
       local.signal,
     );
@@ -187,13 +191,7 @@ async function runStream(message: string, options: StreamOptions = {}): Promise<
         else finishStopped();
       }
     } else {
-      // 续写失败：原回答保持原样，临时增量随流式状态一起丢掉
-      if (state.continuingId) resetStream();
-      commit({
-        continuingId: null,
-        error: error instanceof Error ? error.message : "请求失败",
-      });
-      endStream();
+      finishError(error instanceof Error ? error.message : "请求失败", options.previousAnswers);
     }
   } finally {
     if (runId === runSeq) {
@@ -203,7 +201,7 @@ async function runStream(message: string, options: StreamOptions = {}): Promise<
   }
 }
 
-function handleEvent(event: StreamEvent): void {
+function handleEvent(event: Exclude<StreamEvent, { type: "user" }>, previousAnswers?: Message[]): void {
   if (event.type === "session") {
     const isNew = state.conversationId === null;
     commit({ conversationId: event.conversation_id });
@@ -214,8 +212,6 @@ function handleEvent(event: StreamEvent): void {
     }
   } else if (event.type === "title") {
     applyTitle(event.conversation_id, event.title);
-  } else if (event.type === "user") {
-    adoptUserMessageId(String(event.message_id));
   } else if (event.type === "meta") {
     setStreamMeta(event.meta);
   } else if (event.type === "trace") {
@@ -231,20 +227,30 @@ function handleEvent(event: StreamEvent): void {
     if (state.continuingId) continuation.finish(event.content);
     else finishReply(event.content);
   } else if (event.type === "error") {
-    // 服务端报错后这一轮就结束了：续写丢掉临时增量，普通轮次收尾气泡
-    if (state.continuingId) resetStream();
-    else endStream();
-    commit({ continuingId: null, error: event.message });
+    finishError(event.message, previousAnswers);
   }
 }
 
-/** 乐观插入的提问没有库 id；换成服务端 id 后，编辑重发才能定位这一条 */
-function adoptUserMessageId(messageId: string): void {
+/** 编辑确认时一并切换正文与 ID，避免压缩失败覆盖仍有效的旧问答。 */
+function adoptUserMessageId(messageId: string, content?: string): void {
   const index = lastUserIndex(state.messages);
-  if (index < 0 || state.messages[index].id === messageId) return;
-  const messages = [...state.messages];
-  messages[index] = { ...messages[index], id: messageId };
+  if (index < 0) return;
+  const previous = state.messages[index];
+  const messages = content === undefined ? [...state.messages] : state.messages.slice(0, index + 1);
+  messages[index] =
+    content === undefined
+      ? { ...previous, id: messageId }
+      : { ...previous, id: messageId, content, createdAt: new Date().toISOString() };
   commit({ messages });
+}
+
+function finishError(error: string, previousAnswers?: Message[]): void {
+  if (state.continuingId) resetStream();
+  else endStream();
+  // 重新生成只有成功时才替换库里的回答，错误收尾应继续展示原回答。
+  const restore = previousAnswers?.length && !replySettled && state.messages.at(-1)?.role === "user";
+  const messages = restore ? [...state.messages, ...previousAnswers] : state.messages;
+  commit({ messages, continuingId: null, error });
 }
 
 function finishReply(content: string): void {

@@ -299,26 +299,18 @@ async def remove_conversation(conv_id: str) -> None:
         log.warning("会话消息清理失败（%s）：%s", conv_id, exc)
 
 
-async def remove_messages(conv_id: str, from_id: int) -> None:
-    """清掉本会话里 id ≥ from_id 的条目：编辑重发是整段替换，旧条目不删就会继续参与检索。
-
-    删不掉的残留仍会被回表过滤挡住，但那会让命中总数虚高、还占候选位，所以按区间主动清。
-    """
-    query = {
-        "bool": {
-            "filter": [
-                {"term": {"conversation_id": conv_id}},
-                {"range": {"message_id": {"gte": from_id}}},
-            ]
-        }
-    }
+async def remove_messages(message_ids: list[int]) -> None:
+    """只清理已从 PG 删除的消息，避免命中旧消息挤占候选位。"""
+    if not message_ids:
+        return
+    query = {"terms": {"message_id": message_ids}}
     try:
         await asyncio.wait_for(
             es.delete_by_query(settings.es_message_index, query, refresh=False),
             timeout=settings.es_index_timeout_s,
         )
     except Exception as exc:  # noqa: BLE001 - 索引是派生数据，不能因为清理失败让编辑失败
-        log.warning("会话消息清理失败（%s ≥ %s）：%s", conv_id, from_id, exc)
+        log.warning("会话消息清理失败（%d 条）：%s", len(message_ids), exc)
 
 
 async def remove_message(message_id: int) -> None:

@@ -1,4 +1,4 @@
-"""上下文预算与滚动摘要：自动压缩的触发判断、摘要生成和本地兜底。"""
+"""上下文预算与滚动摘要：自动压缩的触发判断、摘要生成与保存。"""
 
 from __future__ import annotations
 
@@ -61,19 +61,22 @@ class Compaction:
 
     conv_id: str
     rows: list
-    upto: int
     tokens: int
 
 
+class CompactionError(Exception):
+    """本轮未能生成或保存新摘要。"""
+
+
 async def plan_compaction(
-    conv_id: str, summary: str, upto: int, memory_text: str
+    conv_id: str, summary: str, upto: int, memory_text: str, *, before_id: int | None = None
 ) -> Compaction | None:
     """未摘要历史达到 token 高水位时选出要压缩的消息；None 表示本轮不用压。
 
     memory_text（记忆块渲染出来的那段）与摘要一样压缩不掉，但确实占上下文，所以计入触发判断——
     界面上的「距下次压缩」才和这里同口径。
     """
-    rows = await db.load_retained_messages(conv_id, upto)
+    rows = await db.load_retained_messages(conv_id, upto, before_id=before_id)
     keep_recent = settings.summary_raw_tail_turns * 2
     # 最近几轮保留原文：摘要只压更早的部分，但水位判断看完整上下文
     # 写成 len - keep_recent 而不是 rows[:-keep_recent]：后者在 keep_recent=0 时是 rows[:0]
@@ -107,20 +110,18 @@ async def plan_compaction(
     if not source:
         return None
     tokens = sum(estimate_tokens(str(row.content)) for row in source)
-    return Compaction(conv_id, source, upto, tokens)
+    return Compaction(conv_id, source, tokens)
 
 
 async def run_compaction(plan: Compaction, summary: str) -> tuple[str, int]:
-    """执行压缩；模型不可用或落库失败时返回旧摘要与旧水位，由调用方标记失败。"""
+    """新摘要和消息边界保存成功后才返回；失败抛出 CompactionError。"""
     text = await _summarize(summary, plan.rows)
-    if not text:
-        return summary, plan.upto
     next_upto = int(plan.rows[-1].id)
     try:
         await conversations_db.save_summary_state(plan.conv_id, text, next_upto)
-    except Exception as exc:  # noqa: BLE001 - 摘要失败不影响本轮回答
+    except Exception as exc:
         log.warning("会话摘要落库失败：%s", exc)
-        return summary, plan.upto
+        raise CompactionError from exc
     return text, next_upto
 
 
@@ -129,15 +130,13 @@ def running_detail(plan: Compaction) -> str:
     return f"把最早的 {len(plan.rows)} 条消息（约 {plan.tokens} tokens）压成摘要…"
 
 
-def result_detail(plan: Compaction, summary: str, compressed: str) -> str:
-    """压缩结束时的轨迹文案；没压成（返回旧摘要）时如实说，不显示成已压缩。"""
-    if compressed == summary:
-        return "摘要模型不可用，本轮继续使用旧摘要"
+def result_detail(plan: Compaction, compressed: str) -> str:
+    """摘要保存成功后的轨迹文案。"""
     return f"压缩 {len(plan.rows)} 条消息（约 {plan.tokens} tokens）→ {len(compressed)} 字摘要"
 
 
 async def _summarize(summary: str, rows: list) -> str:
-    """调用小模型压缩旧消息；失败时用有界本地摘要兜底。"""
+    """仅接受模型生成的非空摘要，避免推进水位后丢掉未被总结的上下文。"""
     lines = [
         f"{'用户' if row.role == 'user' else '助手'}：{str(row.content)[:SUMMARY_LINE_CHARS]}"
         for row in rows
@@ -153,21 +152,14 @@ async def _summarize(summary: str, rows: list) -> str:
             settings.llm_classifier_model,
             max_tokens=min(settings.context_target_tokens, 1200),
         )
-        text = text.strip()[: settings.summary_max_chars]
-        if text:
-            return text
-    except Exception as exc:  # noqa: BLE001 - 摘要失败不能阻断回答
+    except Exception as exc:
         log.warning("会话摘要模型不可用：%s", exc)
-    return _local_summary(summary, rows)
-
-
-def _local_summary(summary: str, rows: list) -> str:
-    """模型不可用时的本地兜底：保留旧摘要和最近用户原话。"""
-    items = [summary] if summary else []
-    for row in rows:
-        if row.role != "user":
-            continue
-        text = str(row.content).strip()[:160]
-        if text:
-            items.append(f"用户曾{text}")
-    return "\n".join(items)[-settings.summary_max_chars :]
+        raise CompactionError from exc
+    text = text.strip()
+    if not text:
+        log.warning("会话摘要模型返回空摘要")
+        raise CompactionError
+    if len(text) > settings.summary_max_chars:
+        log.warning("会话摘要超过长度上限：%d 字", len(text))
+        raise CompactionError
+    return text

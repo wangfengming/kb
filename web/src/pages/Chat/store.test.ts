@@ -2,20 +2,17 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
 
 import { getConversationUsage, listMessages, streamChat } from "@/api/client";
-import type { ChatMeta, ConversationUsage, MessagePage, MessageRow, StreamEvent } from "@/api/types";
+import type { ChatMeta, MessagePage, StreamEvent } from "@/api/types";
 
 import { applyTitle, upsertConversation } from "./conversations";
+import { page, row, usage } from "./store.fixtures";
 import { useStream } from "./stream";
 import {
-  continueAnswer,
   loadConversation,
   loadOlder,
   newConversation,
   onConversationCreated,
-  regenerate,
-  sendEdited,
   sendMessage,
-  startEdit,
   stopStreaming,
   useChat,
 } from "./store";
@@ -41,28 +38,6 @@ const meta: ChatMeta = {
   probe_top1: 0.8,
   sources: [{ index: 1, source_type: "document", doc_name: "使用手册" }],
 };
-
-const usage: ConversationUsage = {
-  context: { used_tokens: 10, compaction_at_tokens: 100, hard_ceiling_tokens: 200, remaining_tokens: 190, ratio: 0.1 },
-  cumulative: { input_tokens: 10, output_tokens: 5, cache_hit_tokens: 4, cache_miss_tokens: 6, cache_hit_ratio: 0.4 },
-};
-
-function row(id: number, role: "user" | "assistant", content: string): MessageRow {
-  return {
-    id,
-    role,
-    content,
-    route: "kb",
-    sources: null,
-    trace: null,
-    created_at: "2026-12-10T10:00:00Z",
-    stopped: false,
-  };
-}
-
-function page(has_more: boolean, ...messages: MessageRow[]): MessagePage {
-  return { messages, has_more };
-}
 
 /** 让 streamChat 的回调、catch、finally 依次跑完 */
 async function flushAsync(): Promise<void> {
@@ -235,71 +210,6 @@ describe("Chat store", () => {
     expect(stream.result.current).toEqual({ active: false, text: "写到一半", meta: null, trace: null });
   });
 
-  it("续写被停止的回答：带 continue_message_id，内容续在原气泡里", async () => {
-    listMock.mockResolvedValue(
-      page(false, row(1, "user", "长问题"), { ...row(2, "assistant", "写到一半"), stopped: true }),
-    );
-    usageMock.mockResolvedValue(usage);
-    const { result } = renderHook(() => useChat());
-    await act(async () => {
-      await loadConversation("conv-1");
-    });
-
-    streamMock.mockImplementationOnce(async (_body, onEvent) => {
-      onEvent({ type: "token", text: "，后半段" });
-      onEvent({ type: "done", content: "写到一半，后半段", message_id: 2 });
-    });
-    await act(async () => {
-      await continueAnswer("2");
-    });
-
-    expect(streamMock.mock.calls[0][0]).toMatchObject({
-      message: "",
-      conversation_id: "conv-1",
-      continue_message_id: 2,
-    });
-    expect(result.current.messages).toHaveLength(2);
-    expect(result.current.messages[1]).toMatchObject({
-      content: "写到一半，后半段",
-      stopped: undefined,
-    });
-    expect(result.current.pending).toBe(false);
-  });
-
-  it("续写中途停止：已续出的内容留在原回答上并保持可继续", async () => {
-    listMock.mockResolvedValue(
-      page(false, row(1, "user", "长问题"), { ...row(2, "assistant", "写到一半"), stopped: true }),
-    );
-    usageMock.mockResolvedValue(usage);
-    const { result } = renderHook(() => useChat());
-    await act(async () => {
-      await loadConversation("conv-1");
-    });
-
-    streamMock.mockImplementationOnce((_body, onEvent, signal) => {
-      onEvent({ type: "token", text: "，后半段" });
-      return new Promise((_resolve, reject) => {
-        signal.addEventListener("abort", () => reject(new Error("请求已中断")));
-      });
-    });
-    let running!: Promise<void>;
-    await act(async () => {
-      running = continueAnswer("2");
-    });
-    act(() => {
-      stopStreaming();
-    });
-    await act(async () => {
-      await running;
-    });
-
-    expect(result.current.messages[1]).toMatchObject({
-      content: "写到一半，后半段",
-      stopped: true,
-    });
-    expect(result.current.pending).toBe(false);
-  });
-
   it("服务端返回 error：气泡收尾，不留光标", async () => {
     streamMock.mockImplementationOnce(async (_body, onEvent) => {
       onEvent({ type: "session", conversation_id: "conv-1" });
@@ -319,70 +229,6 @@ describe("Chat store", () => {
     expect(result.current.messages.map((message) => message.role)).toEqual(["user"]);
   });
 
-  it("续写失败：原回答保持原样并清掉续写状态", async () => {
-    listMock.mockResolvedValue(
-      page(false, row(1, "user", "长问题"), { ...row(2, "assistant", "写到一半"), stopped: true }),
-    );
-    usageMock.mockResolvedValue(usage);
-    const { result } = renderHook(() => useChat());
-    await act(async () => {
-      await loadConversation("conv-1");
-    });
-
-    streamMock.mockImplementationOnce(async (_body, onEvent) => {
-      onEvent({ type: "token", text: "，没写完" });
-      onEvent({ type: "error", message: "模型超时" });
-    });
-    await act(async () => {
-      await continueAnswer("2");
-    });
-
-    expect(result.current.messages[1]).toMatchObject({
-      content: "写到一半",
-      stopped: true,
-    });
-    expect(result.current.continuingId).toBeNull();
-    expect(result.current.error).toBe("模型超时");
-  });
-
-  it("停止后重新回答：沿用那条提问，不追加重复的用户消息", async () => {
-    streamMock.mockImplementationOnce((_body, _onEvent, signal) => {
-      return new Promise((_resolve, reject) => {
-        signal.addEventListener("abort", () => reject(new Error("请求已中断")));
-      });
-    });
-    const { result } = renderHook(() => useChat());
-    let streaming!: Promise<void>;
-    await act(async () => {
-      streaming = sendMessage("被打断的问题");
-    });
-    act(() => {
-      stopStreaming();
-    });
-    await act(async () => {
-      await streaming;
-    });
-    expect(result.current.messages.map((message) => [message.role, message.content])).toEqual([
-      ["user", "被打断的问题"],
-    ]);
-
-    streamMock.mockImplementationOnce(async (_body, onEvent) => {
-      onEvent({ type: "done", content: "这次回答完整" });
-    });
-    await act(async () => {
-      await regenerate();
-    });
-
-    expect(result.current.messages.map((message) => [message.role, message.content])).toEqual([
-      ["user", "被打断的问题"],
-      ["assistant", "这次回答完整"],
-    ]);
-    expect(streamMock.mock.calls[1][0]).toMatchObject({
-      message: "被打断的问题",
-      regenerate: true,
-    });
-  });
-
   it("提问落库后把本地 id 换成服务端 id", async () => {
     streamMock.mockImplementation(async (_body, onEvent) => {
       onEvent({ type: "session", conversation_id: "conv-1" });
@@ -397,41 +243,6 @@ describe("Chat store", () => {
 
     expect(result.current.messages[0].id).toBe("42");
     expect(result.current.messages[0].role).toBe("user");
-  });
-
-  it("编辑最后一条提问：截断旧回答并用 edit_message_id 重发", async () => {
-    listMock.mockResolvedValue(page(false, row(1, "user", "旧问题"), row(2, "assistant", "旧回答")));
-    usageMock.mockResolvedValue(usage);
-    const { result } = renderHook(() => useChat());
-    await act(async () => {
-      await loadConversation("conv-1");
-    });
-
-    act(() => startEdit("1"));
-    expect(result.current.editingId).toBe("1");
-    expect(result.current.messages[0].createdAt).toBe("2026-12-10T10:00:00Z");
-
-    streamMock.mockImplementation(async (_body, onEvent) => {
-      onEvent({ type: "session", conversation_id: "conv-1" });
-      onEvent({ type: "user", message_id: 3 });
-      onEvent({ type: "done", content: "新回答" });
-    });
-    await act(async () => {
-      await sendEdited("新问题");
-    });
-
-    expect(result.current.messages.map((message) => [message.role, message.content])).toEqual([
-      ["user", "新问题"],
-      ["assistant", "新回答"],
-    ]);
-    expect(result.current.messages[0].id).toBe("3");
-    expect(result.current.editingId).toBeNull();
-    expect(streamMock.mock.calls[0][0]).toMatchObject({
-      message: "新问题",
-      conversation_id: "conv-1",
-      regenerate: false,
-      edit_message_id: 1,
-    });
   });
 
   it("生成中切换会话：旧流的事件与失败都被丢弃", async () => {
@@ -462,35 +273,6 @@ describe("Chat store", () => {
     expect(result.current.messages.map((message) => message.content)).toEqual(["新会话问题", "新会话回答"]);
     expect(result.current.error).toBeNull();
     expect(result.current.pending).toBe(false);
-  });
-
-  it("重新生成：丢弃末尾回答，用原问题再请求", async () => {
-    listMock.mockResolvedValue(
-      page(false, row(1, "user", "问题"), row(2, "assistant", "第一次回答"), row(3, "assistant", "追加回答")),
-    );
-    usageMock.mockResolvedValue(usage);
-    streamMock.mockImplementation(async (_body, onEvent) => {
-      onEvent({ type: "session", conversation_id: "conv-1" });
-      onEvent({ type: "done", content: "第二次回答" });
-    });
-    const { result } = renderHook(() => useChat());
-    await act(async () => {
-      await loadConversation("conv-1");
-    });
-
-    await act(async () => {
-      await regenerate();
-    });
-
-    expect(result.current.messages.map((message) => [message.role, message.content])).toEqual([
-      ["user", "问题"],
-      ["assistant", "第二次回答"],
-    ]);
-    expect(streamMock.mock.calls[0][0]).toMatchObject({
-      message: "问题",
-      conversation_id: "conv-1",
-      regenerate: true,
-    });
   });
 
   it("连续切换会话：迟到的第一份历史被丢弃", async () => {

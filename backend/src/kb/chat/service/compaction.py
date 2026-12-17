@@ -22,13 +22,20 @@ class CompactedTurn:
 
 
 async def stream_compaction(
-    holder: CompactedTurn, conv_id: str, memory_text: str, trace: Trace
+    holder: CompactedTurn,
+    conv_id: str,
+    memory_text: str,
+    trace: Trace,
+    *,
+    before_id: int | None = None,
 ) -> AsyncIterator[ChatEvent]:
     """需要压缩时先推 running 轨迹再压；不需要压缩时什么都不发。
 
     压缩从高水位一次压到低水位，可能要几十秒：不给反馈界面看起来像卡死。
     """
-    plan = await context_service.plan_compaction(conv_id, holder.summary, holder.upto, memory_text)
+    plan = await context_service.plan_compaction(
+        conv_id, holder.summary, holder.upto, memory_text, before_id=before_id
+    )
     if plan is None:
         return
     step = trace.add(
@@ -40,7 +47,6 @@ async def stream_compaction(
     )
     yield ChatEvent("trace", trace.payload())
     started = time.perf_counter()
-    previous = holder.summary
-    holder.summary, holder.upto = await context_service.run_compaction(plan, previous)
-    step.detail = context_service.result_detail(plan, previous, holder.summary)
+    holder.summary, holder.upto = await context_service.run_compaction(plan, holder.summary)
+    step.detail = context_service.result_detail(plan, holder.summary)
     step.finish(elapsed_ms(started))

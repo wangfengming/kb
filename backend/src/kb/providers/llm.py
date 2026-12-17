@@ -305,7 +305,7 @@ def _chunk_events(chunk: BaseMessage) -> Iterator[tuple[str, object]]:
 
 
 async def complete_text(prompt: str, model: str | None = None, max_tokens: int = 128) -> str:
-    """单轮纯文本补全，用于会话摘要这类不需要 JSON 的短任务。"""
+    """单轮纯文本补全，生成被截断或内容被过滤时抛出 ProviderError。"""
     if settings.llm_provider == "stub":
         return ""
     chat = chat_model(
@@ -319,4 +319,6 @@ async def complete_text(prompt: str, model: str | None = None, max_tokens: int =
         message = await chat.ainvoke(prompt, config=observability.langchain_config())
     except Exception as exc:  # noqa: BLE001 - 统一转成可展示的 ProviderError
         raise ProviderError(error_message(exc)) from exc
+    if message.response_metadata.get("finish_reason") in {"length", "content_filter"}:
+        raise ProviderError("模型未完成文本生成")
     return text_of(message).strip()

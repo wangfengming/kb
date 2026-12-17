@@ -91,6 +91,7 @@ export function ChatScreen() {
     void sendEdited(text);
   }, []);
   const isEmpty = messages.length === 0 && !pending && !isLoadingConversation;
+  const canRetry = !pending && !isLoadingConversation && messages.at(-1)?.role === "user";
   // 页头与侧栏共用会话记录里的标题：改名后三处（侧栏、页头、搜索）一起变。
   // 刷新页面时列表还没回来就先用占位词，不拿首条提问现拼——那会把 markdown 源码露在页头
   const conversationTitle = conversations.find((item) => item.id === convId)?.title;
@@ -207,10 +208,19 @@ export function ChatScreen() {
           )}
           footer={
             <>
-              {error && (
-                <p className={styles.error} role="alert">
-                  {error}
-                </p>
+              {(error || canRetry) && (
+                <div className={styles.feedback}>
+                  {error && (
+                    <span className={styles.error} role="alert">
+                      {error}
+                    </span>
+                  )}
+                  {canRetry && (
+                    <button type="button" className={styles.retry} onClick={handleRegenerate}>
+                      重试回答
+                    </button>
+                  )}
+                </div>
               )}
               <Composer
                 isPending={pending}

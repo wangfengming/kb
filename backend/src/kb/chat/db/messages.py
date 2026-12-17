@@ -10,6 +10,7 @@ from sqlalchemy.engine import Row
 from kb.chat.db import message_index
 from kb.chat.models import Conversation, ConversationUsage, Message
 from kb.common.db import begin_conn, get_conn
+from kb.common.errors import Rejected
 
 # 单次加载的消息条数上限。按"700 条 × 约 190 字 ≈ 128k token 高水位"取值：
 # 让 token 预算先于条数生效，否则会出现「预算还没用完，更早的消息已经读不到」的盲区
@@ -126,7 +127,7 @@ async def load_history(conv_id: str, after_id: int = 0, before_id: int | None = 
     """取摘要之后的消息，按时间正序返回。
 
     记忆差量已不在 messages 里，这里只剩一段 id 区间，反向索引扫描扫够条数就停。
-    before_id 给编辑用：新提问已经落库，历史要停在它之前，prompt 里只由本轮追加一次。
+    before_id 给编辑用：历史停在原提问之前，新的提问由本轮单独追加。
     """
     conditions = [Message.conversation_id == conv_id, Message.id > after_id]
     if before_id is not None:
@@ -145,23 +146,26 @@ async def load_history(conv_id: str, after_id: int = 0, before_id: int | None = 
     ]
 
 
-def _retained_rows(conv_id: str, upto: int) -> Select[int, str, str]:
+def _retained_rows(conv_id: str, upto: int, before_id: int | None = None) -> Select[int, str, str]:
     """摘要之后仍在上下文里的消息；自动压缩与用量展示共用这一份窗口。"""
-    return (
+    stmt = (
         select(Message.id, Message.role, Message.content)
         .where(Message.conversation_id == conv_id, Message.id > upto)
         .order_by(Message.id.desc())
         .limit(HISTORY_LIMIT)
     )
+    return stmt.where(Message.id < before_id) if before_id is not None else stmt
 
 
-async def load_retained_messages(conv_id: str, upto: int) -> list[Row]:
+async def load_retained_messages(
+    conv_id: str, upto: int, *, before_id: int | None = None
+) -> list[Row]:
     """摘要之后仍在上下文里的消息，按时间正序返回。
 
     与 load_history 的取数范围一致，自动压缩判断和用量展示共用这一份口径。
     """
     async with get_conn() as conn:
-        result = await conn.execute(_retained_rows(conv_id, upto))
+        result = await conn.execute(_retained_rows(conv_id, upto, before_id))
         return list(reversed(result.fetchall()))
 
 
@@ -229,19 +233,31 @@ async def last_answer_id(conv_id: str) -> int | None:
 async def last_user_message_id(conv_id: str) -> int | None:
     """最后一条提问的 id；编辑重发只允许改这一条。"""
     async with get_conn() as conn:
-        return await conn.scalar(
-            select(Message.id)
-            .where(Message.conversation_id == conv_id, Message.role == "user")
-            .order_by(Message.id.desc())
-            .limit(1)
-        )
+        return await conn.scalar(_last_user_stmt(conv_id))
+
+
+def _last_user_stmt(conv_id: str) -> Select[int]:
+    return (
+        select(Message.id)
+        .where(Message.conversation_id == conv_id, Message.role == "user")
+        .order_by(Message.id.desc())
+        .limit(1)
+    )
 
 
 async def replace_turn(conv_id: str, message_id: int, content: str) -> int:
-    """删掉这条提问及其后的回答，再写入新提问；同一事务，取消不会留下空洞。"""
+    """同一事务内确认并替换末轮；目标已经变化时拒绝，保留其他请求的消息。"""
     async with begin_conn() as conn:
-        await conn.execute(
-            delete(Message).where(Message.conversation_id == conv_id, Message.id >= message_id)
+        # 锁与消息插入的外键锁冲突，避免压缩期间出现的新提问被区间删除。
+        locked = await conn.scalar(
+            select(Conversation.id).where(Conversation.id == conv_id).with_for_update()
+        )
+        if locked is None or await conn.scalar(_last_user_stmt(conv_id)) != message_id:
+            raise Rejected("会话已更新，请刷新后重试")
+        removed = await conn.scalars(
+            delete(Message)
+            .where(Message.conversation_id == conv_id, Message.id >= message_id)
+            .returning(Message.id)
         )
         new_id = await conn.scalar(
             insert(Message)
@@ -255,8 +271,8 @@ async def replace_turn(conv_id: str, message_id: int, content: str) -> int:
         )
         # INSERT ... RETURNING 必然回一行；None 或非 int 只可能是驱动异常
         assert isinstance(new_id, int)
-    # 旧轮次先从索引里清掉再写新条目：新 id 一定大于旧 id，先删区间不会误删刚写入的这条
-    await message_index.remove_messages(conv_id, message_id)
+    # 只清理事务实际删除的消息，避免误删提交后其他请求新写的索引。
+    await message_index.remove_messages(list(removed))
     await message_index.index_message(conv_id, new_id, "user", content)
     return new_id
 

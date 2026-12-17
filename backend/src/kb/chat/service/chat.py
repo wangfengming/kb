@@ -1,7 +1,6 @@
 """对话编排：规则短路 → LLM 意图 → 记忆召回 → agent 工具循环 → 落库。
 
-kb 不再预取：模型自己决定查不查、查几次，最多三轮工具轮次（每轮可并行多个调用），
-最后一步强制回答。
+知识库由模型按需检索；同一步请求的工具依次执行，最后一步直接回答。
 """
 
 from __future__ import annotations
@@ -40,6 +39,7 @@ from kb.chat.utils import (
 )
 from kb.common import observability
 from kb.common.config import settings
+from kb.common.errors import Rejected
 from kb.memory import service as memory_service
 from kb.memory.service import Memory
 from kb.memory.utils import render_for_prompt
@@ -77,13 +77,6 @@ async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
     # 首问起名与回答并发；赶得上就在 done 前推一次，赶不上补推
     title_task = conversations.start_title_generation(conv_id, request.message) if created else None
 
-    # 编辑在同一事务里删旧轮次、写新提问：取消不会留下被删掉的旧轮次；
-    # 普通提问等意图与记忆就绪后再落库，中途取消就不写这条提问。
-    user_message_id: int | None = None
-    if editing is not None:
-        user_message_id = await db.replace_turn(conv_id, editing, request.message)
-        yield ChatEvent("user", {"message_id": user_message_id})
-
     trace = Trace()
     citations = Citations()
     greeting = bool(GREETING.match(request.message))
@@ -94,10 +87,25 @@ async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
     memory_text = _memory_block(memory_ids, memory_map or {})
     # 压缩是生成前的同步慢调用（可到几十秒）：先推一条 running 轨迹再压，别让界面只剩光标
     compacted = compaction.CompactedTurn(summary, summary_upto)
-    async for event in compaction.stream_compaction(compacted, conv_id, memory_text, trace):
-        yield event
+    try:
+        async for event in compaction.stream_compaction(
+            compacted, conv_id, memory_text, trace, before_id=editing
+        ):
+            yield event
+    except context_service.CompactionError:
+        yield ChatEvent("error", {"message": "上下文压缩失败"})
+        return
+    user_message_id: int | None = None
+    # 压缩可能中止本轮，先完成压缩再原子替换旧问答。
+    if editing is not None:
+        try:
+            user_message_id = await db.replace_turn(conv_id, editing, request.message)
+        except Rejected as exc:
+            yield ChatEvent("error", {"message": exc.message})
+            return
+        yield ChatEvent("user", {"message_id": user_message_id})
     conversation_summary, summary_upto = compacted.summary, compacted.upto
-    history = await db.load_history(conv_id, after_id=summary_upto, before_id=user_message_id)
+    history = await db.load_history(conv_id, after_id=summary_upto, before_id=editing)
     user_context = format_user_context(history)
 
     timings = {"intent_ms": 0, "retrieval_ms": 0, "memory_ms": 0, "llm_ms": 0}

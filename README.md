@@ -5,9 +5,9 @@
 
 问答基于已上传文档的检索片段与引用；需要让系统回答文件内容时，先把文件上传到知识库。
 
-主要功能的处理路径见[核心流程](#核心流程)。架构取舍见 [docs/架构/架构选型.md](docs/架构/架构选型.md)，检索与成本优化记录见
-[docs/架构/问答检索与成本优化.md](docs/架构/问答检索与成本优化.md)，编码与评审规则见
-[docs/规范/编码规范.md](docs/规范/编码规范.md)。**当前只面向本地调试，不做部署。**
+**当前只面向本地调试。**
+
+[界面预览](#界面预览) · [核心流程](#核心流程) · [本地启动](#本地开发) · [仓库目录](#仓库目录) · [API 接口](#api-接口) · [校验](#校验) · [文档索引](docs/README.md)
 
 ## 产品介绍
 
@@ -17,13 +17,13 @@
 
 - **文档入库**：上传后异步解析、分块、向量化，列表实时显示排队、解析、向量化进度；扫描页自动尝试 OCR（需 `uv sync --extra ocr`）。
 - **混合检索**：Elasticsearch 关键词（IK 分词）与 pgvector 向量并行召回，RRF 融合；候选达到重排门槛（默认 5 条）就 rerank（默认取 4 条，最多 30 条参与重排），兼顾词面命中与语义召回。
-- **带引用的回答**：知识库优先，开启联网且库内没有答案时再补查；回答流式输出，思考 / 检索 / 工具步骤可展开，引用能回到文档、页码与标题路径。
-- **多跳检索**：对比、多实体、跨段汇总类问题由分类器给出 2–3 个子问题，agent 逐个检索后再综合；仍缺证据会明确说明缺哪一块。
-- **长期记忆**：从对话中抽取画像、偏好与背景，也可以人工增删改和置顶；下一轮对话自动注入。
+- **带引用的回答**：知识库模式可在证据不足时联网补查，需开启联网和知识库联网补查。回答流式输出，步骤可展开，引用能回到文档、页码与标题路径。
+- **多跳检索**：对比、多实体、跨段汇总类问题可由意图模型拆成多个检索目标，生成模型按需查找并综合证据。
+- **长期记忆**：可从对话中抽取画像、偏好与背景，也可人工增删改和置顶，供后续问答召回。
 - **直接检索**：不经过对话，直接查看切片级命中、相似度与关键词高亮。
 - **本地优先**：文档、切片、会话与记忆落在本机 Postgres 和 `var/` 目录；模型调用可接百炼 / DeepSeek，也可全部切 stub 离线跑通链路。
 
-### 界面
+## 界面预览
 
 ![问答页：流式回答、思考轨迹与引用](docs/assets/chat.png)
 
@@ -54,6 +54,10 @@
 <sub><b>上下文用量</b>：已用水位、距自动压缩的余量、本会话累计 token 与缓存命中率</sub>
 
 ## 核心流程
+
+- 文档处理：[上传与入库](#文档上传与入库) → [混合检索](#文档混合检索)
+- 问答：[主 Agent Loop](#主-agent-loop)、[意图与工具路由](#问答意图与工具路由)、[上下文压缩](#长对话自动压缩)、[长期记忆](#长期记忆)、[停止与续写](#停止生成与续写)
+- 会话管理：[侧栏会话搜索](#侧栏会话搜索)
 
 浅色备注卡片用虚线箭头指向对应节点。
 
@@ -133,36 +137,6 @@ flowchart TD
 
 同文档软上限用于优先选取来自不同文档的切片。按上限挑不满时，再用剩余命中按原排名补齐。
 
-### 问答意图与工具路由
-
-规则依次检查寒暄、链接和强制联网。其余提问由模型判定意图，并在需要时补全追问、拆分子问题。
-是否允许联网取决于全局开关、API key 和本轮设置。
-
-```mermaid
-flowchart TD
-    Input["用户发送消息"] --> Rule{"规则命中情况"}
-    Rule -->|寒暄或致谢| Chat["对话模式"]
-    Rule -->|含链接或强制联网| Network{"本轮允许联网？"}
-    Network -->|否| Chat
-    Network -->|是| Web["联网模式"]
-    Rule -->|未命中| Classify["模型判定意图"]
-    Classify -->|失败| KB["知识库模式"]
-    Classify -->|成功| Intent{"意图结果"}
-    Intent -->|对话| Chat
-    Intent -->|知识库| KB
-    Intent -->|外部信息| Policy{"允许直接走联网？"}
-    Policy -->|是| Web
-    Policy -->|否| KB
-```
-
-意图模型判为外部信息时，本轮允许联网且知识库联网补查已关闭，才直接走联网。各路由向生成模型提供的工具如下。
-
-- **对话模式**可查历史会话。
-- **知识库模式**可检索切片、读取文档和查历史。本轮允许联网且启用知识库联网补查时，还可搜索网页。
-- **联网模式**可搜索网页和读取链接。收到明确链接时，服务端会在首次生成前预读链接。
-
-生成模型从可用工具中决定是否调用和调用顺序。
-
 ### 主 Agent Loop
 
 一轮问答先准备历史和工具，再进入生成循环。
@@ -215,8 +189,8 @@ flowchart TD
 按顺序拼入系统提示、已有会话摘要、预算内的近期对话原文、长期记忆、路由提示、子问题计划和本轮问题。
 联网模式有明确链接时，首次生成前还会预读网页，并把结果追加到上下文。
 
-- **长期记忆**由 Python 根据记忆开关和本轮路由安排召回。启用记忆且本轮不是规则识别出的寒暄时，
-  服务端合并用户画像、按问题向量检索到的记忆和会话已关联的有效记忆，有可用内容就加入上下文。
+- **长期记忆**由 Python 根据记忆开关和本轮路由安排召回。启用记忆后，普通问答会召回已有记忆，规则识别出的寒暄会跳过召回。
+  召回时合并用户画像、按问题向量检索到的记忆和会话已关联的有效记忆，有可用内容就加入上下文。
   比如「用户偏好先给结论」可以影响回答的组织方式。意图模型的 `memory_candidate` 决定是否尝试后台抽取新记忆。
 - **子问题计划**由意图模型判断。模型在同一次意图识别中输出 `multi_hop`，需要拆题时给出 2～3 个检索目标。
   Python 去空、去重并限制长度，至少保留两个有效子问题才算计划。当前实现中，经意图分类进入知识库路由时，
@@ -253,10 +227,42 @@ flowchart TD
 
 相关实现见 [问答编排](backend/src/kb/chat/service/chat.py#L54) 和 [生成循环](backend/src/kb/chat/generation/agent.py#L91)。
 
-### 停止生成与续写
+### 问答意图与工具路由
 
-断开时，服务端只在已生成正文且尚未进入落库的情况下启动后台补写。续写提交时会再次检查原消息的
-「已停止」状态；如果另一条请求已经完成续写，本次提交会提示刷新。
+规则依次检查寒暄、链接和强制联网。其余提问由模型判定意图，并在需要时补全追问、拆分子问题。
+是否允许联网取决于全局开关、API key 和本轮设置。
+
+```mermaid
+flowchart TD
+    Input["用户发送消息"] --> Rule{"规则命中情况"}
+    Rule -->|寒暄或致谢| Chat["对话模式"]
+    Rule -->|含链接或强制联网| Network{"本轮允许联网？"}
+    Network -->|否| Chat
+    Network -->|是| Web["联网模式"]
+    Rule -->|未命中| Classify["模型判定意图"]
+    Classify -->|失败| KB["知识库模式"]
+    Classify -->|成功| Intent{"意图结果"}
+    Intent -->|对话| Chat
+    Intent -->|知识库| KB
+    Intent -->|外部信息| Policy{"允许直接走联网？"}
+    Policy -->|是| Web
+    Policy -->|否| KB
+```
+
+意图模型判为外部信息时，本轮允许联网且知识库联网补查已关闭，才直接走联网。各路由向生成模型提供的工具如下。
+
+- **对话模式**可查历史会话。
+- **知识库模式**可检索切片、读取文档和查历史。本轮允许联网且启用知识库联网补查时，还可搜索网页。
+- **联网模式**可搜索网页和读取链接。收到明确链接时，服务端会在首次生成前预读链接。
+
+生成模型从可用工具中决定是否调用和调用顺序。
+
+### 长对话自动压缩
+
+有较早消息可压缩时，通常要同时达到上下文高水位和最少新增轮数。达到硬上限时可跳过轮数限制，历史读取窗口已满时也可跳过高水位限制。
+压缩保留最近几轮原文，并受单次摘要输入预算约束。模型未完成生成、摘要为空或超长、保存失败时，
+保留既有摘要和消息边界，结束本轮请求。输入框上方显示「上下文压缩失败」。需要压缩的编辑重发会在压缩成功后替换旧问答。
+末条提问没有回答时可点击「重试回答」。尚未落库的提问按新提问重试，通过压缩阶段后再保存。
 
 ```mermaid
 ---
@@ -267,16 +273,19 @@ config:
     padding: 10
 ---
 flowchart TD
-    Stop["停止生成，断开 SSE"] --> Partial["按条件补写半截回答"]
-    Continue["点击继续生成"] --> Valid{"存在可续写的末条回答？"}
-    Partial -.->|保存后可加载| Continue
-    Valid -->|否| Error["提示当前回答无法继续"]
-    Valid -->|是| Stream["复用原回答和引用<br/>无工具续写"]
-    Stream -->|有新增正文，正常结束| Write{"提交时仍为已停止？"}
-    Write -->|是| Done["追加正文，清除停止标记"]
-    Write -->|否| Refresh["提示刷新后查看"]
-    Stream -->|有新增正文，落库前停止| Stopped["后台追加，保留停止标记"]
-    Stream -->|正常结束但无新增正文| Empty["提示重试"]
+    Start["估算现有上下文占用"] --> Decision{"本轮需要且可以压缩？"}
+    Decision -->|否| Read["读取摘要边界之后的消息原文"]
+    Decision -->|是| Source["保留近期原文，选取较早的消息"]
+    Source --> Summary["用旧摘要和选中的消息生成新摘要"]
+    Summary -->|模型失败、摘要为空或超长| Error["返回上下文压缩失败，结束本轮"]
+    Summary -->|成功| Save["保存摘要和消息边界"]
+    Save -->|保存失败| Error
+    Save -->|成功| Read
+    Read --> Context["把摘要和近期原文一起用于本轮问答"]
+
+    BoundaryNote["边界是最后一条<br/>被纳入摘要的消息 ID"] -.-> Save
+    classDef note fill:#fff8e6,stroke:#9a7639,color:#332812,stroke-dasharray:4 3
+    class BoundaryNote note
 ```
 
 ### 长期记忆
@@ -317,12 +326,10 @@ flowchart TD
     class GuardNote note
 ```
 
-### 长对话自动压缩
+### 停止生成与续写
 
-有较早消息可压缩时，通常要同时达到上下文高水位和最少新增轮数。达到硬上限时可跳过轮数限制，历史读取窗口已满时也可跳过高水位限制。
-压缩保留最近几轮原文，并受单次摘要输入预算约束。模型未完成生成、摘要为空或超长、保存失败时，
-保留既有摘要和消息边界，结束本轮请求。输入框上方显示「上下文压缩失败」。需要压缩的编辑重发会在压缩成功后替换旧问答。
-末条提问没有回答时可点击「重试回答」。尚未落库的提问按新提问重试，通过压缩阶段后再保存。
+断开时，服务端只在已生成正文且尚未进入落库的情况下启动后台补写。续写提交时会再次检查原消息的
+「已停止」状态；如果另一条请求已经完成续写，本次提交会提示刷新。
 
 ```mermaid
 ---
@@ -333,19 +340,16 @@ config:
     padding: 10
 ---
 flowchart TD
-    Start["估算现有上下文占用"] --> Decision{"本轮需要且可以压缩？"}
-    Decision -->|否| Read["读取摘要边界之后的消息原文"]
-    Decision -->|是| Source["保留近期原文，选取较早的消息"]
-    Source --> Summary["用旧摘要和选中的消息生成新摘要"]
-    Summary -->|模型失败、摘要为空或超长| Error["返回上下文压缩失败，结束本轮"]
-    Summary -->|成功| Save["保存摘要和消息边界"]
-    Save -->|保存失败| Error
-    Save -->|成功| Read
-    Read --> Context["把摘要和近期原文一起用于本轮问答"]
-
-    BoundaryNote["边界是最后一条<br/>被纳入摘要的消息 ID"] -.-> Save
-    classDef note fill:#fff8e6,stroke:#9a7639,color:#332812,stroke-dasharray:4 3
-    class BoundaryNote note
+    Stop["停止生成，断开 SSE"] --> Partial["按条件补写半截回答"]
+    Continue["点击继续生成"] --> Valid{"存在可续写的末条回答？"}
+    Partial -.->|保存后可加载| Continue
+    Valid -->|否| Error["提示当前回答无法继续"]
+    Valid -->|是| Stream["复用原回答和引用<br/>无工具续写"]
+    Stream -->|有新增正文，正常结束| Write{"提交时仍为已停止？"}
+    Write -->|是| Done["追加正文，清除停止标记"]
+    Write -->|否| Refresh["提示刷新后查看"]
+    Stream -->|有新增正文，落库前停止| Stopped["后台追加，保留停止标记"]
+    Stream -->|正常结束但无新增正文| Empty["提示重试"]
 ```
 
 ### 侧栏会话搜索
@@ -367,7 +371,121 @@ flowchart TD
     Fallback --> List["展示会话列表"]
 ```
 
-## 目录
+## 本地开发
+
+### 环境
+
+三个依赖都用 Docker：Postgres 16（pgvector）、Redis、Elasticsearch（IK 分词，关键词检索）。
+另有可选的 Kibana（ES 可视化，业务不依赖）。
+
+```bash
+./scripts/setup-local.sh
+```
+
+没有 Docker Desktop 时用 Colima（Docker Desktop 对 250 人以上企业需付费订阅，Colima 不需要）：
+
+```bash
+brew install colima docker docker-compose
+mkdir -p ~/.docker/cli-plugins
+ln -sf "$(brew --prefix)/lib/docker/cli-plugins/docker-compose" ~/.docker/cli-plugins/docker-compose
+colima start --cpu 4 --memory 8
+```
+
+- `docker` 公式只是 CLI，容器运行时由 Colima 提供；上面的软链让 `docker compose` 能找到插件
+- `colima start` 默认 2 CPU / 4GiB，跑 ES + PG + Redis 偏紧，所以显式给到 4 CPU / 8GiB
+- 同机装了 Docker Desktop 时，启动后确认 `docker context ls` 指向 colima
+
+应用（API / worker / web）仍在本机跑，保留热重载。
+
+### 启动
+
+三个终端：
+
+```bash
+# 1. API（首次自动建表）
+cd backend
+cp .env.example .env      # 没有 key 时把 embedding / rerank 改回 stub，见「没有 API key 也能跑通」
+uv sync
+uv run uvicorn kb.main:app --reload --port 8000
+
+# 2. 解析 worker
+cd backend
+uv run arq kb.worker.WorkerSettings
+
+# 3. 前端（http://localhost:5173）
+cd "$(git rev-parse --show-toplevel)"
+pnpm install
+pnpm --dir web dev
+```
+
+前端页面：`/chat` 问答（左侧会话边栏可收起，会话写回 URL，可刷新恢复）、`/search` 直接检索文档切片
+（结果按文档合并、关键词高亮）、
+`/documents` 文档管理（`/documents/:docId` 详情）、`/memories` 长期记忆。旧的 `/conversations`
+会跳到问答页，会话列表已并入侧栏。
+
+本轮允许联网且消息命中链接规则时，系统会在生成前预读网页。
+
+### 没有 API key 也能跑通
+
+三个 provider 都可以切到 stub：
+
+- `EMBEDDING_PROVIDER=stub`：字符 bigram 哈希向量，有词面相似性，够验证链路。
+- `RERANK_PROVIDER=stub`：字符 bigram 重合度排序。
+- `LLM_PROVIDER=stub`：返回固定提示，用于验证 SSE 与引用面板。
+
+`config.py` 的默认值是三个 stub，不复制 `.env.example` 也能启动。复制 `.env.example` 后，
+embedding / rerank 默认指向百炼（`bailian`）；没有 `DASHSCOPE_API_KEY` 时把这两个改成 `stub`，
+否则会在首次检索或入库时报错。拿到 key 后把对应 provider 改成 `bailian` / `deepseek` 并填 key，
+不用改代码。
+
+### 外部服务与可选配置
+
+- `DASHSCOPE_API_KEY`：百炼 embedding + rerank
+- `DEEPSEEK_API_KEY`：对话模型 + 联网搜索
+- `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY`：可观测性（自托管，可选；未配置时零上报，
+  部署与排障见 `docs/运维/langfuse.md`）
+- 扫描件 / 图片型 PDF：`uv sync --extra ocr`，无文字层的页会自动逐页 OCR（约 15MB 模型）
+- 版面与表格结构：`uv sync --extra heavy` + `PDF_PARSER=docling`（需能下载约 600MB 版面模型）
+
+API 与 worker 启动时会打一行 `可选依赖：OCR …；PDF 解析 …`：缺 extra 时是 warning，
+扫描件按无文字处理，不会等第一份上传才报错。
+
+### Elasticsearch（关键词检索必需）
+
+关键词路走 ES + IK：`text` 建索引时用 `ik_max_word`、查询时用 `ik_smart`；向量仍在 pgvector，
+两路在应用层做 RRF 后再 rerank。
+
+```bash
+docker compose up -d --build elasticsearch
+curl -s 'http://127.0.0.1:9200/_cat/plugins?v'   # 应看到 analysis-ik 8.19.26
+```
+
+- 索引是派生数据：启动时按 `chunks` 与 ES 的 ready 切片数对账，不一致就按 PG 全量重建
+- 镜像定义在 `docker/elasticsearch/`：ES 8.19.26 + IK 8.19.26，版本必须一致；`compose.yaml` 里的 Kibana 也要跟着改
+- 词典在 `docker/elasticsearch/custom.dic`，加词后 `docker compose build elasticsearch`
+- 只绑 `127.0.0.1:9200`，堆内存 512m
+
+### Kibana（可选，ES 可视化调试）
+
+ES 的 JDBC 入口属于白金许可，basic 许可下 WebStorm 数据库工具连不上，报：
+
+```
+Failed to retrieve table types. current license is non-compliant for [jdbc].
+```
+
+看索引和文档改用 Kibana（走 REST，basic 许可即可）。它挂在 `viz` profile 下，
+`docker compose up -d` 不会带起它，需要时显式指定服务名：
+
+```bash
+docker compose up -d --wait kibana   # 首次拉镜像约 2.3GB，启动约 1 分钟
+open http://127.0.0.1:5601           # Dev Tools 里可直接跑 _sql、DSL
+```
+
+- 版本固定 8.19.26，与 ES 一致；`ELASTICSEARCH_HOSTS` 指容器内网
+- saved objects 存在 ES 的 `.kibana*` 索引里（另有 `.internal.*`），没有独立数据卷，`docker compose down -v` 会一并清掉
+- 只绑 `127.0.0.1:5601`，堆上限 2g
+
+## 仓库目录
 
 按领域分目录；每个领域内固定层是 `api` / `service` / `db` / `models`，同一层只有一个模块时是文件，
 满两个模块升级成包。领域独有的“种类”（如 `chat/generation/`、`documents/worker/`）单独建目录。
@@ -413,8 +531,9 @@ backend/
       models.py         ORM：会话、消息与用量
       utils.py          提示词、事件与 token 估算
       service/          用例编排
-        chat.py         主流程：路由 → 意图 → 记忆 → agent → 落库
-        decisions.py    路由与记忆的规则判定（纯函数）
+        chat.py         主流程：压缩 → 意图与路由 → 记忆 → agent → 落库
+        decisions.py    路由规则与独立问题校验
+        compaction.py   自动压缩的流式轨迹与执行
         conversations.py
                         会话列表与标题检索、改名、删除、起名编排
         continuation.py 续写被停止的回答
@@ -424,24 +543,28 @@ backend/
         usage.py        用量记账与上下文水位
       generation/       生成链路
         agent.py        模型调用与工具循环
-        tools.py        知识库 / 联网 / 读网页工具
+        tools.py        知识库、联网与读网页工具
+        history_tool.py 历史会话检索工具
+        tool_trace.py   工具调用的轨迹名称
         urltool.py      网页抓取与正文提取
         intent.py       意图分类与追问补全
         context.py      长对话摘要与历史预算
       db/               数据访问
-        messages.py     messages 读写（含摘要边界）
+        messages.py     消息读写、历史窗口与用量记账
         conversations.py
                         conversations 表、记忆与摘要状态
         continuation.py 续写读写
         conversation_index.py
-                        标题与首条提问的 ES 索引、写路径与启动对账
+                        标题与首条提问的 ES 索引
+        message_index.py      消息索引的查询与增量写入
+        message_index_admin.py 消息索引的启动对账与重建
     memory/
       api.py            记忆的列表 / 新增 / 修改 / 删除
       db.py             memories + 向量召回
       service.py        召回注入、轮次抽取、上限淘汰
       guard.py          写入守卫：区分用户事实与对助手的指令
       extract.py        抽取链（LangChain + Pydantic）
-      utils.py          抽取提示词、渲染与校验
+      utils.py          候选解析、渲染与校验
     evals/              离线评测（runner 执行、report 出报告）
   evals/               评测数据集、公开语料（fixtures/）与说明
   tests/
@@ -457,112 +580,12 @@ web/
       Search/{Screen.tsx, components/, store.ts, utils.ts}
       Memories/{Screen.tsx, components/, store.ts, utils.ts}
     styles/             tokens.css
-docs/                   架构与规范
+docs/                   架构、数据设计、开发规范、运维与技能
 scripts/                本地环境脚本
 docker/                 Elasticsearch 与 Langfuse 的镜像 / compose
 ```
 
-## 一、环境
-
-三个依赖都用 Docker：Postgres 16（pgvector）、Redis、Elasticsearch（IK 分词，关键词检索）。
-另有可选的 Kibana（ES 可视化，业务不依赖）。
-
-```bash
-./scripts/setup-local.sh
-```
-
-没有 Docker Desktop 时用 Colima（Docker Desktop 对 250 人以上企业需付费订阅，Colima 不需要）：
-
-```bash
-brew install colima docker docker-compose
-mkdir -p ~/.docker/cli-plugins
-ln -sf "$(brew --prefix)/lib/docker/cli-plugins/docker-compose" ~/.docker/cli-plugins/docker-compose
-colima start --cpu 4 --memory 8
-```
-
-- `docker` 公式只是 CLI，容器运行时由 Colima 提供；上面的软链让 `docker compose` 能找到插件
-- `colima start` 默认 2 CPU / 4GiB，跑 ES + PG + Redis 偏紧，所以显式给到 4 CPU / 8GiB
-- 同机装了 Docker Desktop 时，启动后确认 `docker context ls` 指向 colima
-
-应用（API / worker / web）仍在本机跑，保留热重载。
-
-### Elasticsearch（关键词检索必需）
-
-关键词路走 ES + IK：`text` 建索引时用 `ik_max_word`、查询时用 `ik_smart`；向量仍在 pgvector，
-两路在应用层做 RRF 后再 rerank。
-
-```bash
-docker compose up -d --build elasticsearch
-curl -s 'http://127.0.0.1:9200/_cat/plugins?v'   # 应看到 analysis-ik 8.19.26
-```
-
-- 索引是派生数据：启动时按 `chunks` 与 ES 的 ready 切片数对账，不一致就按 PG 全量重建
-- 镜像定义在 `docker/elasticsearch/`：ES 8.19.26 + IK 8.19.26，版本必须一致；`compose.yaml` 里的 Kibana 也要跟着改
-- 词典在 `docker/elasticsearch/custom.dic`，加词后 `docker compose build elasticsearch`
-- 只绑 `127.0.0.1:9200`，堆内存 512m
-
-### Kibana（可选，ES 可视化调试）
-
-ES 的 JDBC 入口属于白金许可，basic 许可下 WebStorm 数据库工具连不上，报：
-
-```
-Failed to retrieve table types. current license is non-compliant for [jdbc].
-```
-
-看索引和文档改用 Kibana（走 REST，basic 许可即可）。它挂在 `viz` profile 下，
-`docker compose up -d` 不会带起它，需要时显式指定服务名：
-
-```bash
-docker compose up -d --wait kibana   # 首次拉镜像约 2.3GB，启动约 1 分钟
-open http://127.0.0.1:5601           # Dev Tools 里可直接跑 _sql、DSL
-```
-
-- 版本固定 8.19.26，与 ES 一致；`ELASTICSEARCH_HOSTS` 指容器内网
-- saved objects 存在 ES 的 `.kibana*` 索引里（另有 `.internal.*`），没有独立数据卷，`docker compose down -v` 会一并清掉
-- 只绑 `127.0.0.1:5601`，堆上限 2g
-
-## 二、启动
-
-三个终端：
-
-```bash
-# 1. API（首次自动建表）
-cd backend
-cp .env.example .env      # 没有 key 时把 embedding / rerank 改回 stub，见下文
-uv sync
-uv run uvicorn kb.main:app --reload --port 8000
-
-# 2. 解析 worker
-cd backend
-uv run arq kb.worker.WorkerSettings
-
-# 3. 前端（http://localhost:5173）
-cd "$(git rev-parse --show-toplevel)"
-pnpm install
-pnpm --dir web dev
-```
-
-前端页面：`/chat` 问答（左侧会话边栏可收起，会话写回 URL，可刷新恢复）、`/search` 直接检索文档切片
-（结果按文档合并、关键词高亮）、
-`/documents` 文档管理（`/documents/:docId` 详情）、`/memories` 长期记忆。旧的 `/conversations`
-会跳到问答页，会话列表已并入侧栏。
-
-消息里直接贴链接时会读取该页面（不走搜索）；内网地址会被拒绝。
-
-## 三、没有 API key 也能跑通
-
-三个 provider 都可以切到 stub：
-
-- `EMBEDDING_PROVIDER=stub`：字符 bigram 哈希向量，有词面相似性，够验证链路。
-- `RERANK_PROVIDER=stub`：字符 bigram 重合度排序。
-- `LLM_PROVIDER=stub`：返回固定提示，用于验证 SSE 与引用面板。
-
-`config.py` 的默认值是三个 stub，不复制 `.env.example` 也能启动。复制 `.env.example` 后，
-embedding / rerank 默认指向百炼（`bailian`）；没有 `DASHSCOPE_API_KEY` 时把这两个改成 `stub`，
-否则会在首次检索或入库时报错。拿到 key 后把对应 provider 改成 `bailian` / `deepseek` 并填 key，
-不用改代码。
-
-## 四、接口
+## API 接口
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -587,7 +610,7 @@ embedding / rerank 默认指向百炼（`bailian`）；没有 `DASHSCOPE_API_KEY
 | DELETE | /api/memories/{id} | 删除记忆 |
 | GET | /api/health | 数据库 / Redis 与 provider 状态 |
 
-## 五、校验
+## 校验
 
 ```bash
 cd backend && uv run ruff format --check . && uv run ruff check . && uv run mypy && uv run pytest
@@ -616,16 +639,3 @@ cd backend && uv run python -m kb.evals.seed && uv run python -m kb.evals.runner
 ```
 
 新 clone 先跑 `kb.evals.seed` 导入 `evals/fixtures/` 里的公开语料；脚本按内容 hash 去重，可重复执行。
-
-## 六、待补的外部配置
-
-- `DASHSCOPE_API_KEY`：百炼 embedding + rerank
-- `DEEPSEEK_API_KEY`：对话模型 + 联网搜索
-- `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY`：可观测性（自托管，可选；未配置时零上报，
-  部署与排障见 `docs/运维/langfuse.md`）
-- 扫描件 / 图片型 PDF：`uv sync --extra ocr`，无文字层的页会自动逐页 OCR（约 15MB 模型）
-- 版面与表格结构：`uv sync --extra heavy` + `PDF_PARSER=docling`（需能下载约 600MB 版面模型）
-
-API 与 worker 启动时会打一行 `可选依赖：OCR …；PDF 解析 …`：缺 extra 时是 warning，
-扫描件按无文字处理，不会等第一份上传才报错。
-

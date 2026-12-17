@@ -18,7 +18,6 @@ class Settings(BaseSettings):
     redis_max_connections: int = 10
     redis_health_check_interval_s: int = 30
 
-    # 检索参数：agent 自己决定查几次；rerank 只要有可选的候选就做
     # 单路长度必须明显大于 rrf_k，否则 2/(rrf_k+L-1) > 1/rrf_k，融合退化成交集优先。
     # 100 是社区常见配置，单路第 1 重新压过低排名的交集项。
     embed_top_k: int = 100
@@ -26,7 +25,6 @@ class Settings(BaseSettings):
     # RRF 常数：单路召回长度必须大于它，否则排名信号会被“交集优先”吃掉
     rrf_k: int = 60
     rerank_top_n: int = 30
-    retrieval_union_k: int = 3
     retrieval_context_k: int = 4
     retrieval_max_per_doc: int = 3
     # 收尾类问题（最后/结局/后来）按命中位置补读的窗口：块数越多越可能读到收尾，
@@ -35,7 +33,7 @@ class Settings(BaseSettings):
     retrieval_min_similarity: float = 0.42
     # 低于这个长度的切片多半是解析残渣（页眉、单个字符），不参与召回
     min_retrieval_chars: int = 20
-    # 只要候选多于最终条数就重排；门槛设高会在小库上永久关闭精度层
+    # 门槛设得过高会让小库里的查询长期跳过重排。
     rerank_min_candidates: int = 5
     rerank_timeout_s: float = 1.5
     # 0.35 会误杀贴着下限的真切片

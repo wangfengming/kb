@@ -46,18 +46,6 @@ def fuse(keyword_hits: list[Hit], vector_hits: list[Hit]) -> list[Hit]:
     return fused
 
 
-def union(fused: list[Hit], vector_hits: list[Hit], union_k: int) -> list[Hit]:
-    """RRF 前几条 + 向量前几条：补上词面不匹配但语义命中的切片。"""
-    out: list[Hit] = []
-    seen: set[int] = set()
-    for hit in fused[:union_k] + vector_hits[:union_k]:
-        if hit.id in seen:
-            continue
-        seen.add(hit.id)
-        out.append(hit)
-    return out
-
-
 def diversify(hits: list[Hit], limit: int) -> list[Hit]:
     """同一文档最多留几条，避免一份简历占满所有证据位。
 
@@ -81,23 +69,6 @@ def diversify(hits: list[Hit], limit: int) -> list[Hit]:
             break
         chosen.add(index)
     return [hit for index, hit in enumerate(hits) if index in chosen]
-
-
-def select_hits(
-    candidates: list[Hit],
-    vector_hits: list[Hit],
-    context_limit: int,
-    union_k: int,
-    *,
-    reranked: bool,
-) -> list[Hit]:
-    """按是否 rerank 选候选，再做同文档上限。"""
-    hits = (
-        candidates[:context_limit]
-        if reranked
-        else union(candidates, vector_hits, union_k)[:context_limit]
-    )
-    return diversify(hits, context_limit)
 
 
 def summary(hits: list[Hit], note: str, fallback: str) -> str:

@@ -1,4 +1,4 @@
-"""混合检索：ES BM25 ∥ pgvector 向量 → RRF 与向量并集 → rerank 精度层。"""
+"""混合检索：ES BM25 与 pgvector 并行召回，RRF 融合后按候选数决定是否重排。"""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from kb.common.config import settings
 from kb.common.db import get_engine
 from kb.documents.models import Chunk, Document
 from kb.retrieval import es_index
-from kb.retrieval.fusion import fuse, rerank, select_hits, summary
+from kb.retrieval.fusion import diversify, fuse, rerank, summary
 from kb.retrieval.types import Hit, SearchOutcome, SearchResults
 
 log = logging.getLogger(__name__)
@@ -68,7 +68,7 @@ async def keyword_search(
 async def hydrate_hits(
     conn: AsyncConnection, matches: list[tuple[int, float]], doc_ids: list[str] | None
 ) -> list[Hit]:
-    """按 ES 的命中顺序回表补正文；ES 里残留的失效切片直接丢弃。"""
+    """按 ES 的命中顺序回表补正文，BM25 分数只用于关键词路排序。"""
     if not matches or (doc_ids is not None and not doc_ids):
         return []
     stmt = _CHUNK_SELECT.where(Chunk.id == any_(bindparam("ids", type_=ARRAY(BigInteger()))))
@@ -81,7 +81,7 @@ async def hydrate_hits(
         params["doc_ids"] = doc_ids
     result = await conn.execute(stmt, params)
     by_id = {row.id: row for row in result.fetchall()}
-    return [_hit(by_id[chunk_id], score) for chunk_id, score in matches if chunk_id in by_id]
+    return [_hit(by_id[chunk_id]) for chunk_id, _ in matches if chunk_id in by_id]
 
 
 async def vector_search(
@@ -134,14 +134,9 @@ async def search_knowledge(
     query_vector: list[float] | None = None,
     reuse_vector: bool = False,
     limit: int | None = None,
-    union_k: int | None = None,
     follow_up: bool = False,
 ) -> SearchOutcome:
-    """关键词与向量并行召回，按 RRF 融合后重排；候选多于最终条数就 rerank。
-
-    union_k 是并集每路取的条数：问答沿用默认配置，检索页传 limit 才能拿满一页。
-    follow_up 只给问答侧开：收尾类问题会按命中位置补读后文，检索页不需要。
-    """
+    """候选不足重排门槛时沿用 RRF 顺序，开启补读的问答可额外取命中位置之后的切片。"""
     observability.set_input({"query": query, "doc_ids": doc_ids, "limit": limit})
     engine = await get_engine()
     context_limit = max(1, limit or settings.retrieval_context_k)
@@ -160,20 +155,18 @@ async def search_knowledge(
         empty = "证据相关性不足" if vector is not None and not keyword_hits else "没有命中"
         return SearchOutcome([], fallback or empty)
 
-    reranked = False
-    rerank_ok = False
+    selected = candidates[:context_limit]
+    is_reranked = False
+    # 即使候选都能装下，也要用相关性分数过滤不适合作为证据的切片。
     if len(candidates) >= settings.rerank_min_candidates:
-        candidates, rerank_note, rerank_ok = await rerank(
-            query, candidates[: settings.rerank_top_n]
-        )
-        reranked = True
+        ranked, rerank_note, is_reranked = await rerank(query, candidates[: settings.rerank_top_n])
+        if is_reranked:
+            selected = diversify(ranked, context_limit)
         fallback = rerank_note or fallback
 
-    union_size = max(1, union_k or settings.retrieval_union_k)
-    selected = select_hits(candidates, vector_hits, context_limit, union_size, reranked=reranked)
     if not selected:
         return SearchOutcome([], "证据相关性不足")
-    note = "rerank" if rerank_ok else "本地融合"
+    note = "rerank" if is_reranked else "本地融合"
     follow_up_added = 0
     if follow_up and _ENDING_QUERY.search(query):
         selected, follow_up_added = await _append_follow_up(engine, selected, context_limit)
@@ -182,7 +175,7 @@ async def search_knowledge(
     return SearchOutcome(
         selected,
         summary(selected, note, fallback),
-        reranked=reranked,
+        reranked=is_reranked,
         follow_up=follow_up_added,
     )
 
@@ -273,9 +266,7 @@ def _pick_follow_up(
 
 async def search_for_display(query: str, limit: int) -> SearchResults:
     """检索页复用同一召回链路，并补上前端高亮用的查询词。"""
-    outcome, terms = await asyncio.gather(
-        search_knowledge(query, limit=limit, union_k=limit), query_terms(query)
-    )
+    outcome, terms = await asyncio.gather(search_knowledge(query, limit=limit), query_terms(query))
     return SearchResults(outcome.hits, outcome.summary, terms, outcome.reranked)
 
 

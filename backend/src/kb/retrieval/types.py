@@ -17,8 +17,7 @@ class Hit:
     text: str
     parent_text: str | None
     score: float
-    # 向量命中是余弦相似度，关键词命中是 BM25 分数；两者量纲不同，
-    # 只有向量命中参与 retrieval_min_similarity 过滤
+    # 仅记录向量余弦相似度，缺少向量命中时用 0，供检索页控制分数展示。
     similarity: float = 0.0
     # 文档内顺序：收尾类问题靠它定位“事件之后”的原文
     ord: int = 0

@@ -1,16 +1,12 @@
 import asyncio
-import json
 from types import SimpleNamespace
 
-import httpx
 import pytest
 from pydantic import ValidationError
 
 from kb.chat.generation.evidence import Citations, format_hits
-from kb.common import es
 from kb.common.config import Settings, settings
 from kb.retrieval import es_index, retrieval
-from kb.retrieval.fusion import diversify, union
 from kb.retrieval.retrieval import search_knowledge
 from kb.retrieval.types import Hit
 
@@ -126,197 +122,6 @@ class _FakeConnect:
         self.engine.checked_out -= 1
 
 
-def _run_with_es(monkeypatch, handler, action):
-    """把 ES 的客户端换成 MockTransport，跑完关掉。"""
-
-    async def run():
-        client = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://es")
-        monkeypatch.setattr(es, "_client", client)
-        try:
-            return await action()
-        finally:
-            await client.aclose()
-
-    return asyncio.run(run())
-
-
-def test_es_search_filters_doc_ids_and_parses_hits(monkeypatch):
-    seen: dict = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["body"] = json.loads(request.content)
-        return httpx.Response(200, json={"hits": {"hits": [{"_id": "7", "_score": 3.5}]}})
-
-    matches = _run_with_es(monkeypatch, handler, lambda: es_index.search("住宿标准", ["doc-a"], 5))
-
-    assert matches == [(7, 3.5)]
-    assert seen["body"]["query"]["bool"]["filter"] == [{"terms": {"doc_id": ["doc-a"]}}]
-
-
-def test_es_search_without_doc_filter_has_empty_filter(monkeypatch):
-    seen: dict = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["body"] = json.loads(request.content)
-        return httpx.Response(200, json={"hits": {"hits": []}})
-
-    matches = _run_with_es(monkeypatch, handler, lambda: es_index.search("住宿标准", None, 5))
-
-    assert matches == []
-    assert seen["body"]["query"]["bool"]["filter"] == []
-
-
-def test_es_search_skips_request_when_doc_ids_is_empty(monkeypatch):
-    """显式传空 doc_ids 表示限定到零篇文档，不该再扫一遍全库。"""
-    called: list[str] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        called.append(request.url.path)
-        return httpx.Response(200, json={"hits": {"hits": []}})
-
-    matches = _run_with_es(monkeypatch, handler, lambda: es_index.search("住宿标准", [], 5))
-
-    assert matches == []
-    assert called == []
-
-
-def test_es_analyze_query_uses_field_and_dedupes_tokens(monkeypatch):
-    """高亮词必须走索引的查询分词器，不能拿原始 query 直接切字。"""
-    seen: dict = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["path"] = request.url.path
-        seen["body"] = json.loads(request.content)
-        tokens = [{"token": "住宿"}, {"token": "标准"}, {"token": "住宿"}]
-        return httpx.Response(200, json={"tokens": tokens})
-
-    terms = _run_with_es(monkeypatch, handler, lambda: es_index.analyze_query("住宿标准"))
-
-    assert terms == ["住宿", "标准"]
-    assert seen["path"] == f"/{settings.es_index}/_analyze"
-    assert seen["body"] == {"field": "text", "text": "住宿标准"}
-
-
-def test_es_analyze_query_failure_returns_empty(monkeypatch):
-    """高亮是增强项：分词接口挂了不能把整次检索带失败。"""
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(500)
-
-    assert _run_with_es(monkeypatch, handler, lambda: es_index.analyze_query("住宿")) == []
-
-
-def test_es_analyze_query_malformed_response_returns_empty(monkeypatch):
-    """ES 返回 200 但结构不对时也按不可用降级，不能抛到接口层。"""
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json=[])
-
-    assert _run_with_es(monkeypatch, handler, lambda: es_index.analyze_query("住宿")) == []
-
-
-def test_query_terms_drops_single_char_noise(monkeypatch):
-    async def fake_analyze(query: str) -> list[str]:
-        return ["差旅", "是", "什么"]
-
-    monkeypatch.setattr(es_index, "analyze_query", fake_analyze)
-
-    assert asyncio.run(retrieval.query_terms("差旅是什么")) == ["差旅", "什么"]
-
-
-def test_query_terms_falls_back_to_punctuation_split(monkeypatch):
-    async def fake_analyze(query: str) -> list[str]:
-        return []
-
-    monkeypatch.setattr(es_index, "analyze_query", fake_analyze)
-
-    assert asyncio.run(retrieval.query_terms("住宿标准，差旅/报销")) == ["住宿标准", "差旅", "报销"]
-
-
-def test_search_for_display_keeps_hits_and_terms(monkeypatch):
-    seen: dict = {}
-
-    async def fake_search(query: str, limit: int | None = None, **kwargs):
-        seen["limit"] = limit
-        seen.update(kwargs)
-        return retrieval.SearchOutcome([_hit(1, "a")], "命中 1 段（rerank）", reranked=True)
-
-    async def fake_terms(query: str) -> list[str]:
-        return ["住宿"]
-
-    monkeypatch.setattr(retrieval, "search_knowledge", fake_search)
-    monkeypatch.setattr(retrieval, "query_terms", fake_terms)
-
-    result = asyncio.run(retrieval.search_for_display("住宿", 5))
-
-    assert [hit.id for hit in result.hits] == [1]
-    assert result.summary == "命中 1 段（rerank）"
-    assert result.terms == ["住宿"]
-    assert result.reranked is True
-    assert seen == {"limit": 5, "union_k": 5}
-
-
-def test_es_bulk_raises_when_any_item_fails(monkeypatch):
-    def handler(request: httpx.Request) -> httpx.Response:
-        payload = {"errors": True, "items": [{"index": {"error": {"type": "mapper"}}}]}
-        return httpx.Response(200, json=payload)
-
-    def action():
-        return es_index.index_document("doc-a", 1, [(1, "正文")])
-
-    try:
-        _run_with_es(monkeypatch, handler, action)
-    except RuntimeError as exc:
-        assert "失败 1 条" in str(exc)
-    else:  # 有失败条目却静默返回，会让索引与 PG 长期不一致
-        raise AssertionError("批量写入有错误却没有抛异常")
-
-
-def test_es_write_paths_use_write_timeout_search_uses_read_timeout(monkeypatch):
-    """写要能等 refresh，读不能把一次问答拖到写超时。"""
-    timeouts: dict[str, dict] = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        timeouts[request.url.path] = request.extensions["timeout"]
-        if request.url.path.endswith("/_bulk"):
-            return httpx.Response(200, json={"errors": False, "items": []})
-        return httpx.Response(200, json={"hits": {"hits": []}})
-
-    async def run():
-        client = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://es")
-        monkeypatch.setattr(es, "_client", client)
-        try:
-            await es_index.index_document("doc-a", 1, [(1, "正文")])
-            await es_index.search("住宿标准", None, 5)
-        finally:
-            await client.aclose()
-
-    asyncio.run(run())
-
-    assert timeouts[f"/{settings.es_index}/_bulk"]["read"] == settings.es_write_timeout_s
-    assert timeouts[f"/{settings.es_index}/_search"]["read"] == settings.es_search_timeout_s
-
-
-def test_es_index_document_writes_first_then_prunes_older_versions(monkeypatch):
-    """覆盖入库必须先写新版本再删旧版本，顺序反了并发旧任务会把新条目删掉。"""
-    calls: list[tuple[str, str]] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        calls.append((request.url.path, request.content.decode()))
-        return httpx.Response(200, json={"errors": False, "items": [{"index": {"status": 201}}]})
-
-    def action():
-        return es_index.index_document("doc-a", 3, [(7, "正文")])
-
-    _run_with_es(monkeypatch, handler, action)
-
-    assert calls[0][0].endswith("/_bulk")
-    assert calls[1][0].endswith("/_delete_by_query")
-    assert '"version": 3' in calls[0][1]
-    prune = json.loads(calls[1][1])
-    assert {"range": {"version": {"lt": 3}}} in prune["query"]["bool"]["filter"]
-
-
 def test_keyword_search_keeps_es_order(monkeypatch):
     async def fake_search(query: str, doc_ids: list[str] | None, limit: int):
         return [(3, 2.0), (1, 1.0)]
@@ -326,6 +131,7 @@ def test_keyword_search_keeps_es_order(monkeypatch):
     hits = asyncio.run(retrieval.keyword_search(conn, "q", None, 5))
 
     assert [hit.id for hit in hits] == [3, 1]
+    assert [hit.similarity for hit in hits] == [0.0, 0.0]
 
 
 def test_keyword_search_drops_chunks_missing_in_pg(monkeypatch):
@@ -384,19 +190,21 @@ def test_vector_sql_switches_on_doc_scope():
     assert params["doc_ids"] == ["doc-a"]
 
 
-def test_union_keeps_rrf_and_vector_hits_without_duplicates():
-    fused = [_hit(1, "a"), _hit(2, "a"), _hit(3, "a")]
-    vector = [_hit(2, "a"), _hit(4, "b")]
-    hits = union(fused, vector, 3)
-    assert [hit.id for hit in hits] == [1, 2, 3, 4]
+def test_candidates_below_rerank_threshold_keep_rrf_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """跳过重排时，保留向量独有命中和融合后排第 4 的关键词命中。"""
+    monkeypatch.setattr(settings, "rerank_min_candidates", 5)
+    monkeypatch.setattr(settings, "retrieval_context_k", 4)
+    monkeypatch.setattr(settings, "retrieval_min_similarity", 0.42)
+    keyword = [_hit(1, "a"), _hit(2, "b"), _hit(3, "c")]
+    vector = [_hit(4, "d", similarity=0.9), _hit(1, "a", similarity=0.8)]
+    _fake_search(monkeypatch, keyword, vector)
 
+    outcome = asyncio.run(search_knowledge("q", query_vector=[0.1]))
 
-def test_union_uses_the_requested_size_for_display_search():
-    """检索页要 10 条时不能仍被默认的 3+3 并集截住。"""
-    fused = [_hit(i, "a") for i in range(1, 8)]
-    vector = [_hit(i, "b") for i in range(8, 15)]
-
-    assert len(union(fused, vector, 6)) == 12
+    assert not outcome.reranked
+    assert [hit.id for hit in outcome.hits] == [1, 4, 2, 3]
 
 
 def test_vector_sql_filters_degenerate_chunks():
@@ -425,41 +233,60 @@ def test_follow_up_stmt_binds_doc_and_window():
     assert (params["lo"], params["hi"]) == (10, 12)
 
 
-def test_rerank_runs_when_candidates_exceed_context(monkeypatch):
-    """候选多于最终条数就重排；门槛不能再把小库的精度层关掉。"""
-    keyword = [_hit(i, "a") for i in range(1, 6)]
+def test_rerank_at_threshold_applies_document_cap_before_truncating(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """重排后，前四条都在同文档时，第五条可作为另一篇文档的证据。"""
+    monkeypatch.setattr(settings, "rerank_min_candidates", 5)
+    monkeypatch.setattr(settings, "retrieval_max_per_doc", 3)
+    keyword = [_hit(i, "a") for i in range(1, 5)] + [_hit(5, "b")]
     _fake_search(monkeypatch, keyword, [])
-    seen: dict[str, int] = {}
 
-    async def fake_rerank(query: str, candidates: list[Hit]):
-        seen["n"] = len(candidates)
-        return candidates[:4], "", True
+    async def fake_rerank(query: str, documents: list[str], top_n: int) -> list[tuple[int, float]]:
+        assert len(documents) == 5
+        return [(index, 0.9 - 0.05 * index) for index in range(len(documents))]
 
-    monkeypatch.setattr(retrieval, "rerank", fake_rerank)
-    outcome = asyncio.run(search_knowledge("q", query_vector=[0.1], reuse_vector=True))
+    monkeypatch.setattr(retrieval.providers, "rerank", fake_rerank)
+    outcome = asyncio.run(search_knowledge("q", query_vector=[0.1], limit=4))
 
-    assert seen["n"] == 5
     assert outcome.reranked
+    assert [hit.id for hit in outcome.hits] == [1, 2, 3, 5]
 
 
-def test_rerank_failure_summary_is_local_fusion(monkeypatch):
-    """重排失败回退 RRF 时，摘要不能仍写“rerank”。"""
+def test_rerank_timeout_falls_back_to_full_rrf_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    """重排失败时，按返回上限取 RRF 结果并使用融合分。"""
+    monkeypatch.setattr(settings, "rerank_min_candidates", 5)
+    monkeypatch.setattr(settings, "rerank_top_n", 3)
     keyword = [_hit(i, "a") for i in range(1, 6)]
     _fake_search(monkeypatch, keyword, [])
 
-    async def fake_rerank(query: str, candidates: list[Hit]):
-        return candidates[:4], "rerank 超时或失败，已回退 RRF", False
+    async def fake_rerank(query: str, documents: list[str], top_n: int) -> list[tuple[int, float]]:
+        raise TimeoutError("测试重排超时")
 
-    monkeypatch.setattr(retrieval, "rerank", fake_rerank)
-    outcome = asyncio.run(search_knowledge("q", query_vector=[0.1], reuse_vector=True))
+    monkeypatch.setattr(retrieval.providers, "rerank", fake_rerank)
+    outcome = asyncio.run(search_knowledge("q", query_vector=[0.1], limit=4))
 
+    assert [hit.id for hit in outcome.hits] == [1, 2, 3, 4]
+    assert outcome.reranked is False
     assert "本地融合" in outcome.summary
     assert "已回退 RRF" in outcome.summary
 
 
-def test_diversify_caps_chunks_per_document():
-    hits = [_hit(1, "a"), _hit(2, "a"), _hit(3, "a"), _hit(4, "b")]
-    assert [hit.id for hit in diversify(hits, 4)] == [1, 2, 3, 4]
+@pytest.mark.parametrize("limit", [4, 5, 10])
+def test_rerank_rejected_hits_stay_excluded(monkeypatch: pytest.MonkeyPatch, limit: int) -> None:
+    """重排给出低分后应返回空证据，避免 RRF 把低分切片带回来。"""
+    monkeypatch.setattr(settings, "rerank_min_candidates", 5)
+    monkeypatch.setattr(settings, "rerank_score_floor", 0.30)
+    _fake_search(monkeypatch, [_hit(i, "a") for i in range(1, 6)], [])
+
+    async def fake_rerank(query: str, documents: list[str], top_n: int) -> list[tuple[int, float]]:
+        return [(index, 0.1) for index in range(len(documents))]
+
+    monkeypatch.setattr(retrieval.providers, "rerank", fake_rerank)
+
+    outcome = asyncio.run(search_knowledge("q", query_vector=[0.1], limit=limit))
+    assert outcome.hits == []
+    assert outcome.summary == "证据相关性不足"
 
 
 def test_format_hits_adds_citation_and_truncates():

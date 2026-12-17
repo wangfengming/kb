@@ -38,6 +38,29 @@ class Citations:
         """补上 1 起的编号：模型用 [n]，前端按同一套编号展示。"""
         return [{"index": index, **item} for index, item in enumerate(self.items, start=1)]
 
+    def rewind(self, count: int) -> None:
+        """丢弃未展示的尾部引用，保留前面已发给模型的编号。"""
+        for source in self.items[count:]:
+            del self._keys[_source_key(source)]
+        del self.items[count:]
+
+
+def format_web_hits(results: list[dict], citations: Citations) -> tuple[str, int]:
+    """只给完整放入工具正文的网页结果分配引用。"""
+    lines: list[str] = []
+    used = 0
+    for item in results:
+        before = len(citations.items)
+        index = citations.add({**item, "source_type": "web"})
+        line = f"[{index}] {item['title']}\n{item['snippet']}\n{item['url']}"
+        cost = len(line) + (2 if lines else 0)
+        if used + cost > settings.tool_max_chars:
+            citations.rewind(before)
+            break
+        lines.append(line)
+        used += cost
+    return "\n\n".join(lines), len(lines)
+
 
 def _source_key(source: dict) -> tuple:
     if source.get("source_type") == "web":
@@ -120,6 +143,15 @@ def quality_note(outcome: SearchOutcome) -> str:
     return (
         f"相关度：最高 {top:.2f}/1.00，仅略高于门槛 {settings.rerank_score_floor:.2f}，证据偏弱。"
     )
+
+
+def empty_search_text(outcome: SearchOutcome) -> str:
+    """依赖故障时，告诉模型本次检索未查完整。"""
+    if outcome.status in {"degraded", "unavailable"}:
+        return f"本次检索未完整执行：{outcome.summary}。暂无法确认库内是否有相关资料。"
+    if outcome.status == "weak":
+        return "本次找到了候选片段，但相关性不足，无法用作回答依据。"
+    return "没有命中任何切片"
 
 
 def _hit_source(hit: Hit) -> dict:

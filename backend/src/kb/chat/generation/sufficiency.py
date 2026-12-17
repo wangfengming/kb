@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from kb.retrieval.types import SearchStatus
+
 
 @dataclass(frozen=True)
 class RetrievalFact:
@@ -17,6 +19,7 @@ class RetrievalFact:
     hits: int
     # 文档内检索与整篇读取也算动作，但不参与「重复查询」判定：不同文档可以用同一个词
     is_document_read: bool = False
+    status: SearchStatus = "ok"
 
 
 @dataclass
@@ -39,6 +42,10 @@ def check(
     current 是本轮刚执行的事实，earlier 是此前各轮的，用于识别重复查询。
     """
     if current and all(fact.hits == 0 for fact in current):
+        if any(fact.status in {"degraded", "unavailable"} for fact in current):
+            return "本轮检索未完整执行，暂无法确认知识库是否有相关资料"
+        if any(fact.status == "weak" for fact in current):
+            return "本轮候选证据的相关性不足"
         return "本轮没有命中任何切片"
 
     seen = {normalize(fact.query) for fact in earlier if _is_search(fact)}
@@ -65,7 +72,8 @@ def check(
 
 
 def _is_search(fact: RetrievalFact) -> bool:
-    return not fact.is_document_read and bool(fact.query)
+    attempted = fact.status in {"degraded", "unavailable"} and fact.hits == 0
+    return not fact.is_document_read and bool(fact.query) and not attempted
 
 
 def normalize(query: str) -> str:

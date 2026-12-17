@@ -7,7 +7,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     """全部运行参数；本地开发直接读 .env。"""
 
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
 
     database_url: str = "postgresql://postgres@127.0.0.1:5432/kb"
     redis_url: str = "redis://127.0.0.1:6379/0"
@@ -76,7 +76,7 @@ class Settings(BaseSettings):
     context_high_watermark_tokens: int = 128000
     context_low_watermark_tokens: int = 16000
     # 工具循环的 prompt 天花板，只管证据截断（_fit_tool_text），不是模型窗口。
-    # 必须高于高水位：硬上限低于触发线时 `hard_ceiling - used - target` 是负数，证据会被截到 400 字
+    # 高水位之上还要留出工具结果和生成输出的空间。
     context_hard_ceiling_tokens: int = 192000
     context_target_tokens: int = 3000
     summary_raw_tail_turns: int = 2
@@ -217,6 +217,18 @@ class Settings(BaseSettings):
         if self.rerank_weak_score < self.rerank_score_floor:
             # 弱证据线低于丢弃线时，“证据偏弱”这一档永远不会出现，提示等于静默失效
             raise ValueError("rerank_weak_score 不能低于 rerank_score_floor")
+        if not 0 < self.context_low_watermark_tokens < self.context_high_watermark_tokens:
+            raise ValueError(
+                "上下文水位须满足 0 < context_low_watermark_tokens < context_high_watermark_tokens"
+            )
+        if (
+            self.context_target_tokens <= 0
+            or self.context_high_watermark_tokens + self.context_target_tokens
+            >= self.context_hard_ceiling_tokens
+        ):
+            raise ValueError(
+                "上下文硬上限必须高于高水位加输出预留，且 context_target_tokens 必须为正"
+            )
         return self
 
 

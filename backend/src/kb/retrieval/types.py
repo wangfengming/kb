@@ -3,6 +3,19 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import StrEnum
+from typing import Literal
+
+SearchStatus = Literal["ok", "no_match", "weak", "degraded", "unavailable"]
+
+
+class RecallState(StrEnum):
+    """召回可用性及其面向用户的说明。"""
+
+    COMPLETE = ""
+    KEYWORD_ONLY = "向量不可用，已降级为关键词"
+    VECTOR_ONLY = "关键词不可用"
+    UNAVAILABLE = "关键词和向量召回均不可用"
 
 
 @dataclass
@@ -32,6 +45,7 @@ class SearchOutcome:
     reranked: bool = False
     # 收尾类问题补读进证据的后文块数；0 表示没有补读
     follow_up: int = 0
+    status: SearchStatus = "ok"
 
 
 @dataclass

@@ -198,13 +198,15 @@ async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
         try:
             async for event in agent.stream(turn):
                 yield event
+            content = "".join(turn.reply.parts)
+            if not content.strip():
+                raise providers.ProviderError("模型没有生成有效回答，请重试")
             timings["llm_ms"] = turn.llm_ms
             timings["retrieval_ms"] = turn.retrieval_ms
             trace.add("thinking", "生成回答", None, turn.llm_ms)
 
             # 工具结果在生成过程中才确定，收尾时再补一次 meta，前端引用面板才是全的
             yield ChatEvent("meta", meta_payload(decision, citations))
-            content = "".join(turn.reply.parts)
             citation_check.note(turn.trace, content, len(turn.citations.items))
             _settle_memory(memory_task, trace)
             turn_usage = usage_service.merge_usage(intent_usage, turn.usage)

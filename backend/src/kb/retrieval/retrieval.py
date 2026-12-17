@@ -19,7 +19,7 @@ from kb.common.db import get_engine
 from kb.documents.models import Chunk, Document
 from kb.retrieval import es_index
 from kb.retrieval.fusion import diversify, fuse, rerank, summary
-from kb.retrieval.types import Hit, SearchOutcome, SearchResults
+from kb.retrieval.types import Hit, RecallState, SearchOutcome, SearchResults, SearchStatus
 
 log = logging.getLogger(__name__)
 
@@ -138,12 +138,15 @@ async def search_knowledge(
 ) -> SearchOutcome:
     """候选不足重排门槛时沿用 RRF 顺序，开启补读的问答可额外取命中位置之后的切片。"""
     observability.set_input({"query": query, "doc_ids": doc_ids, "limit": limit})
+    if doc_ids == []:
+        return SearchOutcome([], "没有命中", status="no_match")
     engine = await get_engine()
     context_limit = max(1, limit or settings.retrieval_context_k)
     vector = query_vector
     if vector is None and not reuse_vector:
         vector = await embed_query(query)
-    keyword_hits, vector_hits, fallback = await _recall(engine, query, vector, doc_ids)
+    keyword_hits, vector_hits, recall = await _recall(engine, query, vector, doc_ids)
+    had_vector_hits = bool(vector_hits)
     # 关键词命中是 BM25 分数，与余弦量纲不同；只有向量参与 cosine 门槛，
     # 否则关键词这一路会被整体丢掉
     if vector is not None:
@@ -152,20 +155,25 @@ async def search_knowledge(
         ]
     candidates = fuse(keyword_hits, vector_hits)
     if not candidates:
-        empty = "证据相关性不足" if vector is not None and not keyword_hits else "没有命中"
-        return SearchOutcome([], fallback or empty)
+        return _empty_outcome(recall, had_vector_hits)
 
     selected = candidates[:context_limit]
     is_reranked = False
+    fallback = str(recall)
     # 即使候选都能装下，也要用相关性分数过滤不适合作为证据的切片。
     if len(candidates) >= settings.rerank_min_candidates:
         ranked, rerank_note, is_reranked = await rerank(query, candidates[: settings.rerank_top_n])
         if is_reranked:
             selected = diversify(ranked, context_limit)
-        fallback = rerank_note or fallback
+        fallback = "；".join(filter(None, (fallback, rerank_note)))
 
     if not selected:
-        return SearchOutcome([], "证据相关性不足")
+        return _empty_outcome(recall, True)
+    status: SearchStatus = "ok"
+    if fallback:
+        status = "degraded"
+    elif is_reranked and max(hit.score for hit in selected) < settings.rerank_weak_score:
+        status = "weak"
     note = "rerank" if is_reranked else "本地融合"
     follow_up_added = 0
     if follow_up and _ENDING_QUERY.search(query):
@@ -177,7 +185,17 @@ async def search_knowledge(
         summary(selected, note, fallback),
         reranked=is_reranked,
         follow_up=follow_up_added,
+        status=status,
     )
+
+
+def _empty_outcome(recall: RecallState, had_candidates: bool) -> SearchOutcome:
+    if recall == RecallState.UNAVAILABLE:
+        return SearchOutcome([], str(recall), status="unavailable")
+    reason = "证据相关性不足" if had_candidates else "没有命中"
+    if recall:
+        return SearchOutcome([], f"{recall}；{reason}", status="degraded")
+    return SearchOutcome([], reason, status="weak" if had_candidates else "no_match")
 
 
 async def _append_follow_up(
@@ -295,7 +313,7 @@ async def _recall(
     query: str,
     vector: list[float] | None,
     doc_ids: list[str] | None,
-) -> tuple[list[Hit], list[Hit], str]:
+) -> tuple[list[Hit], list[Hit], RecallState]:
     """并行跑关键词和向量召回；任一路失败只丢这一路。
 
     ES 是 HTTP 请求，先发出去再取连接：等 ES 期间不占着池里的连接，
@@ -317,16 +335,15 @@ def _degrade_reason(
     vector: list[float] | None,
     vector_error: Exception | None,
     keyword_error: Exception | None,
-) -> str:
-    """降级原因，给前端一行说明；两路都正常时为空串。向量缺失压过关键词失败。"""
+) -> RecallState:
+    """分别记录两路失败，避免把全部失败判为单路降级。"""
     if keyword_error is not None:
         log.warning("关键词召回失败：%s", keyword_error)
-    if vector is None:
-        return "向量不可用，已降级为关键词"
     if vector_error is not None:
         log.warning("向量召回失败：%s", vector_error)
-        return "向量不可用，已降级为关键词"
-    return "关键词不可用" if keyword_error is not None else ""
+    if vector is None or vector_error is not None:
+        return RecallState.UNAVAILABLE if keyword_error is not None else RecallState.KEYWORD_ONLY
+    return RecallState.VECTOR_ONLY if keyword_error is not None else RecallState.COMPLETE
 
 
 async def _recall_vector(

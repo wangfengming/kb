@@ -3,6 +3,8 @@
 import asyncio
 from types import SimpleNamespace
 
+import pytest
+
 from kb.chat.generation.evidence import Citations, format_hits, quality_note
 from kb.common.config import settings
 from kb.retrieval import retrieval
@@ -176,3 +178,27 @@ def _fake_search(monkeypatch, keyword_hits, vector_hits):
 
     monkeypatch.setattr(retrieval, "get_engine", fake_engine)
     monkeypatch.setattr(retrieval, "_recall", fake_recall)
+
+
+@pytest.mark.parametrize(
+    ("vector_failed", "keyword_failed", "expected"),
+    [(False, False, "no_match"), (False, True, "degraded"), (True, True, "unavailable")],
+)
+def test_empty_search_distinguishes_available_and_unavailable_channels(
+    monkeypatch, vector_failed, keyword_failed, expected
+):
+    async def engine():
+        return object()
+
+    monkeypatch.setattr(retrieval, "get_engine", engine)
+    failed = RuntimeError("测试依赖不可用")
+
+    async def recall(*_args):
+        vector_error = failed if vector_failed else None
+        keyword_error = failed if keyword_failed else None
+        return [], [], retrieval._degrade_reason([0.1], vector_error, keyword_error)
+
+    monkeypatch.setattr(retrieval, "_recall", recall)
+    result = asyncio.run(search_knowledge("不存在的内容", query_vector=[0.1]))
+    assert result.hits == []
+    assert result.status == expected

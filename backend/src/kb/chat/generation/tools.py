@@ -1,9 +1,4 @@
-"""Agent 可调用的工具：知识库检索、联网搜索、读网页。
-
-工具用 LangChain 的 `StructuredTool` 定义：参数 schema 由 pydantic 模型生成，
-调用时自动校验；返回值用 `content_and_artifact` 同时带上模型正文与轨迹摘要。
-工具结果里的编号 [n] 是全局递增的引用编号，模型直接拿它标注，前端按同一套编号展示。
-"""
+"""Agent 工具及其调用边界。模型正文和轨迹摘要通过 LangChain 的 `content_and_artifact` 分开返回。"""
 
 from __future__ import annotations
 
@@ -20,7 +15,13 @@ from sqlalchemy.engine import Row
 
 from kb import providers
 from kb.chat.generation import history_tool, sufficiency, urltool
-from kb.chat.generation.evidence import Citations, format_hits, quality_note
+from kb.chat.generation.evidence import (
+    Citations,
+    empty_search_text,
+    format_hits,
+    format_web_hits,
+    quality_note,
+)
 from kb.chat.generation.memo import RetrievalMemo, reused
 from kb.common import observability
 from kb.common.cache import TTLCache
@@ -38,9 +39,7 @@ FOLLOW_UP_HINT = (
     "不要再为同一问题检索或读文档。）"
 )
 
-# 联网结果在进程内短时复用：重跑整轮、多轮读同一链接时，不必再等外部请求。
-# 知识库检索不做进程级缓存：文档增删会让结果立刻过期；只在同一轮内复用，
-# 见 RetrievalMemo。
+# 联网跨轮复用；知识库只用同一轮的 RetrievalMemo，避免文档变化后取到旧证据。
 _search_cache: TTLCache[list[dict]] = TTLCache(settings.web_cache_ttl_s, max_items=128)
 _page_cache: TTLCache[tuple[str, str]] = TTLCache(settings.web_cache_ttl_s, max_items=64)
 _search_flight = SingleFlight(_search_cache)
@@ -59,6 +58,7 @@ class ToolOutcome:
 
     text: str
     summary: str
+    is_success: bool = True
 
 
 class SearchKnowledgeArgs(BaseModel):
@@ -152,10 +152,14 @@ async def _search_knowledge(scope: _ToolScope, query: str, limit: int) -> tuple[
         return reused(cached)
     outcome = await search_documents(query, scope.doc_ids, limit=limit, follow_up=True)
     if scope.ledger is not None:
-        scope.ledger.add(sufficiency.RetrievalFact(query=query, hits=len(outcome.hits)))
+        scope.ledger.add(
+            sufficiency.RetrievalFact(query=query, hits=len(outcome.hits), status=outcome.status)
+        )
     before = set(scope.memo.shown_hits) if scope.memo is not None else set()
     text, added = _search_text(scope, outcome)
-    if scope.memo is not None:
+    if scope.memo is not None and (
+        outcome.hits or outcome.status not in {"degraded", "unavailable"}
+    ):
         scope.memo.remember(key, text, len(outcome.hits), scope.memo.shown_hits - before)
     return text, _summary(outcome, added)
 
@@ -163,7 +167,7 @@ async def _search_knowledge(scope: _ToolScope, query: str, limit: int) -> tuple[
 def _search_text(scope: _ToolScope, outcome: SearchOutcome) -> tuple[str, int]:
     """检索结果正文：跳过已展示切片；全为旧证据时直接告诉模型不用再查。"""
     if not outcome.hits:
-        return "没有命中任何切片", 0
+        return empty_search_text(outcome), 0
     note = "这次命中的切片都在前面展示过，不重复发送；直接使用已有证据作答。"
     return _evidence_text(scope, outcome, repeat_note=note)
 
@@ -189,6 +193,8 @@ def _evidence_text(
         text = repeat_note
     elif lead:
         text = f"{lead}{text}"
+    if outcome.status == "degraded":
+        text = f"检索降级：{outcome.summary}\n{text}"
     if outcome.follow_up:
         text = f"{text}\n\n{FOLLOW_UP_HINT}"
     return text, added
@@ -243,7 +249,9 @@ async def _search_in_document(scope: _ToolScope, row: Row, query: str) -> tuple[
     outcome = await search_documents(query, [str(row.id)], limit=6, follow_up=True)
     if scope.ledger is not None:
         scope.ledger.add(
-            sufficiency.RetrievalFact(query=query, hits=len(outcome.hits), is_document_read=True)
+            sufficiency.RetrievalFact(
+                query=query, hits=len(outcome.hits), is_document_read=True, status=outcome.status
+            )
         )
     before = set(scope.memo.shown_hits) if scope.memo is not None else set()
     if outcome.hits:
@@ -256,14 +264,19 @@ async def _search_in_document(scope: _ToolScope, row: Row, query: str) -> tuple[
             lead=f"《{row.name}》中与「{query}」最相关的段落：\n",
             repeat_note=note,
         )
+    elif outcome.status in {"weak", "degraded", "unavailable"}:
+        added = 0
+        text = empty_search_text(outcome)
     else:
         added = 0
         text = (
             f"《{row.name}》里没有找到与「{query}」相关的段落；可以换实体名、关键术语或收尾词再试。"
         )
-    if scope.memo is not None:
+    if scope.memo is not None and (
+        outcome.hits or outcome.status not in {"degraded", "unavailable"}
+    ):
         scope.memo.remember(key, text, len(outcome.hits), scope.memo.shown_hits - before)
-    return text, _summary(outcome, added) if outcome.hits else "没有匹配段落"
+    return text, _summary(outcome, added)
 
 
 def _whole_document(scope: _ToolScope, row: Row, markdown: str) -> tuple[str, str]:
@@ -306,14 +319,8 @@ def _web_tool(citations: Citations) -> BaseTool:
         )
         if not results:
             return "搜索没有返回结果", "没有结果"
-        lines: list[str] = []
-        for item in results:
-            index = citations.add({**item, "source_type": "web"})
-            lines.append(f"[{index}] {item['title']}\n{item['snippet']}\n{item['url']}")
-        return (
-            "\n\n".join(lines)[: settings.tool_max_chars],
-            f"返回 {len(results)} 条结果",
-        )
+        text, shown = format_web_hits(results, citations)
+        return (text or "工具正文预算不足，未展示搜索结果", f"展示 {shown}/{len(results)} 条结果")
 
     return StructuredTool.from_function(
         coroutine=web_search,
@@ -355,13 +362,13 @@ def specs(available: dict[str, BaseTool], names: list[str]) -> list[dict]:
 async def run(tool: BaseTool | None, raw_args: str, call_id: str = "tool") -> ToolOutcome:
     """执行工具；参数解析失败或工具报错都转成文本，让模型自己决定下一步。"""
     if tool is None:
-        return ToolOutcome("未知工具，请只调用已提供的工具", "未知工具")
+        return ToolOutcome("未知工具，请只调用已提供的工具", "未知工具", is_success=False)
     try:
         args = json.loads(raw_args or "{}")
     except json.JSONDecodeError:
-        return ToolOutcome("参数不是合法 JSON，请重新调用并只传 JSON 对象", "参数解析失败")
+        return ToolOutcome("参数不是合法 JSON，请重新调用并只传 JSON 对象", "参数解析失败", False)
     if not isinstance(args, dict):
-        return ToolOutcome("参数必须是 JSON 对象", "参数解析失败")
+        return ToolOutcome("参数必须是 JSON 对象", "参数解析失败", is_success=False)
 
     try:
         # 传 tool_call 结构才能拿到带 artifact 的 ToolMessage；缺了 id 时框架只返回正文
@@ -370,12 +377,12 @@ async def run(tool: BaseTool | None, raw_args: str, call_id: str = "tool") -> To
             config=observability.langchain_config(),
         )
     except ValidationError as exc:
-        return ToolOutcome(_validation_text(exc), "参数不合法")
+        return ToolOutcome(_validation_text(exc), "参数不合法", is_success=False)
     except providers.ProviderError as exc:
-        return ToolOutcome(f"工具执行失败：{exc}", f"失败：{exc}")
+        return ToolOutcome(f"工具执行失败：{exc}", f"失败：{exc}", is_success=False)
     except Exception as exc:  # noqa: BLE001 - 工具失败必须转成文本，让模型决定下一步
-        log.warning("工具 %s 执行异常：%s", tool.name, exc)
-        return ToolOutcome(f"工具执行失败：{exc}", "工具异常")
+        log.warning("工具 %s 执行异常（%s）", tool.name, type(exc).__name__)
+        return ToolOutcome("工具暂不可用，请依据其他可用证据回答。", "工具异常", is_success=False)
 
     text = text_of(message) if isinstance(message, BaseMessage) else str(message)
     artifact = getattr(message, "artifact", None)

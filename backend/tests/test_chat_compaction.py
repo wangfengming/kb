@@ -4,13 +4,72 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from pydantic import ValidationError
 
-from kb.chat.generation import context
+from kb.chat.generation import agent, context
+from kb.chat.generation.evidence import Citations
 from kb.chat.service import chat as service
-from kb.chat.utils import ChatEvent, ChatRequest
-from kb.common.config import settings
+from kb.chat.utils import ChatEvent, ChatRequest, Decision, Trace
+from kb.common.config import Settings, settings
 from kb.common.errors import ProviderError
 from kb.providers import llm
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"context_low_watermark_tokens": 0},
+        {"context_low_watermark_tokens": 128_000},
+        {"context_hard_ceiling_tokens": 64_000},
+        {"context_hard_ceiling_tokens": 131_000},
+        {"context_target_tokens": 0},
+    ],
+)
+def test_settings_reject_conflicting_context_budgets(override):
+    with pytest.raises(ValidationError, match="上下文") as failure:
+        Settings(_env_file=None, deepseek_api_key="dummy", **override)
+
+    assert "input_value=" not in str(failure.value)
+    assert "dummy" not in str(failure.value)
+
+
+def test_follow_up_can_read_early_details_before_and_after_compaction(monkeypatch):
+    facts = ("仅限公开资料", "预算上限 730 元", "配色尚未确认")
+    early_message = "请整理演示稿。" + "，".join(facts)
+    question = "开头确认了什么，还有什么待确认？"
+    save = AsyncMock()
+
+    async def summarize(prompt, *_args, **_kwargs):
+        assert "把用户明确提出、仍与任务有关的约束写成陈述句" in prompt
+        assert early_message in prompt
+        return "，".join(facts)
+
+    monkeypatch.setattr(context.providers, "complete_text", summarize)
+    monkeypatch.setattr(context.conversations_db, "save_summary_state", save)
+
+    async def prompts():
+        turn = agent.Turn(
+            question=question,
+            history=[{"role": "user", "content": early_message}],
+            decision=Decision("chat", "追问", 1.0),
+            request=ChatRequest(question),
+            trace=Trace(),
+            citations=Citations(),
+        )
+        before = await agent._seed_messages(turn, {})
+        rows = [SimpleNamespace(id=5, role="user", content=early_message)]
+        turn.conversation_summary, turn.summary_upto = await context.run_compaction(
+            context.Compaction("c1", rows, 50), ""
+        )
+        turn.history = []
+        return before, await agent._seed_messages(turn, {})
+
+    before, after = asyncio.run(prompts())
+    for messages in (before, after):
+        assert messages[-1]["content"] == question
+        assert all(any(fact in message["content"] for message in messages) for fact in facts)
+    assert "会话检查点" in after[1]["content"]
+    save.assert_awaited_once_with("c1", "，".join(facts), 5)
 
 
 async def _summarize_once(

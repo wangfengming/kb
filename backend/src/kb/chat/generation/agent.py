@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from langchain_core.tools import BaseTool
 
 from kb import providers
-from kb.chat.generation import sufficiency, tool_trace, tools, urltool
+from kb.chat.generation import sufficiency, tool_context, tool_trace, tools, urltool
 from kb.chat.generation.evidence import Citations
 from kb.chat.generation.sufficiency import RetrievalLedger
 from kb.chat.generation.tools import RetrievalMemo
@@ -25,7 +25,6 @@ from kb.chat.utils import (
     Decision,
     Trace,
     elapsed_ms,
-    estimate_tokens,
     evidence_messages,
     history_turns_by_tokens,
     mode_hint,
@@ -98,10 +97,11 @@ async def stream(turn: Turn) -> AsyncIterator[ChatEvent]:
         conv_id=turn.conv_id,
         summary_upto=turn.summary_upto,
     )
+    available = {name: available[name] for name in _turn_tool_names(turn) if name in available}
     messages = await _seed_messages(turn, available)
     if turn.trace.steps:
         yield ChatEvent("trace", turn.trace.payload())
-    specs = tools.specs(available, _turn_tool_names(turn))
+    specs = tools.specs(available, list(available))
     max_steps = _max_steps(turn)
 
     for step in range(max_steps):
@@ -200,9 +200,7 @@ async def stream_continuation(turn: Turn, prior: str) -> AsyncIterator[ChatEvent
     messages.append({"role": "user", "content": CONTINUE_PROMPT})
     round_started = time.perf_counter()
     async for event in _one_round(turn, messages, None):
-        # 续写不给工具；模型偶尔仍会吐出工具调用，直接丢掉，别让前端看到没执行的一步
-        if event.kind != "tool_calls":
-            yield event
+        yield event
     turn.llm_ms += elapsed_ms(round_started)
 
 
@@ -245,7 +243,7 @@ async def _one_round(
             text = str(payload)
             turn.reply.parts.append(text)
             yield ChatEvent("token", {"text": text})
-        elif kind == "tool_calls":
+        elif kind == "tool_calls" and specs:
             yield ChatEvent("tool_calls", {"calls": payload})
         elif kind == "usage":
             _merge_usage(turn.usage, payload)
@@ -272,20 +270,15 @@ async def _run_tools(
 
         started = time.perf_counter()
         call_id = str(call.get("id") or "tool")
-        shown_before = set(turn.memo.shown_hits)
-        outcome = await tools.run(available.get(name), raw_args, call_id)
+        budget = tool_context.remaining_tokens(messages)
+        outcome = await tool_context.run(turn, available.get(name), raw_args, call_id, budget)
         step.detail = f"{args}\n{outcome.summary}"
         duration = elapsed_ms(started)
         step.finish(duration)
         if name in {"search_knowledge", "read_document"}:
             turn.retrieval_ms += duration
-        fitted = _fit_tool_text(messages, outcome.text)
-        if fitted != outcome.text:
-            # 正文被截断时模型没看到完整证据，本次新标记的切片不能算已展示，
-            # 否则后续检索会误跳过这些切片。
-            turn.memo.shown_hits.intersection_update(shown_before)
-        messages.append({"role": "tool", "tool_call_id": call_id, "content": fitted})
-        if name in {"web_search", "read_url"}:
+        messages.append({"role": "tool", "tool_call_id": call_id, "content": outcome.text})
+        if outcome.is_success and name in {"web_search", "read_url"}:
             turn.decision.intent = "web"
         yield ChatEvent("trace", turn.trace.payload())
 
@@ -296,15 +289,6 @@ def _args_label(raw: str) -> str:
     except json.JSONDecodeError:
         return raw[:200]
     return "，".join(f"{key}={value}" for key, value in args.items())[:200]
-
-
-def _fit_tool_text(messages: list[dict], text: str) -> str:
-    """工具结果按剩余输入预算截断；预算按硬上限 token 计，不用很小的字符近似。"""
-    used = sum(estimate_tokens(str(item.get("content") or "")) for item in messages)
-    remaining = settings.context_hard_ceiling_tokens - used - settings.context_target_tokens
-    if estimate_tokens(text) <= remaining:
-        return text
-    return text[: max(400, remaining)] + "\n…（内容过长，已截断）"
 
 
 def _assistant_turn(content: str, calls: list[dict]) -> dict:
@@ -356,13 +340,16 @@ def _summary_data(summary: str) -> str:
 async def _prefetch_url(turn: Turn, messages: list[dict], available: dict[str, BaseTool]) -> None:
     """用户给了链接就先替他读掉，省一轮工具调用。"""
     url = urltool.extract_url(turn.question)
-    if not url or "read_url" not in tool_names(turn.decision.intent, turn.request.web_mode):
+    tool = available.get("read_url")
+    if not url or tool is None:
         return
 
     call_id = "seed-read-url"
     args = json.dumps({"url": url}, ensure_ascii=False)
     started = time.perf_counter()
-    outcome = await tools.run(available.get("read_url"), args, call_id)
+    outcome = await tool_context.run(
+        turn, tool, args, call_id, tool_context.remaining_tokens(messages)
+    )
     turn.trace.add(
         "tool", "读取链接", f"{url}\n{outcome.summary}", elapsed_ms(started), name="read_url"
     )

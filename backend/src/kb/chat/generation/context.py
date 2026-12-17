@@ -16,12 +16,31 @@ log = logging.getLogger(__name__)
 # 摘要输入里单条消息的防爆上限：正常消息全量进摘要，只有用户粘长文、模型吐超长回答时
 # 才切，避免一条消息吃掉整个输入预算。压缩取数和真实 prompt 用同一个值，预算才算得准
 SUMMARY_LINE_CHARS = 8000
+TRUNCATION_NOTE = "\n…（内容过长，已截断）"
 
 
 def history_token_budget(summary: str) -> int:
     """历史预算只随摘要变化：证据多少不再移动历史窗口，前缀缓存才稳定。"""
     budget = settings.context_high_watermark_tokens - estimate_tokens(summary) - 500
     return max(800, budget)
+
+
+def fit_text(text: str, budget: int) -> str:
+    """按同一估算口径截断正文，截断说明也必须放得下。"""
+    if budget <= 0:
+        return ""
+    if estimate_tokens(text) <= budget:
+        return text
+    if estimate_tokens(TRUNCATION_NOTE) >= budget:
+        return ""
+    low, high = 0, len(text)
+    while low < high:
+        end = (low + high + 1) // 2
+        if estimate_tokens(text[:end] + TRUNCATION_NOTE) <= budget:
+            low = end
+        else:
+            high = end - 1
+    return text[:low] + TRUNCATION_NOTE
 
 
 def compression_source(

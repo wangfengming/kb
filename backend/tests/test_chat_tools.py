@@ -5,6 +5,7 @@ from langchain_core.tools import StructuredTool
 
 from kb.chat.generation import tools
 from kb.chat.generation.evidence import Citations
+from kb.chat.generation.sufficiency import RetrievalLedger, check
 from kb.chat.utils import tool_names
 from kb.common.config import settings
 from kb.common.errors import ProviderError
@@ -74,7 +75,7 @@ def test_run_reports_provider_error_as_tool_text():
     assert outcome.summary.startswith("失败：")
 
 
-def test_run_turns_unexpected_exception_into_text():
+def test_run_turns_unexpected_exception_into_text(caplog):
     async def boom(query: str, top_k: int = 6) -> tuple[str, str]:
         raise KeyError("rows")
 
@@ -88,8 +89,10 @@ def test_run_turns_unexpected_exception_into_text():
 
     outcome = asyncio.run(tools.run(tool, '{"query": "x"}'))
 
-    assert outcome.text.startswith("工具执行失败")
+    assert "暂不可用" in outcome.text
     assert outcome.summary == "工具异常"
+    assert "rows" not in outcome.text
+    assert "rows" not in caplog.text
 
 
 def _hit(text: str, chunk_id: int = 1) -> Hit:
@@ -223,6 +226,34 @@ def test_read_document_skips_chunks_already_shown(monkeypatch):
     assert "不重复发送" in text
     assert len(citations.items) == 1
     assert "本次新增 0 段" in summary
+
+
+def test_degraded_empty_search_reaches_model_and_can_recover(monkeypatch):
+    outcomes = iter(
+        [
+            SearchOutcome([], "关键词不可用；没有命中", status="degraded"),
+            SearchOutcome([_hit("一线城市住宿上限 800 元")], "命中 1 段"),
+        ]
+    )
+
+    async def search(*_args, **_kwargs):
+        return next(outcomes)
+
+    monkeypatch.setattr(tools, "search_documents", search)
+    ledger = RetrievalLedger()
+    tool = tools.build(Citations(), None, ledger, tools.RetrievalMemo())["search_knowledge"]
+    args = '{"query": "住宿上限"}'
+
+    async def call_twice():
+        return await tools.run(tool, args), await tools.run(tool, args)
+
+    first, second = asyncio.run(call_twice())
+
+    assert "未完整执行" in first.text
+    assert "暂无法确认" in first.text
+    assert "800 元" in second.text
+    assert "未完整执行" in (check(ledger.facts[:1], [], []) or "")
+    assert check(ledger.facts[1:], ledger.facts[:1], []) is None
 
 
 def _enable_web(monkeypatch, *, kb: bool) -> None:

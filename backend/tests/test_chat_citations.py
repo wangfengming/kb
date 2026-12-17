@@ -25,6 +25,20 @@ def test_zero_index_is_unknown():
     assert check_answer("见 [0]", total=3).unknown == (0,)
 
 
+def test_three_digit_references_are_checked():
+    report = check_answer("见 [1]、[100]、[101]", total=100)
+
+    assert report.used == (1, 100)
+    assert report.unknown == (101,)
+
+
+def test_arbitrarily_long_citation_is_unknown_without_parsing_large_integer():
+    report = check_answer("[1] [" + "9" * 5000 + "]", total=1)
+
+    assert report.used == (1,)
+    assert report.unknown == ("999999999999999999…",)
+
+
 def test_answer_without_citation_is_missing_when_evidence_exists():
     assert check_answer("直接回答，没有标注", total=2).is_missing is True
 

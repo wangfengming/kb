@@ -15,7 +15,7 @@ from kb.chat.utils import Trace
 log = logging.getLogger(__name__)
 
 # 只认整段小方括号里的数字；[文档](url) 这类链接不会被当成引用
-CITATION = re.compile(r"\[(\d{1,2})\]")
+CITATION = re.compile(r"\[([0-9]+)\]")
 
 
 @dataclass(frozen=True)
@@ -23,7 +23,7 @@ class CitationReport:
     """一次回答的引用校验结果。"""
 
     used: tuple[int, ...]
-    unknown: tuple[int, ...]
+    unknown: tuple[int | str, ...]
     # 有证据却一个合法引用都没有
     is_missing: bool
 
@@ -33,10 +33,12 @@ def check_answer(answer: str, total: int) -> CitationReport:
 
     允许重复标注同一编号；total 是本轮引用条数，为 0 时无从判断是否该标注。
     """
-    found = {int(item) for item in CITATION.findall(answer)}
+    labels = {item.lstrip("0") or "0" for item in CITATION.findall(answer)}
+    found = {int(item) for item in labels if len(item) <= 18}
     used = tuple(sorted(number for number in found if 1 <= number <= total))
     unknown = tuple(sorted(number for number in found if number < 1 or number > total))
-    return CitationReport(used, unknown, bool(total) and not used)
+    oversized = sorted({f"{item[:18]}…" for item in labels if len(item) > 18})
+    return CitationReport(used, (*unknown, *oversized), bool(total) and not used)
 
 
 def note(trace: Trace, answer: str, total: int) -> None:

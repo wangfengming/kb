@@ -2,12 +2,13 @@ import asyncio
 import json
 from types import SimpleNamespace
 
+import pytest
 from langchain_core.tools import StructuredTool
 
-from kb.chat.generation import agent, tools
+from kb.chat.generation import agent, context, tool_context, tools
 from kb.chat.generation.evidence import Citations
 from kb.chat.generation.sufficiency import RetrievalFact
-from kb.chat.utils import MODE_HINTS, ChatEvent, ChatRequest, Decision, Trace
+from kb.chat.utils import MODE_HINTS, ChatEvent, ChatRequest, Decision, Trace, estimate_tokens
 from kb.common.config import settings
 
 
@@ -155,6 +156,7 @@ def test_run_tools_rolls_back_seen_hits_when_text_is_truncated(monkeypatch):
         }
     ]
     monkeypatch.setattr(settings, "context_hard_ceiling_tokens", 100)
+    monkeypatch.setattr(settings, "context_target_tokens", 30)
 
     async def collect() -> list[ChatEvent]:
         return [
@@ -342,3 +344,46 @@ def test_terminal_round_says_tools_are_gone(monkeypatch):
     assert len(rounds) == 3
     assert rounds[-1][-1]["role"] == "system"
     assert "已没有可用工具" in rounds[-1][-1]["content"]
+    assert len([step for step in turn.trace.steps if step.kind == "tool"]) == 2
+
+
+def test_disabled_web_tool_is_rejected_at_execution(monkeypatch):
+    rounds: list[list[dict]] = []
+
+    async def fake_stream(messages, specs):
+        rounds.append(list(messages))
+        if len(rounds) > 1:
+            yield "content", "按现有资料回答。"
+            return
+        assert {spec["function"]["name"] for spec in specs} == {"search_knowledge"}
+        yield "tool_calls", [{"id": "c1", "function": {"name": "read_url", "arguments": "{}"}}]
+
+    monkeypatch.setattr(agent.providers, "stream_chat_with_tools", fake_stream)
+    monkeypatch.setattr(
+        tools,
+        "build",
+        lambda *_args, **_kw: {"search_knowledge": _search_tool(), "read_url": _read_tool()},
+    )
+    turn = _turn("kb", "住宿标准是多少")
+
+    async def drain() -> None:
+        async for _ in agent.stream(turn):
+            pass
+
+    asyncio.run(drain())
+
+    assert rounds[1][-1]["content"].startswith("未知工具")
+    assert turn.decision.intent == "kb"
+
+
+@pytest.mark.parametrize("remaining", [-5, 0, 1, 25])
+def test_tool_result_respects_remaining_estimated_tokens(monkeypatch, remaining):
+    monkeypatch.setattr(settings, "context_hard_ceiling_tokens", 100)
+    monkeypatch.setattr(settings, "context_target_tokens", 25)
+    messages = [{"content": "史" * (75 - remaining)}]
+
+    text = context.fit_text("中英 ABC def " * 40, tool_context.remaining_tokens(messages))
+
+    assert estimate_tokens(text) <= max(0, remaining)
+    if remaining == 25:
+        assert text.endswith("（内容过长，已截断）")

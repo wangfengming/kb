@@ -2,8 +2,9 @@ import asyncio
 import json
 
 from kb.chat.db import message_index
-from kb.chat.generation import history_tool, tool_trace, tools
+from kb.chat.generation import agent, history_tool, tool_trace, tools
 from kb.chat.generation.evidence import Citations
+from kb.chat.utils import ChatRequest, Decision, Trace
 from kb.common.config import settings
 
 
@@ -55,6 +56,45 @@ def test_history_tool_skips_es_when_nothing_compressed(monkeypatch):
     assert "还没有可检索的已压缩原文" in outcome.text
     assert calls == []
     assert outcome.summary == "没有可搜的历史"
+
+
+def test_agent_keeps_history_tool_schema_stable_and_places_scope_hint_after_history(monkeypatch):
+    requests = []
+    history = [{"role": "user", "content": "较早提问"}, {"role": "assistant", "content": "答复"}]
+
+    async def fake_model(messages, specs):
+        requests.append((messages, specs))
+        yield "content", "回答"
+
+    monkeypatch.setattr(agent.providers, "stream_chat_with_tools", fake_model)
+
+    async def run(summary_upto: int, allow_history: bool) -> None:
+        turn = agent.Turn(
+            "当前问题",
+            history,
+            Decision("kb", "测试", 1),
+            ChatRequest("当前问题"),
+            Trace(),
+            Citations(),
+            summary_upto=summary_upto,
+            allow_history=allow_history,
+        )
+        async for _ in agent.stream(turn):
+            pass
+
+    asyncio.run(run(0, True))
+    asyncio.run(run(100, True))
+    asyncio.run(run(0, False))
+    before, after, disabled = requests
+
+    assert before[1] == after[1]
+    assert before[0][:-2] == after[0][:-2]
+    assert before[0][-1] == after[0][-1] == {"role": "user", "content": "当前问题"}
+    hint = history_tool.UNCOMPRESSED_SCOPE_HINT
+    assert hint in before[0][-2]["content"]
+    assert "本会话的问题依据当前可见对话" in hint
+    assert "仅在需要回查其他会话时" in hint and "scope=all" in hint
+    assert all(hint not in message["content"] for message in after[0] + disabled[0])
 
 
 def test_history_tool_rejects_empty_query(monkeypatch):
@@ -156,15 +196,6 @@ def test_step_label_distinguishes_history_scopes():
     # 省略 scope 时按工具默认值 session 归类
     assert tool_trace.step_label("search_history", '{"query": "x"}')[1] == "search_history_session"
     assert tool_trace.step_label("search_knowledge", "{}") == ("检索知识库", "search_knowledge")
-
-
-def test_history_tool_description_reflects_compaction():
-    """描述跟着本轮压缩状态走：没压缩过就别让模型去搜 session。"""
-    fresh = tools.build(Citations(), None, conv_id="c1", summary_upto=0)["search_history"]
-    compacted = tools.build(Citations(), None, conv_id="c1", summary_upto=10)["search_history"]
-
-    assert "还没有被压缩过" in (fresh.description or "")
-    assert "已被压缩掉" in (compacted.description or "")
 
 
 def test_history_tool_keeps_full_text_at_budget_boundary(monkeypatch):

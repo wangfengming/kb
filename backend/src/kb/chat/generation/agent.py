@@ -15,6 +15,7 @@ from langchain_core.tools import BaseTool
 from kb import providers
 from kb.chat.generation import sufficiency, tool_context, tool_trace, tools, urltool
 from kb.chat.generation.evidence import Citations
+from kb.chat.generation.history_tool import UNCOMPRESSED_SCOPE_HINT
 from kb.chat.generation.sufficiency import RetrievalLedger
 from kb.chat.generation.tools import RetrievalMemo
 from kb.chat.utils import (
@@ -142,7 +143,7 @@ def _step_tools(
 def _note_sufficiency(turn: Turn, messages: list[dict], before: int, *, is_final: bool) -> bool:
     """把「证据够不够」写进轨迹和尾部提示；返回是否新增了轨迹步。
 
-    提示追加在工具结果之后，只动尾部：system 提示与历史前缀仍然命中缓存。
+    提示追加在工具结果之后，避免改动已经发送过的消息前缀。
     """
     facts = turn.ledger.facts
     reason = sufficiency.check(facts[before:], facts[:before], turn.decision.sub_questions)
@@ -308,8 +309,11 @@ async def _seed_messages(turn: Turn, available: dict[str, BaseTool]) -> list[dic
     # 记忆块放在历史之后、当前提问之前：记忆变化只让这一小段失效，不动前面的历史前缀
     if turn.memory_block:
         messages.append({"role": "system", "content": turn.memory_block})
-    # 模式提示同理放在尾部：换意图只改这一句，系统提示与历史照常命中缓存
-    messages.append({"role": "system", "content": mode_hint(turn.decision.intent)})
+    # 会话状态放在历史之后，工具定义可以跨轮复用。
+    hint = mode_hint(turn.decision.intent)
+    if "search_history" in available and turn.summary_upto <= 0:
+        hint = f"{hint}\n{UNCOMPRESSED_SCOPE_HINT}"
+    messages.append({"role": "system", "content": hint})
     if turn.decision.sub_questions:
         plan = "\n".join(
             f"{index}. {question}"

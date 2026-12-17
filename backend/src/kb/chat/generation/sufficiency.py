@@ -20,6 +20,7 @@ class RetrievalFact:
     # 文档内检索与整篇读取也算动作，但不参与「重复查询」判定：不同文档可以用同一个词
     is_document_read: bool = False
     status: SearchStatus = "ok"
+    limit: int | None = None
 
 
 @dataclass
@@ -48,16 +49,17 @@ def check(
             return "本轮候选证据的相关性不足"
         return "本轮没有命中任何切片"
 
-    seen = {normalize(fact.query) for fact in earlier if _is_search(fact)}
+    seen = {_search_key(fact) for fact in earlier if _is_search(fact)}
     for fact in current:
         if not _is_search(fact):
             continue
-        key = normalize(fact.query)
+        key = _search_key(fact)
         if key in seen:
             return "同一条查询已经查过"
         seen.add(key)
 
     facts = earlier + current
+    # 扩大同一查询的召回量可能拿到新证据，但仍只覆盖同一个查询目标。
     issued = len({normalize(fact.query) for fact in facts if _is_search(fact)}) + sum(
         1 for fact in facts if fact.is_document_read
     )
@@ -76,6 +78,10 @@ def _is_search(fact: RetrievalFact) -> bool:
     return not fact.is_document_read and bool(fact.query) and not attempted
 
 
+def _search_key(fact: RetrievalFact) -> tuple[str, int | None]:
+    return normalize(fact.query), fact.limit
+
+
 def normalize(query: str) -> str:
-    """「北京 住宿」与「北京住宿」算同一条，避免只靠空格规避重复检测。"""
-    return "".join(query.split()).lower()
+    """保留检索词的内部边界和大小写，避免将不同请求当成同一次召回。"""
+    return query.strip()

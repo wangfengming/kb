@@ -1,35 +1,29 @@
 import asyncio
 
 import pytest
-from langchain_core.tools import StructuredTool
 
-from kb.chat.generation import agent, tool_context
+from kb.chat.generation import agent, tool_context, tools
 from kb.chat.generation.evidence import Citations, format_web_hits
 from kb.chat.generation.sufficiency import RetrievalFact
 from kb.chat.utils import ChatRequest, Decision, Trace
 from kb.common.config import settings
+from kb.retrieval.types import Hit, SearchOutcome
 
 
-def test_reference_and_retrieval_state_follow_the_delivered_body():
+def test_reference_and_retrieval_state_follow_the_delivered_body(monkeypatch):
     turn = agent.Turn("q", [], Decision("kb", "测试", 1), ChatRequest("q"), Trace(), Citations())
     existing = {"doc_id": "old", "snippet": "已有证据"}
-    new_source = {"doc_id": "new", "snippet": "新事实"}
-    key = ("knowledge", "q")
+    hit = Hit(7, "new", "测试资料", None, None, "长证据" * 40, None, 0.8)
+    key = ("knowledge", "q", "6")
     turn.citations.add(existing)
     calls: list[str] = []
 
-    async def search(query: str) -> tuple[str, str]:
+    async def search(query: str, *_args, **_kwargs) -> SearchOutcome:
         calls.append(query)
-        index = turn.citations.add(new_source)
-        text = f"[{index}] " + "长证据" * 40
-        turn.memo.shown_hits.add(7)
-        turn.memo.remember(key, text, 1, {7})
-        turn.ledger.add(RetrievalFact(query, 1))
-        return text, "命中 1 段"
+        return SearchOutcome([hit], "命中 1 段", reranked=True)
 
-    tool = StructuredTool.from_function(
-        coroutine=search, description="测试检索", response_format="content_and_artifact"
-    )
+    monkeypatch.setattr(tools, "search_documents", search)
+    tool = tools.build(turn.citations, None, turn.ledger, turn.memo)["search_knowledge"]
     args = '{"query":"q"}'
 
     async def run():
@@ -40,10 +34,14 @@ def test_reference_and_retrieval_state_follow_the_delivered_body():
         assert turn.citations.items == [existing]
         assert not turn.memo.shown_hits and not turn.memo.results and not turn.ledger.facts
         delivered = await tool_context.run(turn, tool, args, "c", 300)
-        assert delivered.text.startswith("[2]")
-        assert turn.citations.items == [existing, new_source]
+        assert "[2]" in delivered.text and hit.text in delivered.text
+        assert [item["doc_id"] for item in turn.citations.items] == ["old", "new"]
         assert turn.memo.shown_hits == {7}
         assert key in turn.memo.results and len(turn.ledger.facts) == 1
+        repeated = await tool_context.run(turn, tool, args, "d", 300)
+        assert "沿用前面已给出的证据" in repeated.text
+        assert hit.text not in repeated.text
+        assert calls == ["q", "q"]
 
     asyncio.run(run())
 

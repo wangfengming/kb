@@ -8,15 +8,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 
-@dataclass(frozen=True)
-class MemoEntry:
-    """一次检索的可复用结果；shown_ids 用于重复调用时恢复去重标记。"""
-
-    text: str
-    hits: int
-    shown_ids: tuple[int, ...] = ()
-
-
 @dataclass
 class RetrievalMemo:
     """同一轮内的检索复用与去重表。
@@ -26,21 +17,24 @@ class RetrievalMemo:
     跨轮不缓存，文档增删立即生效。
     """
 
-    # 键由工具名、文档范围与归一化查询组成；值含正文、命中条数与本次展示过的切片
-    results: dict[tuple[str, ...], MemoEntry] = field(default_factory=dict)
+    # 证据正文已经在消息列表里，复用表只需记录命中数。
+    results: dict[tuple[str, ...], int] = field(default_factory=dict)
     # 已发给模型的切片 id：不同查询命中同一段时只保留第一次的正文
     shown_hits: set[int] = field(default_factory=set)
 
-    def reuse(self, key: tuple[str, ...]) -> MemoEntry | None:
+    def reuse(self, key: tuple[str, ...]) -> int | None:
+        """None 表示还未完成该查询，零是可复用的空结果。"""
         return self.results.get(key)
 
-    def remember(
-        self, key: tuple[str, ...], text: str, hits: int, shown_ids: set[int] | None = None
-    ) -> None:
-        self.results.setdefault(key, MemoEntry(text, hits, tuple(shown_ids or ())))
+    def remember(self, key: tuple[str, ...], hits: int) -> None:
+        """同一查询在当前回答内沿用首次完成的结果。"""
+        self.results.setdefault(key, hits)
 
 
-def reused(cached: MemoEntry) -> tuple[str, str]:
-    """重复调用直接返回上次结果：模型要的是证据，不是再等一次检索。"""
-    note = "这次调用与之前完全相同，结果没有变化，已省略重复检索；换检索词或换文档才能拿到新证据"
-    return f"{cached.text}\n\n（{note}）", f"重复调用，复用上次 {cached.hits} 段"
+def reuse_notice(hits: int) -> tuple[str, str]:
+    """复用已在上下文里的结果，避免再发送一遍正文。"""
+    previous = "沿用前面已给出的证据" if hits else "上次没有可用证据"
+    return (
+        f"同一查询已执行，{previous}。需要补查时请换检索词或文档。",
+        f"重复调用，上次命中 {hits} 段",
+    )

@@ -22,7 +22,7 @@ from kb.chat.generation.evidence import (
     format_web_hits,
     quality_note,
 )
-from kb.chat.generation.memo import RetrievalMemo, reused
+from kb.chat.generation.memo import RetrievalMemo, reuse_notice
 from kb.common import observability
 from kb.common.cache import TTLCache
 from kb.common.config import settings
@@ -144,23 +144,23 @@ def _knowledge_tool(scope: _ToolScope) -> BaseTool:
 
 async def _search_knowledge(scope: _ToolScope, query: str, limit: int) -> tuple[str, str]:
     """同一查询在一轮内复用上次结果；首次查询才真的跑检索并记录事实。"""
-    key = ("knowledge", sufficiency.normalize(query), str(limit))
+    query = sufficiency.normalize(query)
+    key = ("knowledge", query, str(limit))
     cached = scope.memo.reuse(key) if scope.memo is not None else None
     if cached is not None:
-        if scope.memo is not None:
-            scope.memo.shown_hits.update(cached.shown_ids)
-        return reused(cached)
+        return reuse_notice(cached)
     outcome = await search_documents(query, scope.doc_ids, limit=limit, follow_up=True)
     if scope.ledger is not None:
         scope.ledger.add(
-            sufficiency.RetrievalFact(query=query, hits=len(outcome.hits), status=outcome.status)
+            sufficiency.RetrievalFact(
+                query=query, hits=len(outcome.hits), status=outcome.status, limit=limit
+            )
         )
-    before = set(scope.memo.shown_hits) if scope.memo is not None else set()
     text, added = _search_text(scope, outcome)
     if scope.memo is not None and (
         outcome.hits or outcome.status not in {"degraded", "unavailable"}
     ):
-        scope.memo.remember(key, text, len(outcome.hits), scope.memo.shown_hits - before)
+        scope.memo.remember(key, len(outcome.hits))
     return text, _summary(outcome, added)
 
 
@@ -214,7 +214,8 @@ def _document_tool(scope: _ToolScope) -> BaseTool:
         row = await documents_db.find_markdown_by_name(name, scope.doc_ids)
         if row is None:
             return await _missing_document(name, scope.doc_ids)
-        if query.strip():
+        query = sufficiency.normalize(query)
+        if query:
             return await _search_in_document(scope, row, query)
         return _whole_document(scope, row, row.markdown or "")
 
@@ -240,12 +241,10 @@ async def _missing_document(name: str, doc_ids: list[str] | None) -> tuple[str, 
 
 async def _search_in_document(scope: _ToolScope, row: Row, query: str) -> tuple[str, str]:
     """长篇不能只给开头：用同一套混合检索在单篇文档内定位相关段落。"""
-    key = ("document", str(row.id), sufficiency.normalize(query))
+    key = ("document", str(row.id), query)
     cached = scope.memo.reuse(key) if scope.memo is not None else None
     if cached is not None:
-        if scope.memo is not None:
-            scope.memo.shown_hits.update(cached.shown_ids)
-        return reused(cached)
+        return reuse_notice(cached)
     outcome = await search_documents(query, [str(row.id)], limit=6, follow_up=True)
     if scope.ledger is not None:
         scope.ledger.add(
@@ -253,7 +252,6 @@ async def _search_in_document(scope: _ToolScope, row: Row, query: str) -> tuple[
                 query=query, hits=len(outcome.hits), is_document_read=True, status=outcome.status
             )
         )
-    before = set(scope.memo.shown_hits) if scope.memo is not None else set()
     if outcome.hits:
         note = (
             f"《{row.name}》中与「{query}」相关的段落都已展示过，不重复发送；直接使用已有证据作答。"
@@ -275,7 +273,7 @@ async def _search_in_document(scope: _ToolScope, row: Row, query: str) -> tuple[
     if scope.memo is not None and (
         outcome.hits or outcome.status not in {"degraded", "unavailable"}
     ):
-        scope.memo.remember(key, text, len(outcome.hits), scope.memo.shown_hits - before)
+        scope.memo.remember(key, len(outcome.hits))
     return text, _summary(outcome, added)
 
 

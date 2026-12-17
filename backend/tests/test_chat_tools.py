@@ -1,6 +1,7 @@
 import asyncio
 from types import SimpleNamespace
 
+import pytest
 from langchain_core.tools import StructuredTool
 
 from kb.chat.generation import tools
@@ -163,24 +164,60 @@ def test_search_knowledge_skips_chunks_already_shown(monkeypatch):
     assert "本次新增 0 段" in second[1]
 
 
-def test_exact_query_reuse_remarks_seen_chunks(monkeypatch):
-    """工具结果被截断回滚后，重复同一查询要恢复去重标记，不能永久丢掉。"""
+@pytest.mark.parametrize("tool_name", ["search_knowledge", "read_document"])
+def test_exact_query_reuse_omits_previously_delivered_evidence(monkeypatch, tool_name):
+    calls: list[str] = []
+
+    async def fake_find(name, doc_ids=None):
+        return SimpleNamespace(id="doc-1", name=name)
 
     async def fake_search(query: str, doc_ids=None, *, limit=None, follow_up=False):
+        calls.append(query)
         return SearchOutcome([_hit("同一段证据")], "命中 1 段", reranked=True)
 
+    monkeypatch.setattr(tools.documents_db, "find_markdown_by_name", fake_find)
     monkeypatch.setattr(tools, "search_documents", fake_search)
+    citations = Citations()
+    ledger = RetrievalLedger()
     memo = tools.RetrievalMemo()
-    tool = tools.build(Citations(), None, memo=memo)["search_knowledge"]
+    tool = tools.build(citations, None, ledger, memo)[tool_name]
+    args = {"query": "银角大王"}
+    if tool_name == "read_document":
+        args["name"] = "西游记.txt"
 
-    asyncio.run(tool.coroutine("银角大王"))
+    first, _ = asyncio.run(tool.coroutine(**args))
+    repeated, summary = asyncio.run(tool.coroutine(**{**args, "query": "  银角大王  "}))
+
+    assert "同一段证据" in first
+    assert "同一段证据" not in repeated
+    assert "沿用前面已给出的证据" in repeated
+    assert calls == ["银角大王"]
+    assert "上次命中 1 段" in summary
+    assert len(citations.items) == len(ledger.facts) == 1
     assert memo.shown_hits == {1}
 
-    memo.shown_hits.clear()  # 模拟 agent 因正文截断回滚本次标记
-    _, summary = asyncio.run(tool.coroutine("银角大王"))
 
-    assert memo.shown_hits == {1}
-    assert "复用上次 1 段" in summary
+@pytest.mark.parametrize("tool_name", ["search_knowledge", "read_document"])
+def test_query_reuse_preserves_internal_spaces_and_case(monkeypatch, tool_name):
+    calls: list[str] = []
+
+    async def fake_find(name, doc_ids=None):
+        return SimpleNamespace(id="doc-1", name=name)
+
+    async def fake_search(query, *_args, **_kwargs):
+        calls.append(query)
+        return SearchOutcome([_hit(f"证据 {query}", len(calls))], "命中 1 段")
+
+    monkeypatch.setattr(tools.documents_db, "find_markdown_by_name", fake_find)
+    monkeypatch.setattr(tools, "search_documents", fake_search)
+    tool = tools.build(Citations(), None, memo=tools.RetrievalMemo())[tool_name]
+    args = {"name": "测试文档"} if tool_name == "read_document" else {}
+
+    for query in ("New York", "NewYork", "newyork"):
+        text, _ = asyncio.run(tool.coroutine(query=query, **args))
+        assert f"证据 {query}" in text
+
+    assert calls == ["New York", "NewYork", "newyork"]
 
 
 def test_search_knowledge_notes_follow_up_evidence(monkeypatch):

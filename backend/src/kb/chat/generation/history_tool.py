@@ -10,6 +10,11 @@ from pydantic import BaseModel, Field
 from kb.chat.db import message_index
 from kb.common.config import settings
 
+UNCOMPRESSED_SCOPE_HINT = (
+    "本会话还没有已压缩的历史。仅涉及本会话的问题依据当前可见对话。"
+    "仅在需要回查其他会话时调用 search_history，并显式传入 scope=all。"
+)
+
 
 class SearchHistoryArgs(BaseModel):
     """历史会话检索参数。"""
@@ -64,21 +69,11 @@ def build(conv_id: str, summary_upto: int) -> BaseTool:
             return empty, "没有命中"
         return _render(found), _summary(found)
 
-    # 本会话检索的范围由摘要边界决定；未建立边界的会话只能搜索其他会话。
-    if summary_upto > 0:
-        scope_hint = (
-            "scope=session 搜本会话已被压缩掉的历史（上下文里已经看不到的部分），"
-            "scope=all 搜其它会话。"
-        )
-    else:
-        scope_hint = "本会话还没有被压缩过；只用 scope=all 搜其它会话。"
-
     return StructuredTool.from_function(
         coroutine=search_history,
         name="search_history",
         description=(
             "搜索历史对话原文。用户提到「之前/上次/我们说过/你上次讲的」时用它。"
-            f"{scope_hint}"
             "它只按关键词命中原文，不能替代知识库检索。"
         ),
         args_schema=SearchHistoryArgs,

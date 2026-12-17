@@ -42,7 +42,7 @@ class IntentResult(BaseModel):
         description="multi_hop=true 时给出 2-3 个可独立检索的子问题；否则为空",
     )
     memory_candidate: bool = Field(
-        description="是否包含值得跨会话保留的自我披露：身份、职责、偏好、长期约束"
+        description="当前消息是否表达了值得跨会话保留的用户身份、职责、偏好或长期背景"
     )
     standalone_question: str = Field(
         description="依赖上下文时补全后的独立问题；原句超过 200 字时返回空字符串"
@@ -72,8 +72,9 @@ SYSTEM_PROMPT = """你是企业问答系统的意图分类器。只输出结构�
 - multi_hop=true 时，sub_questions 给出 2-3 个可独立检索的子问题，按依赖顺序排列；
   每个子问题只包含一个检索目标，不要写“然后/根据上文”，不要给出答案；
 - multi_hop=false 时，sub_questions 返回空数组；不要为了凑数拆同一件事；
-- memory_candidate 表示这句话里是否包含值得跨会话保留的自我披露
-  （身份、职责、对回答方式的偏好、长期约束）；一次性问题、临时情绪为 false；
+- memory_candidate 独立于问答意图。当前消息表达了稳定的身份、职责、回答偏好或长期背景
+  （如持续的项目、目标、关注点）时为 true，即使同一句也在提问；
+  一次性要求、临时情绪、仅引用或转述、只在历史中出现的内容为 false；
 - standalone_question 只在 is_question 且依赖上下文时补全；陈述句、完整问句原样返回；
   原句超过 200 字时一律返回空字符串（调用方会退回原句）；
 - reason 不超过 50 字；

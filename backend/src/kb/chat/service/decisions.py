@@ -1,4 +1,4 @@
-"""路由与记忆的规则判定：只做纯计算，不碰 IO。"""
+"""问答路由与追问补全的纯函数。"""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ from kb.chat.generation import intent as intent_service
 from kb.chat.generation import urltool
 from kb.chat.utils import GREETING, Decision, web_allowed
 from kb.common.config import settings
-from kb.memory.utils import should_extract
 
 MAX_STANDALONE_CHARS = 200
 
@@ -64,19 +63,3 @@ def _allow_tools(decision: Decision) -> bool:
     没有历史检索就答不出来。
     """
     return True
-
-
-def _memory_candidate(
-    decision: Decision, result: intent_service.IntentResult | None, message: str
-) -> bool:
-    """是否尝试抽取记忆：语义模型的候选判定优先，正则与闲聊陈述只做兜底。"""
-    if result is not None and result.memory_candidate:
-        return True
-    if should_extract(message):
-        return True
-    return bool(
-        result is not None
-        and decision.intent == "chat"
-        and not result.is_question
-        and not GREETING.match(message)
-    )

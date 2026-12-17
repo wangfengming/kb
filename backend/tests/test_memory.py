@@ -8,19 +8,7 @@ from kb.common.config import settings
 from kb.memory import service as memory_service
 from kb.memory.extract import SYSTEM_PROMPT, ExtractedMemories, extract_drafts
 from kb.memory.service import Memory
-from kb.memory.utils import (
-    parse_drafts,
-    render_existing,
-    render_for_prompt,
-    should_extract,
-    summary,
-)
-
-
-def test_extraction_gate_needs_self_disclosure():
-    assert should_extract("记住，以后回答先给结论")
-    assert should_extract("我是做前端的")
-    assert not should_extract("差旅报销标准是多少")
+from kb.memory.utils import parse_drafts, render_existing, render_for_prompt, summary
 
 
 def test_parse_drafts_ignores_surrounding_text():

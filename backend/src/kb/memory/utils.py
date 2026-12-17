@@ -16,12 +16,6 @@ MIN_CONTENT_CHARS = 4
 MAX_CONTENT_CHARS = 120
 MAX_EXTRACT_ITEMS = 3
 
-# 用户主动谈自己时才值得多花一次模型调用；命中了再让模型判断要不要记
-SELF_DISCLOSURE = re.compile(
-    r"(记住|以后|今后|每次|我是|我在|我负责|我习惯|我偏好|我喜欢|我希望|"
-    r"不要|别用|统一用|请你用|请你按)"
-)
-
 
 @dataclass
 class MemoryDraft:
@@ -30,11 +24,6 @@ class MemoryDraft:
     kind: str
     content: str
     replace_id: str | None = None
-
-
-def should_extract(message: str) -> bool:
-    """消息里出现自我披露信号时才值得抽取。"""
-    return bool(SELF_DISCLOSURE.search(message))
 
 
 def parse_drafts(raw: str | dict, known_ids: set[str] | None = None) -> list[MemoryDraft]:

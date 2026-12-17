@@ -1,10 +1,11 @@
 import asyncio
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from kb.chat.generation.intent import IntentResult
 from kb.chat.service import chat as service
-from kb.chat.utils import Decision, Trace, format_user_context, tool_names
+from kb.chat.utils import ChatEvent, ChatRequest, Decision, Trace, format_user_context, tool_names
 from kb.common.config import settings
 from kb.memory.service import Memory
 
@@ -80,18 +81,6 @@ def test_decision_from_intent_keeps_web_when_kb_cannot_search_web(monkeypatch):
     assert decision.intent == "web"
 
 
-def _intent(multi_hop: bool) -> IntentResult:
-    return IntentResult(
-        intent="kb",
-        confidence=0.9,
-        reason="内部资料",
-        is_question=True,
-        multi_hop=multi_hop,
-        memory_candidate=False,
-        standalone_question="住宿标准是多少",
-    )
-
-
 def test_allow_tools_is_always_on_but_chat_only_gets_history():
     """agentic 下工具全开；闲聊只有历史检索，既不能查库也不能联网。"""
     assert service._allow_tools(Decision("kb", "内部资料", 0.9))
@@ -101,28 +90,68 @@ def test_allow_tools_is_always_on_but_chat_only_gets_history():
     assert "search_knowledge" not in tool_names("chat", "auto")
 
 
-def test_memory_candidate_prefers_semantic_flag():
-    decision = Decision("kb", "命中", 0.7)
-    message = "回答尽量用表格，差旅标准是多少"
-    plain = _intent(False)
+@pytest.mark.parametrize(
+    ("message", "intent", "candidate", "regenerate", "starts_extraction"),
+    [
+        ("这次回答不要用表格，差旅标准是多少？", "kb", False, False, False),
+        ("今天出差住汉庭。", "chat", False, False, False),
+        ("默认先给结论，差旅标准是多少？", "kb", True, False, True),
+        ("默认先给结论，差旅标准是多少？", "kb", True, True, False),
+        ("以后回答先给结论。", None, None, False, False),
+        ("请你用表格总结 https://example.com", "kb", True, False, False),
+    ],
+    ids=["临时要求", "闲聊陈述", "偏好加提问", "重新生成", "分类失败", "链接短路"],
+)
+def test_stream_reply_starts_memory_only_for_model_candidates(
+    monkeypatch, message, intent, candidate, regenerate, starts_extraction
+):
+    async def fake_stream(turn):
+        turn.reply.parts.append("好的")
+        yield ChatEvent("token", {"text": "好的"})
 
-    assert not service._memory_candidate(decision, plain, message)
-    assert service._memory_candidate(
-        decision, plain.model_copy(update={"memory_candidate": True}), message
+    result = None
+    if intent is not None:
+        result = IntentResult(
+            intent=intent,
+            confidence=0.9,
+            reason="测试意图",
+            is_question=intent == "kb",
+            multi_hop=False,
+            memory_candidate=candidate,
+            standalone_question=message,
+        )
+    start_memory = Mock(return_value=None)
+    monkeypatch.setattr(settings, "memory_enabled", True)
+    monkeypatch.setattr(
+        service.conversations, "ensure_conversation", AsyncMock(return_value=("c1", False))
+    )
+    monkeypatch.setattr(
+        service.conversations_db, "load_context_state", AsyncMock(return_value=("", 0, []))
+    )
+    monkeypatch.setattr(service.context_service, "plan_compaction", AsyncMock(return_value=None))
+    monkeypatch.setattr(service.db, "load_history", AsyncMock(return_value=[]))
+    monkeypatch.setattr(service.db, "add_user_message", AsyncMock(return_value=9))
+    monkeypatch.setattr(service.db, "last_answer_id", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        service.intent_service, "classify_intent", AsyncMock(return_value=(result, {}))
+    )
+    monkeypatch.setattr(service, "embed_query", AsyncMock(return_value=None))
+    monkeypatch.setattr(service.memory_service, "all_map", AsyncMock(return_value={}))
+    monkeypatch.setattr(service.memory_service, "recall_with_vector", AsyncMock(return_value=[]))
+    monkeypatch.setattr(service, "_start_memory", start_memory)
+    monkeypatch.setattr(service.agent, "stream", fake_stream)
+    monkeypatch.setattr(service, "persist_turn", AsyncMock())
+    monkeypatch.setattr(service.usage_service, "snapshot", AsyncMock(return_value=None))
+
+    events = asyncio.run(
+        _collect(service.stream_reply(ChatRequest(message=message, regenerate=regenerate)))
     )
 
-
-def test_memory_candidate_falls_back_to_regex_and_chat_statement():
-    decision = Decision("kb", "命中", 0.7)
-    assert service._memory_candidate(decision, _intent(False), "记住，以后先给结论")
-
-    chat = Decision("chat", "闲聊", 0.9)
-    statement = _intent(False).model_copy(update={"intent": "chat", "is_question": False})
-    assert service._memory_candidate(chat, statement, "我平时都住汉庭")
-    assert not service._memory_candidate(chat, statement, "你好")
-
-    # 规则短路（result=None）不猜用户是否在陈述，交给正则兜底
-    assert not service._memory_candidate(Decision("web", "链接", 1.0), None, "看下这个 https://x")
+    assert events[-1].kind == "done"
+    if starts_extraction:
+        start_memory.assert_called_once_with("c1", message, "（无）")
+    else:
+        start_memory.assert_not_called()
 
 
 def test_memory_sync_records_ids_and_renders_current_values(monkeypatch):

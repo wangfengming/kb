@@ -24,7 +24,6 @@ from kb.chat.service.decisions import (
     _allow_tools,
     _clean_standalone,
     _decision_from_intent,
-    _memory_candidate,
     _rule_decision,
 )
 from kb.chat.service.persist import persist_stopped, persist_turn
@@ -173,7 +172,7 @@ async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
         if question != request.message:
             await _set_rewritten(user_message_id, question)
         memory_task = None
-        if not request.regenerate and _memory_candidate(decision, result, request.message):
+        if not request.regenerate and result is not None and result.memory_candidate:
             memory_task = _start_memory(conv_id, request.message, user_context)
         # 重新生成只替换最后一条提问之后的回答；本次生成成功才丢弃旧的
         superseded = await db.last_answer_id(conv_id) if request.regenerate else None

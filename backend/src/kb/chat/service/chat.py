@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 
 from kb import providers
 from kb.chat.db import conversations as conversations_db
@@ -51,7 +51,9 @@ log = logging.getLogger(__name__)
 _background: set[asyncio.Task] = set()
 
 
-async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
+async def stream_reply(
+    request: ChatRequest, *, is_evaluation: bool = False
+) -> AsyncGenerator[ChatEvent]:
     """产出 session → trace → meta → user → token… → done；起名迟到时再补一次 title。
 
     客户端断开由 StreamingResponse 取消协程：已流出去的半截回答补写为 stopped 消息，
@@ -82,7 +84,7 @@ async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
     summary, summary_upto, memory_ids = await conversations_db.load_context_state(conv_id)
     # 记忆只存 id、值每轮现读；问候轮不召回记忆，也就不必读库。
     # 这里先按上一轮结束时的集合估一次上下文占用，给下面的压缩判断用。
-    memory_map = await _memory_map() if not greeting else {}
+    memory_map = await _memory_map() if not is_evaluation and not greeting else {}
     memory_text = _memory_block(memory_ids, memory_map or {})
     # 压缩是生成前的同步慢调用（可到几十秒）：先推一条 running 轨迹再压，别让界面只剩光标
     compacted = compaction.CompactedTurn(summary, summary_upto)
@@ -124,7 +126,6 @@ async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
     try:
         decision = _rule_decision(request.message, request.web_mode)
         question = request.message
-        vector: list[float] | None = None
         result = None
         intent_usage: dict = {}
 
@@ -158,9 +159,8 @@ async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
 
         memories: list[Memory] = []
         memory_block = ""
-        if not (decision.intent == "chat" and greeting):
-            if vector is None:
-                vector = await embed_query(question)
+        if not is_evaluation and not (decision.intent == "chat" and greeting):
+            vector = await embed_query(question)
             memories = await _recall_memories(trace, vector, timings)
             # 会话只记记忆 id，值现读现渲染；不进 messages，也不动历史顺序
             memory_block = await _sync_memory_context(conv_id, memories, memory_ids, memory_map)
@@ -172,7 +172,12 @@ async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
         if question != request.message:
             await _set_rewritten(user_message_id, question)
         memory_task = None
-        if not request.regenerate and result is not None and result.memory_candidate:
+        if (
+            not is_evaluation
+            and not request.regenerate
+            and result is not None
+            and result.memory_candidate
+        ):
             memory_task = _start_memory(conv_id, request.message, user_context)
         # 重新生成只替换最后一条提问之后的回答；本次生成成功才丢弃旧的
         superseded = await db.last_answer_id(conv_id) if request.regenerate else None
@@ -187,6 +192,7 @@ async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
             trace=trace,
             citations=citations,
             allow_tools=_allow_tools(decision),
+            allow_history=not is_evaluation,
             history_tokens=context_service.history_token_budget(conversation_summary),
             conversation_summary=conversation_summary,
             conv_id=conv_id,
@@ -242,7 +248,7 @@ async def stream_reply(request: ChatRequest) -> AsyncIterator[ChatEvent]:
         except asyncio.CancelledError:
             # 客户端断开：已流出去的内容不能白丢。这里不能 await——所在取消域会立刻再抛，
             # 写库交给独立任务；一个字都没流出去就不写，留提问让用户重试。
-            if not settled:
+            if not settled and not is_evaluation:
                 timings["retrieval_ms"] = turn.retrieval_ms
                 persist_stopped(
                     conv_id, decision, citations, turn, trace, started, timings, intent_usage

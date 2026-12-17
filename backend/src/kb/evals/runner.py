@@ -1,4 +1,4 @@
-"""离线评测入口：路由、检索、回答、多跳计划四层，规则判定。
+"""离线评测入口：路由、检索、回答、多跳计划与端到端 Agent，规则判定。
 
 用法：
     cd backend && uv run python -m kb.evals.runner --level all
@@ -13,7 +13,7 @@ import argparse
 import asyncio
 import json
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from kb import providers
@@ -24,7 +24,7 @@ from kb.chat.generation.evidence import Citations, format_hits, quality_note
 from kb.chat.utils import evidence_messages, mode_hint, system_prompt
 from kb.common import observability
 from kb.common.config import settings
-from kb.common.pii import redact_text
+from kb.evals import agent as agent_eval
 from kb.evals.metrics import (
     CaseResult,
     abstain_check,
@@ -37,8 +37,9 @@ from kb.evals.report import render, write_report
 from kb.retrieval.retrieval import search_knowledge
 
 ROUTES = {"chat", "kb", "web"}
-LEVELS = ("route", "retrieval", "answer", "multihop", "all")
+LEVELS = ("route", "retrieval", "answer", "multihop", "agent", "all")
 DEFAULT_DATASET = Path(__file__).resolve().parents[3] / "evals" / "dataset.jsonl"
+AGENT_DATASET = DEFAULT_DATASET.with_name("agent.jsonl")
 
 
 @dataclass
@@ -55,6 +56,7 @@ class EvalCase:
     evidence: list[str] | None = None
     # 库里没有答案的题：回答是否明确说明缺依据，而不是编一个看似合理的结果
     expect_abstain: bool = False
+    evidence_terms: list[str] = field(default_factory=list)
 
     @classmethod
     def parse(cls, row: dict, line: int) -> EvalCase:
@@ -76,6 +78,7 @@ class EvalCase:
             doc_ids=_optional_str_list(row, "doc_ids", line),
             evidence=_optional_str_list(row, "evidence", line),
             expect_abstain=expect_abstain,
+            evidence_terms=_str_list(row, "evidence_terms", line),
         )
 
 
@@ -241,6 +244,13 @@ async def _answer_once(question: str, evidence: str) -> tuple[str, dict]:
 
 async def _run_case(case: EvalCase, level: str) -> CaseResult:
     """按层级跑单题；某一层失败只记错误，不影响其它层。"""
+    if level == "agent":
+        try:
+            return await agent_eval.evaluate(case)
+        except Exception as exc:  # noqa: BLE001 - 单题失败记错误，继续跑剩下的题
+            return CaseResult(
+                question=case.question, agent_ok=False, tokens=None, error=f"agent: {exc}"
+            )
     result = CaseResult(question=case.question)
     steps = {
         "route": lambda: _eval_route(case),
@@ -287,12 +297,16 @@ def _merge(target: CaseResult, part: CaseResult) -> None:
         if value is not None:
             setattr(target, name, value)
     target.latency_ms += part.latency_ms
-    target.tokens += part.tokens
+    target.tokens = (target.tokens or 0) + (part.tokens or 0)
 
 
-async def run(cases: list[EvalCase], level: str) -> list[CaseResult]:
+async def run(
+    cases: list[EvalCase], level: str, *, fixture_dir: Path | None = None
+) -> list[CaseResult]:
     results: list[CaseResult] = []
     try:
+        if fixture_dir is not None:
+            cases = await agent_eval.scope_fixtures(cases, fixture_dir)
         for case in cases:
             results.append(await _run_case(case, level))
     finally:
@@ -308,6 +322,7 @@ def _threshold_failed(summary: dict, args: argparse.Namespace) -> bool:
         (args.min_recall, summary["retrieval"], "mean_recall"),
         (args.min_answer, summary["answer"], "accuracy"),
         (args.min_abstain, summary["abstain"], "accuracy"),
+        (args.min_agent, summary["agent"], "accuracy"),
     )
     for limit, block, key in checks:
         if limit is not None and block and block.get(key) is not None and block[key] < limit:
@@ -317,7 +332,7 @@ def _threshold_failed(summary: dict, args: argparse.Namespace) -> bool:
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="离线评测路由、检索与回答")
-    parser.add_argument("--dataset", type=Path, default=DEFAULT_DATASET)
+    parser.add_argument("--dataset", type=Path)
     parser.add_argument("--level", choices=LEVELS, default="all")
     parser.add_argument("--limit", type=int, default=0, help="只跑前 N 题，0 表示全部")
     parser.add_argument("--out-dir", type=Path, default=Path("var/eval"))
@@ -326,15 +341,25 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--min-recall", type=float, default=None, help="检索 recall 下限")
     parser.add_argument("--min-answer", type=float, default=None, help="回答正确率下限")
     parser.add_argument("--min-abstain", type=float, default=None, help="拒答正确率下限")
+    parser.add_argument("--min-agent", type=float, default=None, help="端到端任务通过率下限")
     parser.add_argument("--redact", action="store_true", help="报告中的题目/错误做 PII 脱敏")
     args = parser.parse_args(argv)
     if args.limit < 0:
         parser.error("--limit 不能为负")
+    if args.min_agent is not None and args.level != "agent":
+        parser.error("--min-agent 只用于 --level agent")
+    if args.min_agent is not None and not 0 <= args.min_agent <= 1:
+        parser.error("--min-agent 必须在 0 到 1 之间")
+    if args.dataset is None:
+        args.dataset = AGENT_DATASET if args.level == "agent" else DEFAULT_DATASET
     return args
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
+    if args.level == "agent" and not llm_ready():
+        print("Agent 评测需要真实模型和 DEEPSEEK_API_KEY")
+        return 2
 
     try:
         cases = load_cases(args.dataset)
@@ -352,23 +377,21 @@ def main(argv: list[str] | None = None) -> int:
     if args.level in ("route", "answer", "all") and not llm_ready():
         print("路由/回答评测已跳过：LLM_PROVIDER=stub 或缺少 DEEPSEEK_API_KEY")
 
-    results = asyncio.run(run(cases, args.level))
+    fixture_dir = None
+    if args.level == "agent" and args.dataset.resolve() == AGENT_DATASET:
+        fixture_dir = AGENT_DATASET.parent / "fixtures" / "dataset"
+    try:
+        results = asyncio.run(run(cases, args.level, fixture_dir=fixture_dir))
+    except ValueError as exc:
+        print(f"评测无法启动：{exc}")
+        return 2
     summary = aggregate(results)
     text = render(results, summary, args.dataset, args.level, redact=args.redact)
-    payload_results = [asdict(item) for item in results]
-    if args.redact:
-        for item in payload_results:
-            item["question"] = redact_text(item["question"])
-            if item["error"]:
-                item["error"] = redact_text(item["error"])
-    path = write_report(
-        text,
-        {"summary": summary, "results": payload_results},
-        args.out_dir,
-    )
+    path = write_report(text, summary, results, args.out_dir, redact=args.redact)
     print(text)
     print(f"报告已写入 {path.name if args.redact else path}")
-    return 1 if _threshold_failed(summary, args) else 0
+    failed = _threshold_failed(summary, args) or (args.level == "agent" and summary["errors"])
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

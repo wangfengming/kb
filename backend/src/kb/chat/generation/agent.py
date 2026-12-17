@@ -74,6 +74,7 @@ class Turn:
     memo: RetrievalMemo = field(default_factory=RetrievalMemo)
     evidence: str = ""
     allow_tools: bool = True
+    allow_history: bool = True
     history_tokens: int = MAX_HISTORY_TOKENS
     conversation_summary: str = ""
     # 历史检索的作用域：本会话只搜摘要水位之前，跨会话排除本会话
@@ -168,6 +169,8 @@ def _already_noted(trace: Trace, title: str, reason: str) -> bool:
 def _turn_tool_names(turn: Turn) -> list[str]:
     """按意图取工具名单，并在 kb 禁网时把策略写进轨迹。"""
     names = tool_names(turn.decision.intent, turn.request.web_mode) if turn.allow_tools else []
+    if not turn.allow_history:
+        names = [name for name in names if name != "search_history"]
     if (
         turn.allow_tools
         and turn.decision.intent == "kb"

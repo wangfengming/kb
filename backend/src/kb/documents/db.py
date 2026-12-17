@@ -83,6 +83,15 @@ async def find_by_hash(content_hash: str) -> Row | None:
         return result.one_or_none()
 
 
+async def list_ready_by_hashes(content_hashes: list[str]) -> list[Row]:
+    """按内容标识限定语料，只返回已经可以检索的文档。"""
+    stmt = select(Document.id, Document.name, Document.content_hash).where(
+        Document.content_hash.in_(content_hashes), Document.status == "ready"
+    )
+    async with get_conn() as conn:
+        return list((await conn.execute(stmt)).fetchall())
+
+
 async def find_markdown_by_name(name: str, doc_ids: list[str] | None) -> Row | None:
     """按名称片段找 ready 文档的正文；显式空 doc_ids 直接返回 None。"""
     if doc_ids is not None and not doc_ids:

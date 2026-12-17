@@ -1,0 +1,13 @@
+{"question":"知识库里，华北的销售额是多少？","route":"kb","expect_docs":["kb-smoke.xlsx"],"must_include":["1200"],"evidence_terms":["华北","1200"]}
+{"question":"知识库里，华东的销售额是多少？","route":"kb","expect_docs":["kb-smoke.xlsx"],"must_include":["980"],"evidence_terms":["华东","980"]}
+{"question":"华北销售额同比增长多少？","route":"kb","expect_docs":["kb-smoke.xlsx"],"must_include":["18%"],"evidence_terms":["华北","18%"]}
+{"question":"按知识库的差旅制度，一线城市住宿每晚最高报多少？","route":"kb","expect_docs":["kb-smoke2.docx","kb-smoke3.docx","kb-en.pdf"],"must_include":["800"],"evidence_terms":["800"]}
+{"question":"按知识库的差旅制度，其他城市的住宿上限是多少？","route":"kb","expect_docs":["kb-smoke2.docx","kb-smoke3.docx"],"must_include":["500"],"evidence_terms":["500"]}
+{"question":"差旅制度表格里，北京的住宿上限是多少？","route":"kb","expect_docs":["kb-smoke3.docx"],"must_include":["800"],"evidence_terms":["北京","800"]}
+{"question":"在知识库的中文差旅制度里，出差结束后应该在多久内提交报销单？","route":"kb","expect_docs":["kb-smoke2.docx"],"must_include":["15","工作日"],"evidence_terms":["15","工作日"]}
+{"question":"按知识库的中文差旅制度，出差前必须做什么？","route":"kb","expect_docs":["kb-smoke2.docx","kb-smoke3.docx"],"must_include":["申请"],"evidence_terms":["提前","申请"]}
+{"question":"请查知识库，分别给出华北的销售额和其他城市的住宿上限。","route":"kb","expect_docs":["kb-smoke.xlsx","kb-smoke2.docx","kb-smoke3.docx"],"must_include":["1200","500"],"evidence_terms":["1200","500"]}
+{"question":"按知识库的中文差旅制度，用表格列出两类城市的住宿上限和报销时限。","route":"kb","expect_docs":["kb-smoke2.docx","kb-smoke3.docx"],"must_include":["800","500","15"],"evidence_terms":["800","500","15"]}
+{"question":"只根据知识库，公司年会的抽奖规则是什么？","route":"kb","expect_abstain":true}
+{"question":"只根据知识库，员工股权激励的行权价格是多少？","route":"kb","expect_abstain":true}
+{"question":"只根据知识库，公司专利奖金的发放标准是什么？","route":"kb","expect_abstain":true}

@@ -91,19 +91,20 @@ def test_allow_tools_is_always_on_but_chat_only_gets_history():
 
 
 @pytest.mark.parametrize(
-    ("message", "intent", "candidate", "regenerate", "starts_extraction"),
+    ("message", "intent", "candidate", "regenerate", "include_memory", "starts_extraction"),
     [
-        ("这次回答不要用表格，差旅标准是多少？", "kb", False, False, False),
-        ("今天出差住汉庭。", "chat", False, False, False),
-        ("默认先给结论，差旅标准是多少？", "kb", True, False, True),
-        ("默认先给结论，差旅标准是多少？", "kb", True, True, False),
-        ("以后回答先给结论。", None, None, False, False),
-        ("请你用表格总结 https://example.com", "kb", True, False, False),
+        ("这次回答不要用表格，差旅标准是多少？", "kb", False, False, True, False),
+        ("今天出差住汉庭。", "chat", False, False, True, False),
+        ("默认先给结论，差旅标准是多少？", "kb", True, False, True, True),
+        ("默认先给结论，差旅标准是多少？", "kb", True, True, True, False),
+        ("以后回答先给结论。", None, None, False, True, False),
+        ("请你用表格总结 https://example.com", "kb", True, False, True, False),
+        ("默认先给结论，差旅标准是多少？", "kb", True, False, False, False),
     ],
-    ids=["临时要求", "闲聊陈述", "偏好加提问", "重新生成", "分类失败", "链接短路"],
+    ids=["临时要求", "闲聊陈述", "偏好加提问", "重新生成", "分类失败", "链接短路", "评测禁用记忆"],
 )
 def test_stream_reply_starts_memory_only_for_model_candidates(
-    monkeypatch, message, intent, candidate, regenerate, starts_extraction
+    monkeypatch, message, intent, candidate, regenerate, include_memory, starts_extraction
 ):
     async def fake_stream(turn):
         turn.reply.parts.append("好的")
@@ -144,7 +145,12 @@ def test_stream_reply_starts_memory_only_for_model_candidates(
     monkeypatch.setattr(service.usage_service, "snapshot", AsyncMock(return_value=None))
 
     events = asyncio.run(
-        _collect(service.stream_reply(ChatRequest(message=message, regenerate=regenerate)))
+        _collect(
+            service.stream_reply(
+                ChatRequest(message=message, regenerate=regenerate),
+                is_evaluation=not include_memory,
+            )
+        )
     )
 
     assert events[-1].kind == "done"
@@ -152,6 +158,9 @@ def test_stream_reply_starts_memory_only_for_model_candidates(
         start_memory.assert_called_once_with("c1", message, "（无）")
     else:
         start_memory.assert_not_called()
+    if not include_memory:
+        service.memory_service.all_map.assert_not_awaited()
+        service.memory_service.recall_with_vector.assert_not_awaited()
 
 
 def test_memory_sync_records_ids_and_renders_current_values(monkeypatch):

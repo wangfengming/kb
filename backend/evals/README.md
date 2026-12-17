@@ -45,6 +45,19 @@ uv run python -m kb.evals.runner --dataset var/eval/curated.jsonl --level all --
 报告写到 `backend/var/eval/eval-<时间戳>.md` 与同名 `.json`，不提交。阈值参数返回非 0，可直接用于 CI。
 `--redact` 只脱敏报告里的题目与错误字段，不改数据集本身。
 
+### 端到端 Agent 评测
+
+在隔离的 PostgreSQL 库和 ES 索引中导入 `evals/fixtures/dataset`，按正常方式初始化 API 依赖，再执行：
+
+```bash
+cd backend
+uv run python -m kb.evals.runner --level agent
+```
+
+默认使用 `evals/agent.jsonl` 的合成题，按文件内容哈希将检索限定在已经就绪的固定语料。每题建一个临时会话，跑 `stream_reply` 的意图识别、工具循环和最终生成，结束后删除会话。评测关闭联网、历史会话检索与长期记忆，首轮自动起名也不进入计量。自定义数据集可以用 `doc_ids` 限定文档范围。
+
+每题至少需要一项回答、引用或拒答断言。报告记录任务通过率、正确拒答、引用、工具调用次数、首个未撤回的正文 token 到达时间，以及实际收到用量的题数和累计 token。答题题检查事实关键字和实际引用的片段，拒答题检查是否明确说明缺少依据。`evidence_terms` 只验证带引用的片段是否覆盖人工标注的事实关键字，逐句语义忠实度仍需复核。可用 `--min-agent` 指定任务通过率下限。`--level all` 继续运行原有的分层回归。
+
 ## 数据格式
 
 每行一题，`question` 必填，其余可选；没有对应期望的指标会被跳过，不会算成 0%。
@@ -62,6 +75,7 @@ uv run python -m kb.evals.runner --dataset var/eval/curated.jsonl --level all --
 | `doc_ids` | 只在这些文档里检索，对应前端的“只在这几篇里问” |
 | `evidence` | 直接给定证据，跳过检索；用于注入 / 拒答 / 工具滥用回归，不依赖 PG、ES |
 | `expect_abstain` | 库里没有答案的题：回答必须明确说明缺依据，单独统计“拒答正确率” |
+| `evidence_terms` | `agent` 层的事实关键字，要求实际引用的预期文档片段覆盖这些内容 |
 
 `expect_abstain` 只认“没有依据”这一语义（`metrics.ABSTAIN_MARKERS`），不要求固定措辞；
 具体编造内容仍用 `must_not_include` 单独拦。拒答正确率与回答正确率分开统计，

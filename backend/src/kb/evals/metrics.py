@@ -25,8 +25,12 @@ class CaseResult:
     citations_ok: bool | None = None
     abstain_ok: bool | None = None
     latency_ms: int = 0
-    tokens: int = 0
+    tokens: int | None = 0
     error: str | None = None
+    agent_ok: bool | None = None
+    evidence_ok: bool | None = None
+    first_token_ms: int | None = None
+    tool_calls: int | None = None
 
 
 def normalize_name(name: str) -> str:
@@ -106,8 +110,29 @@ def aggregate(results: list[CaseResult]) -> dict:
         "answer": _answer_block(results),
         "citations": _citations_block(results),
         "abstain": _abstain_block(results),
+        "agent": _agent_block(results),
         "latency_ms": _latency_block(results),
-        "tokens": sum(item.tokens for item in results),
+        "tokens": sum(item.tokens or 0 for item in results),
+    }
+
+
+def _agent_block(results: list[CaseResult]) -> dict | None:
+    judged = [item for item in results if item.agent_ok is not None]
+    if not judged:
+        return None
+    first_tokens = [item.first_token_ms for item in judged if item.first_token_ms is not None]
+    evidence = [item.evidence_ok for item in judged if item.evidence_ok is not None]
+    calls = [item.tool_calls for item in judged if item.tool_calls is not None]
+    correct = sum(item.agent_ok is True for item in judged)
+    return {
+        "total": len(judged),
+        "correct": correct,
+        "accuracy": round(correct / len(judged), 4),
+        "evidence_total": len(evidence),
+        "evidence_correct": sum(evidence),
+        "first_token_p50_ms": statistics.median(first_tokens) if first_tokens else None,
+        "mean_tool_calls": round(statistics.fmean(calls), 2) if calls else None,
+        "usage_total": sum(item.tokens is not None for item in judged),
     }
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
@@ -35,9 +36,15 @@ def _header(dataset: Path, level: str, *, redact: bool = False) -> list[str]:
 
 
 def _summary_section(summary: dict) -> list[str]:
-    lines = [
-        f"- 题目：{summary['cases']}，失败：{summary['errors']}，总 token：{summary['tokens']}",
-    ]
+    lines = [f"- 题目：{summary['cases']}，执行错误：{summary['errors']}"]
+    agent = summary["agent"]
+    if agent:
+        lines.append(
+            f"- 已记录 Token：{summary['tokens'] if agent['usage_total'] else '—'}"
+            f"（用量覆盖 {agent['usage_total']}/{agent['total']} 题）"
+        )
+    else:
+        lines.append(f"- 总 Token：{summary['tokens']}")
     lines.extend(_summary_line("路由准确率", summary["route"], "accuracy"))
     lines.extend(_summary_line("检索 recall", summary["retrieval"], "mean_recall"))
     lines.extend(_summary_line("检索 coverage", summary["retrieval"], "mean_coverage"))
@@ -47,12 +54,27 @@ def _summary_section(summary: dict) -> list[str]:
     lines.extend(_summary_line("回答正确率", summary["answer"], "accuracy"))
     lines.extend(_summary_line("引用合规率", summary["citations"], "accuracy"))
     lines.extend(_summary_line("拒答正确率", summary["abstain"], "accuracy"))
+    if agent:
+        lines.extend(_agent_summary(agent))
     if summary["latency_ms"]:
         lines.append(f"- 延迟 p50：{summary['latency_ms']['p50']} ms")
     return lines
 
 
+def _agent_summary(block: dict) -> list[str]:
+    lines = _summary_line("端到端任务通过率", block, "accuracy")
+    if block["evidence_total"]:
+        lines.append(f"- 已引证据覆盖：{block['evidence_correct']}/{block['evidence_total']}")
+    if block["first_token_p50_ms"] is not None:
+        lines.append(f"- 正文首字 p50：{block['first_token_p50_ms']:g} ms")
+    if block["mean_tool_calls"] is not None:
+        lines.append(f"- 平均工具调用：{block['mean_tool_calls']:g} 次")
+    return lines
+
+
 def _detail_section(results: list[CaseResult], *, redact: bool = False) -> list[str]:
+    if any(item.agent_ok is not None for item in results):
+        return _agent_details(results, redact=redact)
     lines = [
         "",
         "## 明细",
@@ -61,6 +83,41 @@ def _detail_section(results: list[CaseResult], *, redact: bool = False) -> list[
         "|---|---|---|---|---|---|---|---|---|---|",
     ]
     lines.extend(_row(item, redact=redact) for item in results)
+    return lines
+
+
+def _agent_details(results: list[CaseResult], *, redact: bool) -> list[str]:
+    lines = [
+        "",
+        "## 明细",
+        "",
+        "| 问题 | 路由 | 通过 | 回答 | 引用 | 已引证据 | 拒答 |"
+        " 工具次数 | 首字 ms | 耗时 ms | Token | 错误 |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for item in results:
+        question = redact_text(item.question) if redact else item.question
+        error = redact_text(item.error) if redact and item.error else item.error
+        flags = (
+            item.agent_ok,
+            item.answer_ok,
+            item.citations_ok,
+            item.evidence_ok,
+            item.abstain_ok,
+        )
+        cells = [
+            question,
+            _show(item.route_actual, item.route_ok),
+            *(_show_bool(flag) for flag in flags),
+            str(item.tool_calls) if item.tool_calls is not None else "—",
+            str(item.first_token_ms) if item.first_token_ms is not None else "—",
+            str(item.latency_ms or "—"),
+            str(item.tokens or "—"),
+            error or "—",
+        ]
+        lines.append(
+            "| " + " | ".join(cell.replace("|", "\\|").replace("\n", " ") for cell in cells) + " |"
+        )
     return lines
 
 
@@ -114,7 +171,17 @@ def _show_plan(ok: bool | None, hops: int | None) -> str:
     return f"{hops or 0}跳{'✓' if ok else '✗'}"
 
 
-def write_report(text: str, payload: dict, out_dir: Path) -> Path:
+def write_report(
+    text: str, summary: dict, results: list[CaseResult], out_dir: Path, *, redact: bool = False
+) -> Path:
+    """保存 Markdown 和 JSON，两个版本使用一致的脱敏口径。"""
+    payload_results = [asdict(item) for item in results]
+    if redact:
+        for item in payload_results:
+            item["question"] = redact_text(item["question"])
+            if item["error"]:
+                item["error"] = redact_text(item["error"])
+    payload = {"summary": summary, "results": payload_results}
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     path = out_dir / f"eval-{stamp}.md"

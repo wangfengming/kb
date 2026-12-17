@@ -53,9 +53,9 @@ class Settings(BaseSettings):
     # 总长放得下就给全文，放不下时短的优先保留、长的均分剩余预算
     history_search_candidates: int = 20
     history_search_top_k: int = 6
-    # 历史检索的精排：候选多于返回条数时用 rerank 重排，模型不可用就退回 BM25 顺序。
-    # 它只解决「候选里有但排得靠后」；召回不到的（换了说法）rerank 无能为力
+    # 历史重排用于挑选返回上限内的高相关消息；模型不可用时保留 BM25 顺序。
     history_rerank_enabled: bool = True
+    history_rerank_min_candidates: int = 6
     # 读超时决定一次问答最多等多久；写超时要覆盖 refresh=wait_for，入库在后台重试，可以给宽
     es_search_timeout_s: float = 5.0
     # 消息索引写在请求路径上（提问/回答落库之后）：给短预算，ES 卡住也不能拖着不回答

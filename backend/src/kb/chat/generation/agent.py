@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from langchain_core.tools import BaseTool
 
 from kb import providers
-from kb.chat.generation import sufficiency, tools, urltool
+from kb.chat.generation import sufficiency, tool_trace, tools, urltool
 from kb.chat.generation.evidence import Citations
 from kb.chat.generation.sufficiency import RetrievalLedger
 from kb.chat.generation.tools import RetrievalMemo
@@ -264,7 +264,7 @@ async def _run_tools(
     for call in calls:
         name = call["function"]["name"]
         raw_args = call["function"]["arguments"]
-        label, step_key = tools.step_label(name, raw_args)
+        label, step_key = tool_trace.step_label(name, raw_args)
         args = _args_label(raw_args)
         # 先推一条"执行中"，工具一结束再推最终耗时：前端能看到这一步正在进行
         step = turn.trace.add("tool", label, f"{args}\n正在执行…", running=True, name=step_key)

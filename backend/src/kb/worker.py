@@ -5,7 +5,7 @@ from typing import cast
 from arq import cron, func
 from arq.typing import WorkerCoroutine
 
-from kb.chat.db import conversation_index, message_index
+from kb.chat.db import conversation_index, message_index_admin
 from kb.common import es, observability
 from kb.common.capabilities import log_capabilities
 from kb.common.config import settings
@@ -23,7 +23,7 @@ async def on_startup(ctx: dict) -> None:
     await wait_for_db()
     await es_index.ensure_index()
     await conversation_index.ensure_index()
-    await message_index.ensure_index()
+    await message_index_admin.ensure_index()
 
 
 async def on_shutdown(ctx: dict) -> None:

@@ -45,7 +45,7 @@ def build(conv_id: str, summary_upto: int) -> BaseTool:
                 return "本会话标识缺失，无法搜索会话内历史。", "缺少会话"
             if summary_upto <= 0:
                 return (
-                    "本会话还没有被压缩掉的历史：所有内容都在当前上下文里，不必再搜。",
+                    "本会话还没有可检索的已压缩原文。",
                     "没有可搜的历史",
                 )
             found = await message_index.search(
@@ -64,14 +64,14 @@ def build(conv_id: str, summary_upto: int) -> BaseTool:
             return empty, "没有命中"
         return _render(found), _summary(found)
 
-    # 描述按本轮是否压缩过动态生成：没压缩时全部内容都在上下文里，session 搜不出东西
+    # 本会话检索的范围由摘要边界决定；未建立边界的会话只能搜索其他会话。
     if summary_upto > 0:
         scope_hint = (
             "scope=session 搜本会话已被压缩掉的历史（上下文里已经看不到的部分），"
             "scope=all 搜其它会话。"
         )
     else:
-        scope_hint = "本会话还没有被压缩过，全部内容都在上下文里；只用 scope=all 搜其它会话。"
+        scope_hint = "本会话还没有被压缩过；只用 scope=all 搜其它会话。"
 
     return StructuredTool.from_function(
         coroutine=search_history,
@@ -131,17 +131,29 @@ def _render(found: message_index.HistorySearch) -> str:
     讲成「历史原文本身残缺」，把我们的预算问题说成用户的损失。
     """
     footer = _footer(found)
-    labels = [f"{message_index.label(hit)}：" for hit in found.hits]
-    # 每条还要留换行、段间空行和截断说明的位置，预算先扣掉
-    overhead = sum(len(label) + 1 for label in labels) + 2 * len(labels) + 30 * len(labels)
-    budget = max(200, settings.tool_max_chars - len(footer) - overhead)
+    suffix = f"\n\n{footer}" if footer else ""
+    labels = [f"{message_index.label(hit)}：\n" for hit in found.hits]
     contents = [hit.content for hit in found.hits]
-    blocks: list[str] = []
-    for label, content, cap in zip(
-        labels, contents, _caps([len(c) for c in contents], budget), strict=True
-    ):
-        body = content[:cap]
-        cut = "" if cap >= len(content) else f"…（本条共 {len(content)} 字，已给到前 {cap} 字）"
-        blocks.append(f"{label}\n{body}{cut}")
-    text = "\n\n".join(blocks)
-    return f"{text}\n\n{footer}" if footer else text
+    lengths = [len(content) for content in contents]
+    limit = max(0, settings.tool_max_chars)
+    overhead = sum(map(len, labels)) + 2 * max(0, len(labels) - 1) + len(suffix)
+    if sum(lengths) + overhead <= limit:
+        return (
+            "\n\n".join(label + content for label, content in zip(labels, contents, strict=True))
+            + suffix
+        )
+
+    # 只有全文放不下时才预留裁剪说明，并按各条实际字数计算说明的最大长度。
+    notes = sum(len(_truncated_note(length, length)) for length in lengths)
+    budget = limit - overhead - notes
+    if budget <= 0:
+        return "历史检索结果超出工具预算，无法提供原文。"[:limit]
+    blocks = [
+        label + content[:cap] + (_truncated_note(len(content), cap) if cap < len(content) else "")
+        for label, content, cap in zip(labels, contents, _caps(lengths, budget), strict=True)
+    ]
+    return "\n\n".join(blocks) + suffix
+
+
+def _truncated_note(length: int, cap: int) -> str:
+    return f"…（本条共 {length} 字，已给到前 {cap} 字）"

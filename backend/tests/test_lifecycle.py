@@ -32,7 +32,7 @@ def _patch_startup(monkeypatch) -> None:
     monkeypatch.setattr(main_module, "wait_for_db", _noop)
     monkeypatch.setattr(main_module.es_index, "ensure_index", _noop)
     monkeypatch.setattr(main_module.conversation_index, "ensure_index", _noop)
-    monkeypatch.setattr(main_module.message_index, "ensure_index", _noop)
+    monkeypatch.setattr(main_module.message_index_admin, "ensure_index", _noop)
     monkeypatch.setattr(main_module, "create_redis", _broken_redis)
 
 

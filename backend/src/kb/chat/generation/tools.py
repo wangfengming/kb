@@ -33,19 +33,6 @@ from kb.retrieval.types import SearchOutcome
 
 log = logging.getLogger(__name__)
 
-TOOL_LABELS = {
-    "search_knowledge": "检索知识库",
-    "read_document": "读取文档",
-    "web_search": "联网搜索",
-    "read_url": "读取链接",
-}
-
-# 同一个工具按范围分开展示：界面上要能分清「翻本会话」和「搜别的会话」
-HISTORY_STEP_LABELS = {
-    "session": ("回顾本会话历史", "search_history_session"),
-    "all": ("回顾其他会话", "search_history_all"),
-}
-
 FOLLOW_UP_HINT = (
     "（检索层已按命中位置补读后文；如果上面已经包含当前问题的最终结果，直接作答，"
     "不要再为同一问题检索或读文档。）"
@@ -105,22 +92,6 @@ class ReadUrlArgs(BaseModel):
     """网页读取参数。"""
 
     url: str = Field(description="要读取的网页地址")
-
-
-def step_label(name: str, raw_args: str) -> tuple[str, str]:
-    """轨迹标题与展示键；同一工具可按参数细分，返回 (标题, 展示键)。"""
-    if name == "search_history":
-        return HISTORY_STEP_LABELS["all" if _scope_of(raw_args) == "all" else "session"]
-    return TOOL_LABELS.get(name, name), name
-
-
-def _scope_of(raw_args: str) -> str | None:
-    """从工具参数里取 scope；解析不出来时按工具默认值（session）处理。"""
-    try:
-        args = json.loads(raw_args or "{}")
-    except json.JSONDecodeError:
-        return None
-    return args.get("scope") if isinstance(args, dict) else None
 
 
 def build(

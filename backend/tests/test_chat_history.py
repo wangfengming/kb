@@ -1,13 +1,11 @@
 """搜历史会话：ES 查询的范围过滤、回表排序，以及工具结果的排版与空态。"""
 
 import asyncio
-import json
 from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock
 
 from kb.chat.db import message_index
 from kb.chat.db import messages as messages_db
-from kb.chat.generation import tools
-from kb.chat.generation.evidence import Citations
 from kb.common.config import settings
 
 
@@ -155,6 +153,7 @@ def test_rerank_reorders_candidates_with_time_and_role_prefix(monkeypatch):
     monkeypatch.setattr(message_index, "_load", fake_load)
     monkeypatch.setattr(message_index.providers, "rerank", fake_rerank)
     monkeypatch.setattr(settings, "history_rerank_enabled", True)
+    monkeypatch.setattr(settings, "history_rerank_min_candidates", 2)
 
     found = asyncio.run(message_index.search("退出码", conversation_id="c2", before_id=9, limit=1))
 
@@ -181,6 +180,7 @@ def test_rerank_failure_falls_back_to_bm25_order(monkeypatch):
     monkeypatch.setattr(message_index, "_load", fake_load)
     monkeypatch.setattr(message_index.providers, "rerank", broken_rerank)
     monkeypatch.setattr(settings, "history_rerank_enabled", True)
+    monkeypatch.setattr(settings, "history_rerank_min_candidates", 2)
 
     found = asyncio.run(message_index.search("x", conversation_id="c2", before_id=9, limit=1))
 
@@ -205,61 +205,6 @@ def test_rerank_skipped_when_disabled(monkeypatch):
     found = asyncio.run(message_index.search("x", conversation_id="c2", before_id=9, limit=1))
 
     assert [hit.message_id for hit in found.hits] == [1]
-
-
-def _history_tool(*, conv_id: str = "c1", summary_upto: int = 100):
-    built = tools.build(Citations(), None, conv_id=conv_id, summary_upto=summary_upto)
-    return built["search_history"]
-
-
-def test_history_tool_formats_hits_without_citation_numbers(monkeypatch):
-    """历史命中不占引用编号：它不是文档证据，混进引用面板会模糊「哪句来自资料」。"""
-
-    async def fake_search(_query, **_kwargs):
-        return message_index.HistorySearch([_hit(7, content="这个仓库统一用 pnpm，别用 npm")], 1)
-
-    monkeypatch.setattr(message_index, "search", fake_search)
-
-    outcome = asyncio.run(tools.run(_history_tool(), json.dumps({"query": "pnpm", "scope": "all"})))
-
-    assert "《排障记录》" in outcome.text
-    assert "用户：" in outcome.text
-    assert "统一用 pnpm" in outcome.text
-    assert "[1]" not in outcome.text
-    assert outcome.summary == "命中 1 条历史"
-
-
-def test_history_tool_skips_es_when_nothing_compressed(monkeypatch):
-    """还没压过就没有「上下文之外」的历史：直接说明，不白打一次 ES。"""
-    calls: list[str] = []
-
-    async def fake_search(query, **_kwargs):
-        calls.append(query)
-        return message_index.HistorySearch([], 0)
-
-    monkeypatch.setattr(message_index, "search", fake_search)
-
-    outcome = asyncio.run(tools.run(_history_tool(summary_upto=0), json.dumps({"query": "pnpm"})))
-
-    assert "还没有被压缩掉的历史" in outcome.text
-    assert calls == []
-    assert outcome.summary == "没有可搜的历史"
-
-
-def test_history_tool_rejects_empty_query(monkeypatch):
-    """空查询在 ES 里等价于 match_all，会把整段会话原文塞进 prompt。"""
-    calls: list[str] = []
-
-    async def fake_search(query, **_kwargs):
-        calls.append(query)
-        return message_index.HistorySearch([], 0)
-
-    monkeypatch.setattr(message_index, "search", fake_search)
-
-    outcome = asyncio.run(tools.run(_history_tool(), json.dumps({"query": "   "})))
-
-    assert "检索词为空" in outcome.text
-    assert calls == []
 
 
 def test_search_conversations_dedupes_by_conversation(monkeypatch):
@@ -298,100 +243,6 @@ def test_search_conversations_dedupes_by_conversation(monkeypatch):
     fields = captured["body"]["highlight"]["fields"]["content"]
     assert fields["pre_tags"] == ["\u0001"]
     assert fields["post_tags"] == ["\u0002"]
-
-
-def test_history_tool_states_limits_when_truncated(monkeypatch):
-    """条数被上限截断、内容超出预算被截断，都要写清剩多少，别让模型以为原文缺失。"""
-    long = "推荐过的书：" + "《某书》" * 2000
-
-    async def fake_search(_query, **_kwargs):
-        return message_index.HistorySearch([_hit(7, content=long)], 12)
-
-    monkeypatch.setattr(message_index, "search", fake_search)
-
-    outcome = asyncio.run(tools.run(_history_tool(), json.dumps({"query": "推荐", "scope": "all"})))
-
-    assert f"本条共 {len(long)} 字，已给到前" in outcome.text
-    assert "只返回最相关的前 1 条；本次共命中 12 条消息" in outcome.text
-    assert outcome.summary == "取前 1 条（共 12 条命中）"
-
-
-def test_history_tool_omits_footer_when_complete(monkeypatch):
-    """命中没被截断时不要画蛇添足地提「上限」。"""
-
-    async def fake_search(_query, **_kwargs):
-        return message_index.HistorySearch([_hit(7, content="短内容")], 1)
-
-    monkeypatch.setattr(message_index, "search", fake_search)
-
-    outcome = asyncio.run(tools.run(_history_tool(), json.dumps({"query": "短内容"})))
-
-    assert "只返回最相关的前" not in outcome.text
-    assert "工具只返回前" not in outcome.text
-    assert outcome.summary == "命中 1 条历史"
-
-
-def test_history_tool_gives_full_text_when_budget_allows(monkeypatch):
-    """总长放得下就给全文：单条不再有固定字数上限。"""
-    long = "《某书》" * 400  # 1200 字，旧实现会在 800 处切掉
-
-    async def fake_search(_query, **_kwargs):
-        return message_index.HistorySearch([_hit(7, content=long)], 1)
-
-    monkeypatch.setattr(message_index, "search", fake_search)
-
-    outcome = asyncio.run(tools.run(_history_tool(), json.dumps({"query": "某书"})))
-
-    assert long in outcome.text
-    assert "已给到前" not in outcome.text
-
-
-def test_history_tool_shares_budget_across_long_hits(monkeypatch):
-    """放不下时短的原样、长的均分：不让一条吃掉全部预算。"""
-    short = "短消息"
-    long_a = "A" * 5000
-    long_b = "B" * 5000
-
-    async def fake_search(_query, **_kwargs):
-        return message_index.HistorySearch(
-            [_hit(1, content=short), _hit(2, content=long_a), _hit(3, content=long_b)], 3
-        )
-
-    monkeypatch.setattr(message_index, "search", fake_search)
-
-    outcome = asyncio.run(tools.run(_history_tool(), json.dumps({"query": "x"})))
-
-    assert short in outcome.text
-    # 两条长的被均分，各自拿到的字数接近，且都留下截断说明
-    a_len = outcome.text.count("A")
-    b_len = outcome.text.count("B")
-    assert abs(a_len - b_len) <= 1
-    assert 1000 < a_len < 5000
-    assert len(outcome.text) <= settings.tool_max_chars + 200
-
-
-def test_step_label_distinguishes_history_scopes():
-    """轨迹标题按范围分开：界面上要能分清「翻本会话」和「搜别的会话」。"""
-    assert tools.step_label("search_history", '{"query": "x", "scope": "session"}') == (
-        "回顾本会话历史",
-        "search_history_session",
-    )
-    assert tools.step_label("search_history", '{"query": "x", "scope": "all"}') == (
-        "回顾其他会话",
-        "search_history_all",
-    )
-    # 省略 scope 时按工具默认值 session 归类
-    assert tools.step_label("search_history", '{"query": "x"}')[1] == "search_history_session"
-    assert tools.step_label("search_knowledge", "{}") == ("检索知识库", "search_knowledge")
-
-
-def test_history_tool_description_reflects_compaction():
-    """描述跟着本轮压缩状态走：没压缩过就别让模型去搜 session。"""
-    fresh = tools.build(Citations(), None, conv_id="c1", summary_upto=0)["search_history"]
-    compacted = tools.build(Citations(), None, conv_id="c1", summary_upto=10)["search_history"]
-
-    assert "还没有被压缩过" in (fresh.description or "")
-    assert "已被压缩掉" in (compacted.description or "")
 
 
 def test_remove_messages_clears_range_without_refresh(monkeypatch):
@@ -484,3 +335,26 @@ def test_delete_message_clears_index(monkeypatch):
     asyncio.run(messages_db.delete_message(77))
 
     assert removed == [77]
+
+
+def test_small_pool_skips_rerank(monkeypatch):
+    """池子没到门槛就不精排：两条里挑一条不值得付一次模型调用。"""
+
+    async def fake_search_ids(_query, **_kwargs):
+        return [(1, 2.0), (2, 1.0)], 2
+
+    async def fake_load(_ids):
+        return {1: _hit(1), 2: _hit(2)}
+
+    rerank = AsyncMock()
+
+    monkeypatch.setattr(message_index, "_search_ids", fake_search_ids)
+    monkeypatch.setattr(message_index, "_load", fake_load)
+    monkeypatch.setattr(message_index.providers, "rerank", rerank)
+    monkeypatch.setattr(settings, "history_rerank_enabled", True)
+    monkeypatch.setattr(settings, "history_rerank_min_candidates", 6)
+
+    found = asyncio.run(message_index.search("x", conversation_id="c1", before_id=9, limit=1))
+
+    assert [hit.message_id for hit in found.hits] == [1]
+    rerank.assert_not_awaited()

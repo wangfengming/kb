@@ -5,7 +5,7 @@
 
 问答基于已上传文档的检索片段与引用；需要让系统回答文件内容时，先把文件上传到知识库。
 
-架构取舍见 [docs/架构/架构选型.md](docs/架构/架构选型.md)，检索与成本优化记录见
+主要功能的处理路径见[核心流程](#核心流程)。架构取舍见 [docs/架构/架构选型.md](docs/架构/架构选型.md)，检索与成本优化记录见
 [docs/架构/问答检索与成本优化.md](docs/架构/问答检索与成本优化.md)，编码与评审规则见
 [docs/规范/编码规范.md](docs/规范/编码规范.md)。**当前只面向本地调试，不做部署。**
 
@@ -52,6 +52,320 @@
 <a href="docs/assets/usage.png"><img src="docs/assets/usage.png" width="55%" alt="上下文用量浮层：水位、压缩余量与累计 token" /></a>
 
 <sub><b>上下文用量</b>：已用水位、距自动压缩的余量、本会话累计 token 与缓存命中率</sub>
+
+## 核心流程
+
+浅色备注卡片用虚线箭头指向对应节点。
+
+### 文档上传与入库
+
+重复上传时，已就绪或已有活跃任务的文档直接返回。自动重试沿用当前任务，手动重跑和补投会在实际重新入队前递增版本。
+
+```mermaid
+---
+config:
+  flowchart:
+    nodeSpacing: 20
+    rankSpacing: 20
+    curve: linear
+    padding: 10
+---
+flowchart TD
+    Upload["上传并校验文件"] --> Hash{"内容哈希已存在？"}
+    Hash -->|是| Existing{"已就绪或有活跃任务？"}
+    Existing -->|是| Reuse["返回已有文档"]
+    Existing -->|否| Bump["递增版本"]
+    Hash -->|否| Register["保存原文件并登记为待处理"]
+    Bump --> Enqueue["投递 Redis 任务"]
+    Register --> Enqueue
+    Enqueue -->|成功| Work["解析、切片及向量化"]
+    Enqueue -->|新文档入队异常| Failed["标记失败并记录原因"]
+    Work -->|失败且不再重试| Failed
+    Work -->|处理成功| Version{"事务内校验入库版本"}
+    Work -->|向量错误可重试| Retry["回到待处理，延迟重试"]
+    Retry --> Work
+    Version -->|否| Discard["丢弃本次结果"]
+    Version -->|是| Save["保存正文、切片和向量<br/>标记就绪"]
+    Save -->|写库失败| Failed
+    Save -->|提交后可查向量| Index["同步关键词索引"]
+    Index -->|成功| Ready["也可用关键词检索"]
+    Index -->|重试用尽或超时| Repair["等待启动对账"]
+```
+
+**事务内校验入库版本**要求任务版本与文档当前版本一致。补投或手动重跑后，旧任务即使晚一步完成，写库时也会丢弃结果。
+关键词索引同步失败时，文档保持就绪，仍可通过向量检索。
+解析阶段会对需要识别的页面执行 OCR。
+
+### 文档混合检索
+
+检索页和问答工具共用召回链路。关键词召回与可用的向量召回并行执行，融合时只使用成功返回的候选。
+
+```mermaid
+---
+config:
+  flowchart:
+    nodeSpacing: 20
+    rankSpacing: 28
+    padding: 10
+---
+flowchart TD
+    Query["检索页查询或问答工具的检索词"] --> Vectorize["生成或复用查询向量"]
+    Vectorize --> Keyword["Elasticsearch BM25 召回，回 PostgreSQL 取切片"]
+    Vectorize -->|向量可用| Vector["pgvector 召回，按余弦相似度过滤"]
+    Keyword --> Fuse["RRF 按排名融合，按切片去重"]
+    Vector --> Fuse
+    Fuse --> Candidate{"候选数量"}
+    Candidate -->|无候选| Empty["返回空结果"]
+    Candidate -->|达到门槛| Rerank["重排前 N 条，过滤低分"]
+    Candidate -->|低于门槛| RRF["按返回上限截取 RRF 排序"]
+    Rerank -->|无切片通过分数过滤| Empty
+    Rerank -->|有切片通过分数过滤| Diversify["按软上限选取切片"]
+    Rerank -->|超时或失败| RRF
+    RRF --> Entry{"调用入口"}
+    Diversify --> Entry
+    Entry -->|检索页| Display["返回切片和高亮词"]
+    Entry -->|问答工具| Evidence["按需补读后文，返回证据"]
+
+    CandidateNote["使用融合去重后的条数<br/>默认门槛为 5 条"] -.-> Candidate
+    classDef note fill:#fff8e6,stroke:#9a7639,color:#332812,stroke-dasharray:4 3
+    class CandidateNote note
+```
+
+同文档软上限用于优先选取来自不同文档的切片。按上限挑不满时，再用剩余命中按原排名补齐。
+
+### 问答意图与工具路由
+
+规则依次检查寒暄、链接和强制联网。其余提问由模型判定意图，并在需要时补全追问、拆分子问题。
+是否允许联网取决于全局开关、API key 和本轮设置。
+
+```mermaid
+flowchart TD
+    Input["用户发送消息"] --> Rule{"规则命中情况"}
+    Rule -->|寒暄或致谢| Chat["对话模式"]
+    Rule -->|含链接或强制联网| Network{"本轮允许联网？"}
+    Network -->|否| Chat
+    Network -->|是| Web["联网模式"]
+    Rule -->|未命中| Classify["模型判定意图"]
+    Classify -->|失败| KB["知识库模式"]
+    Classify -->|成功| Intent{"意图结果"}
+    Intent -->|对话| Chat
+    Intent -->|知识库| KB
+    Intent -->|外部信息| Policy{"允许直接走联网？"}
+    Policy -->|是| Web
+    Policy -->|否| KB
+```
+
+意图模型判为外部信息时，本轮允许联网且知识库联网补查已关闭，才直接走联网。各路由向生成模型提供的工具如下。
+
+- **对话模式**可查历史会话。
+- **知识库模式**可检索切片、读取文档和查历史。本轮允许联网且启用知识库联网补查时，还可搜索网页。
+- **联网模式**可搜索网页和读取链接。收到明确链接时，服务端会在首次生成前预读链接。
+
+生成模型从可用工具中决定是否调用和调用顺序。
+
+### 主 Agent Loop
+
+一轮问答先准备历史和工具，再进入生成循环。
+
+```mermaid
+---
+config:
+  flowchart:
+    nodeSpacing: 20
+    rankSpacing: 28
+    padding: 10
+---
+flowchart TD
+    Start["用户提问"] --> History["读取摘要，按需压缩"]
+    History -->|压缩失败| Error["提示失败，结束本轮"]
+    History -->|就绪| Recent["读取近期对话"]
+    Recent --> Intent["识别意图"]
+    Intent --> Route["配置可用工具"]
+    Route --> Context["拼装首轮上下文"]
+    Context --> Model["调用生成模型"]
+    Model -->|读取模型流| Stream["流式发送正文（如有）"]
+    Stream -->|有推理输出| StreamTrace["推送轨迹更新"]
+    Stream -->|模型流结束| Calls{"模型请求调用工具？"}
+    Calls -->|否| Keep["保留已发送的正文"]
+    Keep --> Sources["补发引用信息"]
+    Sources --> Review["检查引用编号"]
+    Review --> Save["保存回答与轨迹"]
+    Save --> Trace["发送最终轨迹"]
+    Trace --> Extra["按需发送用量与标题"]
+    Extra --> Done["发送 done"]
+    Calls -->|是| Retract["撤回本步正文（如有）"]
+    Retract --> Tool["依次执行工具"]
+    Tool --> KB["查知识库<br/>或读文档"]
+    Tool --> SearchHistory["检索历史会话"]
+    Tool --> Web["联网搜索<br/>或读网页"]
+    KB --> Result["回填工具结果"]
+    SearchHistory --> Result
+    Web --> Result
+    Result -->|本步工具执行完毕| Check["检查检索证据"]
+    Check -->|进入下一步| Model
+
+    ContextNote["Python 召回已有记忆<br/>意图模型判断是否拆题"] -.-> Context
+    ModelNote["最后一步收回工具"] -.-> Model
+    classDef note fill:#fff8e6,stroke:#9a7639,color:#332812,stroke-dasharray:4 3
+    class ContextNote,ModelNote note
+```
+
+#### 首轮上下文
+
+按顺序拼入系统提示、已有会话摘要、预算内的近期对话原文、长期记忆、路由提示、子问题计划和本轮问题。
+联网模式有明确链接时，首次生成前还会预读网页，并把结果追加到上下文。
+
+- **长期记忆**由 Python 根据记忆开关和本轮路由安排召回。启用记忆且本轮不是规则识别出的寒暄时，
+  服务端合并用户画像、按问题向量检索到的记忆和会话已关联的有效记忆，有可用内容就加入上下文。
+  比如「用户偏好先给结论」可以影响回答的组织方式。意图模型的 `memory_candidate` 决定是否尝试后台抽取新记忆。
+- **子问题计划**由意图模型判断。模型在同一次意图识别中输出 `multi_hop`，需要拆题时给出 2～3 个检索目标。
+  Python 去空、去重并限制长度，至少保留两个有效子问题才算计划。当前实现中，经意图分类进入知识库路由时，
+  联网不可用或已开启知识库联网补查，路由才会保留 `sub_questions`，供 Python 加入首轮上下文。
+  比如「对比甲、乙两份报销制度的住宿上限」可以拆成分别查询两份制度的上限，再由生成模型调用工具并汇总。
+
+#### 工具循环
+
+- `search_knowledge` 混合检索知识库切片，`read_document` 读取文档正文或定位相关片段。
+- `search_history` 按关键词找本会话已纳入摘要的原文或其他会话的消息，结果作为回答上下文。
+- `web_search` 搜索公开网页，`read_url` 读取指定链接。网页和文档证据在同一轮统一编号。
+
+如果模型这一步先输出正文、随后请求工具，服务端发送 `retract` 撤回本步正文，并在「模型说明」轨迹记录其开头。
+每个工具依次执行，结果按预算裁剪后用调用 ID 回填，失败也会回填错误说明。
+同一步工具全部完成后检查证据，按需提示补查或说明缺口。普通问答默认最多调用生成模型 4 次，
+多跳问答默认 5 次，最后一步收回工具。
+
+#### 正文与轨迹
+
+- **正文**是回答区里的文字。模型一输出正文，服务端就通过 `token` 事件发送文字片段，前端边收边显示。
+  服务端读完本步模型流后才判断有没有工具调用，此时本步的正文片段已经全部发出。前端会合批刷新文字，收到 `done` 后用完整正文定稿。
+- **轨迹**是回答上方可展开的「思考中」「已思考」或「已调用工具」面板里的步骤记录。它可以显示意图识别、
+  模型返回的推理、工具调用及其结果摘要，还会标明正在执行的步骤和已完成步骤的耗时。
+  `trace` 事件随这些步骤推进持续更新，也会在回答保存后推送最终版本。
+
+#### 回答收尾
+
+模型这一步结束且没有请求工具时，服务端串行补发含完整引用的 `meta`、检查编号并把异常写入轨迹、
+保存回答和轨迹，再推送最终 `trace`。
+回答正文、引用、轨迹和本轮问答用量在同一事务中保存。引用校验结果用于记录，用户已收到的正文原样保留。
+
+最终轨迹发出后，服务端按需推送 `usage` 和已生成的 `title`，再发携带完整回答的 `done`，前端据此定稿。
+首问起名和符合条件的记忆抽取可以与回答并发，迟到的标题还可能在 `done` 后补发。
+
+相关实现见 [问答编排](backend/src/kb/chat/service/chat.py#L54) 和 [生成循环](backend/src/kb/chat/generation/agent.py#L91)。
+
+### 停止生成与续写
+
+断开时，服务端只在已生成正文且尚未进入落库的情况下启动后台补写。续写提交时会再次检查原消息的
+「已停止」状态；如果另一条请求已经完成续写，本次提交会提示刷新。
+
+```mermaid
+---
+config:
+  flowchart:
+    nodeSpacing: 20
+    rankSpacing: 28
+    padding: 10
+---
+flowchart TD
+    Stop["停止生成，断开 SSE"] --> Partial["按条件补写半截回答"]
+    Continue["点击继续生成"] --> Valid{"存在可续写的末条回答？"}
+    Partial -.->|保存后可加载| Continue
+    Valid -->|否| Error["提示当前回答无法继续"]
+    Valid -->|是| Stream["复用原回答和引用<br/>无工具续写"]
+    Stream -->|有新增正文，正常结束| Write{"提交时仍为已停止？"}
+    Write -->|是| Done["追加正文，清除停止标记"]
+    Write -->|否| Refresh["提示刷新后查看"]
+    Stream -->|有新增正文，落库前停止| Stopped["后台追加，保留停止标记"]
+    Stream -->|正常结束但无新增正文| Empty["提示重试"]
+```
+
+### 长期记忆
+
+启用记忆时，只有意图模型判断当前消息含有值得跨会话保留的信息（`memory_candidate=true`），才会在后台抽取，
+回答可以先结束。分类失败、规则短路和重新生成均跳过抽取。召回时合并画像、相关记忆和会话已记录的记忆，
+并按 ID 读取当前内容。查询向量不可用时，召回最近使用的记忆。
+
+抽取模型只为值得跨会话保留的信息生成候选。没有值得保存的信息时返回 `{"memories":[]}`，本轮抽取结束。
+有候选时先检查类型和长度，并在同批次去重。写入守卫逐条判断，丢弃指令和含义不清的条目。守卫不可用时跳过整批写入。
+
+```mermaid
+---
+config:
+  flowchart:
+    nodeSpacing: 20
+    rankSpacing: 28
+    padding: 10
+---
+flowchart TD
+    Message["本轮用户消息"] --> Candidate{"满足自动抽取条件？"}
+    Candidate -->|是| Extract["抽取值得保留的记忆"]
+    Candidate -->|否| Skip["本轮不自动写入记忆"]
+    Extract -->|返回空列表| Skip
+    Extract -->|返回候选| Validate{"校验后还有候选？"}
+    Validate -->|否| Skip
+    Validate -->|是| Guard{"有条目通过写入守卫？"}
+    Guard -->|否| Skip
+    Guard -->|是| Write["新增或更新记忆，标记为自动抽取"]
+    Manual["用户在记忆页新增、编辑或删除"] --> Store[("长期记忆库")]
+    Write --> Store
+    Next["后续对话按需召回"] --> Recall["合并召回条目与会话记忆"]
+    Store --> Recall
+    Recall --> Inject["把当前记忆内容作为背景注入模型上下文"]
+
+    GuardNote["模型只放行稳定的<br/>用户事实或偏好"] -.-> Guard
+    classDef note fill:#fff8e6,stroke:#9a7639,color:#332812,stroke-dasharray:4 3
+    class GuardNote note
+```
+
+### 长对话自动压缩
+
+有较早消息可压缩时，通常要同时达到上下文高水位和最少新增轮数。达到硬上限时可跳过轮数限制，历史读取窗口已满时也可跳过高水位限制。
+压缩保留最近几轮原文，并受单次摘要输入预算约束。模型未完成生成、摘要为空或超长、保存失败时，
+保留既有摘要和消息边界，结束本轮请求。输入框上方显示「上下文压缩失败」。需要压缩的编辑重发会在压缩成功后替换旧问答。
+末条提问没有回答时可点击「重试回答」。尚未落库的提问按新提问重试，通过压缩阶段后再保存。
+
+```mermaid
+---
+config:
+  flowchart:
+    nodeSpacing: 20
+    rankSpacing: 28
+    padding: 10
+---
+flowchart TD
+    Start["估算现有上下文占用"] --> Decision{"本轮需要且可以压缩？"}
+    Decision -->|否| Read["读取摘要边界之后的消息原文"]
+    Decision -->|是| Source["保留近期原文，选取较早的消息"]
+    Source --> Summary["用旧摘要和选中的消息生成新摘要"]
+    Summary -->|模型失败、摘要为空或超长| Error["返回上下文压缩失败，结束本轮"]
+    Summary -->|成功| Save["保存摘要和消息边界"]
+    Save -->|保存失败| Error
+    Save -->|成功| Read
+    Read --> Context["把摘要和近期原文一起用于本轮问答"]
+
+    BoundaryNote["边界是最后一条<br/>被纳入摘要的消息 ID"] -.-> Save
+    classDef note fill:#fff8e6,stroke:#9a7639,color:#332812,stroke-dasharray:4 3
+    class BoundaryNote note
+```
+
+### 侧栏会话搜索
+
+侧栏列表单独加载最近会话。搜索弹窗的输入为空时会清空结果，输入关键词后才执行查询。
+「仅标题」在 ES 中也会匹配首条提问。「含内容」会另查消息索引，正文命中补在标题索引的结果之后。
+任一 ES 查询异常时，改用 PostgreSQL 做包含匹配。两个范围都查实际标题，「含内容」还会查所有消息正文。降级结果只显示会话列表。
+
+```mermaid
+flowchart TD
+    Input["在搜索弹窗输入关键词"] --> Title["用 ES 匹配标题和首条提问"]
+    Title -->|成功| Mode{"搜索范围含内容？"}
+    Title -->|失败| Fallback["用 PostgreSQL 按范围匹配"]
+    Mode -->|是| Content["查消息索引，合并正文命中"]
+    Mode -->|否| Load["按命中顺序回表"]
+    Content -->|成功| Load
+    Content -->|失败| Fallback
+    Load --> Results["展示会话，正文命中可带片段"]
+    Fallback --> List["展示会话列表"]
+```
 
 ## 目录
 

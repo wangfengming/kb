@@ -139,7 +139,7 @@ def test_stream_adapter_maps_chunks_to_content_events(monkeypatch):
 
 def test_deepseek_chunk_keeps_raw_usage_for_cache_stats():
     """依赖私有方法：升级 langchain-openai 后缓存统计会静默丢失，所以钉住。"""
-    model = llm._DeepSeekChat(model_name="deepseek-chat", api_key=SecretStr("sk-test"))
+    model = llm._DeepSeekChat(model_name="deepseek-flash", api_key=SecretStr("sk-test"))
     chunk = {
         "choices": [],
         "usage": {
@@ -156,7 +156,7 @@ def test_deepseek_chunk_keeps_raw_usage_for_cache_stats():
 
 
 def test_deepseek_chunk_without_usage_keeps_metadata_clean():
-    model = llm._DeepSeekChat(model_name="deepseek-chat", api_key=SecretStr("sk-test"))
+    model = llm._DeepSeekChat(model_name="deepseek-flash", api_key=SecretStr("sk-test"))
     chunk = {"choices": [], "usage": None}
 
     generation = model._convert_chunk_to_generation_chunk(chunk, AIMessageChunk, None)
@@ -229,7 +229,7 @@ def test_chat_model_requires_deepseek_key(monkeypatch):
     llm._build.cache_clear()
 
     with pytest.raises(ProviderError):
-        llm.chat_model("deepseek-chat")
+        llm.chat_model("deepseek-flash")
 
     llm._build.cache_clear()
 
@@ -259,10 +259,26 @@ def test_close_models_refuses_to_rebuild(monkeypatch):
 
 def test_close_models_closes_underlying_client(monkeypatch):
     monkeypatch.setattr(llm, "_closed", False)
-    model = llm._DeepSeekChat(model_name="deepseek-chat", api_key=SecretStr("sk-test"))
+    model = llm._DeepSeekChat(model_name="deepseek-flash", api_key=SecretStr("sk-test"))
     client = model.root_async_client
     llm._instances.append(model)
 
     asyncio.run(llm.close_models())
 
     assert client.is_closed()
+
+
+def test_flash_request_keeps_thinking_disabled(monkeypatch):
+    monkeypatch.setattr(settings, "llm_provider", "deepseek")
+    monkeypatch.setattr(settings, "deepseek_api_key", "sk-test")
+    monkeypatch.setattr(llm, "_instances", [])
+    monkeypatch.setattr(llm, "_closed", False)
+    llm._build.cache_clear()
+
+    try:
+        model = llm.chat_model("deepseek-flash")
+        assert isinstance(model, llm._DeepSeekChat)
+        payload = model._get_request_payload("你好")
+        assert payload["extra_body"] == {"thinking": {"type": "disabled"}}
+    finally:
+        asyncio.run(llm.close_models())

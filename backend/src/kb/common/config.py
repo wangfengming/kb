@@ -145,10 +145,10 @@ class Settings(BaseSettings):
     dashscope_base_url: str = "https://dashscope.aliyuncs.com"
 
     llm_provider: str = "stub"
-    llm_model: str = "deepseek-chat"
-    llm_classifier_model: str = "deepseek-chat"
+    llm_model: str = "deepseek-flash"
+    llm_classifier_model: str = "deepseek-flash"
     # 会话标题：建会话时留空，侧栏先显示占位词，首轮起名回来再填
-    title_model: str = "deepseek-chat"
+    title_model: str = "deepseek-flash"
     title_max_chars: int = 16
     # 起名是后台任务，超时就放弃，标题保持为空（侧栏显示占位词）
     title_timeout_s: float = 8.0

@@ -220,6 +220,8 @@ def _build(
         max_tokens=max_tokens,
         request_timeout=timeout,
         max_retries=max_retries,
+        # Flash 原生模型名默认开启思考，显式关闭以延续旧兼容名的行为。
+        extra_body={"thinking": {"type": "disabled"}} if model == "deepseek-flash" else None,
         # DeepSeek 的缓存命中字段只在原始 usage 里，必须显式打开流式用量
         stream_usage=True,
     )

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Coroutine
+from typing import Any
 
 from kb.chat.db import continuation as continuation_db
 from kb.chat.db import messages as db
@@ -16,6 +18,16 @@ log = logging.getLogger(__name__)
 
 # 停止时补写的后台任务：不留引用的话，任务对象可能被 GC 提前回收
 _writes: set[asyncio.Task] = set()
+
+
+async def set_rewritten(message_id: int | None, question: str) -> None:
+    """补记独立问题；调试字段写失败不影响回答。"""
+    if message_id is None:
+        return
+    try:
+        await db.set_rewritten_query(message_id, question)
+    except Exception as exc:  # noqa: BLE001 - 调试字段，不能阻断主流程
+        log.warning("独立问题落库失败：%s", exc)
 
 
 async def persist_turn(
@@ -57,11 +69,7 @@ async def persist_turn(
 
 
 def persist_stopped(
-    conv_id: str,
-    decision: Decision,
-    citations: Citations,
     turn: agent.Turn,
-    trace: Trace,
     started: float,
     timings: dict[str, int],
     intent_usage: dict,
@@ -69,19 +77,32 @@ def persist_stopped(
     """把停止前的半截回答补写成 stopped 消息。
 
     取消是级别触发的：调用方在取消域里不能 await，这里改成独立任务写库；
-    一个字都没流出去就不写，留提问让用户重试。
+    无正文时只记已知用量，留提问让用户重试。
     """
     content = "".join(turn.reply.parts)
-    if not content:
-        return
     usage = usage_service.merge_usage(intent_usage, turn.usage)
-    task = asyncio.create_task(
+    if not content.strip():
+        persist_usage(turn.conv_id, usage)
+        return
+    _schedule_write(
         persist_turn(
-            conv_id, decision, citations, content, trace, started, timings, usage, stopped=True
+            turn.conv_id,
+            turn.decision,
+            turn.citations,
+            content,
+            turn.trace,
+            started,
+            timings,
+            usage,
+            stopped=True,
         )
     )
-    _writes.add(task)
-    task.add_done_callback(_write_done)
+
+
+def persist_usage(conv_id: str, usage: dict) -> None:
+    """没有助手消息可落库时，仍把供应商已报告的用量计入会话。"""
+    if usage.get("prompt_tokens") or usage.get("completion_tokens"):
+        _schedule_write(usage_service.record(conv_id, usage))
 
 
 def persist_continuation(
@@ -95,18 +116,27 @@ def persist_continuation(
     取消域里不能 await；一个字都没续出来就不写。
     """
     if not delta.strip():
+        persist_usage(turn.conv_id, turn.usage)
         return
     turn.trace.settle()
-    task = asyncio.create_task(
-        continuation_db.append_answer(
-            message_id,
-            delta,
-            usage=turn.usage,
-            elapsed_ms=elapsed_ms(started),
-            trace=turn.trace.payload(),
-            finished=False,
-        )
+    _schedule_write(_append_stopped(message_id, delta, turn, elapsed_ms(started)))
+
+
+async def _append_stopped(message_id: int, delta: str, turn: agent.Turn, elapsed: int) -> None:
+    written = await continuation_db.append_answer(
+        message_id,
+        delta,
+        usage=turn.usage,
+        elapsed_ms=elapsed,
+        trace=turn.trace.payload(),
+        finished=False,
     )
+    if not written:
+        await usage_service.record(turn.conv_id, turn.usage)
+
+
+def _schedule_write(write: Coroutine[Any, Any, object]) -> None:
+    task = asyncio.create_task(write)
     _writes.add(task)
     task.add_done_callback(_write_done)
 
@@ -114,4 +144,4 @@ def persist_continuation(
 def _write_done(task: asyncio.Task) -> None:
     _writes.discard(task)
     if not task.cancelled() and (error := task.exception()) is not None:
-        log.warning("半截内容落库失败：%s", error)
+        log.warning("未完成轮次写入失败：%s", error)

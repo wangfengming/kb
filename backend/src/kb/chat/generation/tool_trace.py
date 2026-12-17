@@ -25,6 +25,17 @@ def step_label(name: str, raw_args: str) -> tuple[str, str]:
     return TOOL_LABELS.get(name, name), name
 
 
+def args_label(raw_args: str) -> str:
+    """坏参数也显示在轨迹中，是否执行由工具层判定。"""
+    try:
+        args = json.loads(raw_args or "{}")
+    except json.JSONDecodeError:
+        return raw_args[:200]
+    if not isinstance(args, dict):
+        return raw_args[:200]
+    return "，".join(f"{key}={value}" for key, value in args.items())[:200]
+
+
 def _scope_of(raw_args: str) -> str | None:
     """从工具参数里取 scope；解析不出来时按工具默认值（session）处理。"""
     try:

@@ -1,12 +1,15 @@
 """对话接口：SSE、会话列表与历史消息。"""
 
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from typing import Annotated, Literal
 
+from anyio import CancelScope
 from fastapi import APIRouter, Query, Response, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from starlette.types import Send
 
 from kb.chat.service import chat as service
 from kb.chat.service import conversations
@@ -61,9 +64,21 @@ def _sse(event: ChatEvent) -> str:
     return f"event: {event.kind}\ndata: {data}\n\n"
 
 
-async def _events(request: ChatRequest) -> AsyncIterator[str]:
-    async for event in service.stream_reply(request):
-        yield _sse(event)
+async def _events(request: ChatRequest) -> AsyncGenerator[str]:
+    async with aclosing(service.stream_reply(request)) as events:
+        async for event in events:
+            yield _sse(event)
+
+
+class _ChatStreamingResponse(StreamingResponse):
+    async def stream_response(self, send: Send) -> None:
+        try:
+            await super().stream_response(send)
+        finally:
+            # 发送 SSE 时断开，生成器仍停在 yield。留在同一个任务里关闭上游和观测上下文。
+            with CancelScope(shield=True):
+                if isinstance(self.body_iterator, AsyncGenerator):
+                    await self.body_iterator.aclose()
 
 
 @router.post("/chat")
@@ -80,7 +95,7 @@ async def chat(body: ChatIn) -> StreamingResponse:
     )
     # 编辑的拒绝必须发生在响应头之前，否则只能以 SSE error 的形式出现
     await check_edit(request)
-    return StreamingResponse(
+    return _ChatStreamingResponse(
         _events(request),
         media_type="text/event-stream",
         headers={

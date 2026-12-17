@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import aclosing
 from dataclasses import dataclass, field
 
 from langchain_core.tools import BaseTool
@@ -89,7 +90,7 @@ class Turn:
     usage: dict = field(default_factory=dict)
 
 
-async def stream(turn: Turn) -> AsyncIterator[ChatEvent]:
+async def stream(turn: Turn) -> AsyncGenerator[ChatEvent]:
     """循环到模型给出回答或达到步数上限；最后一步强制不带工具，保证收敛。"""
     available = tools.build(
         turn.citations,
@@ -110,13 +111,14 @@ async def stream(turn: Turn) -> AsyncIterator[ChatEvent]:
         round_start = len(turn.reply.parts)
         calls: list[dict] = []
         round_started = time.perf_counter()
-        async for event in _one_round(
-            turn, messages, _step_tools(specs, step, max_steps, messages)
-        ):
-            if event.kind == "tool_calls":
-                calls = event.payload["calls"]
-            else:
-                yield event
+        async with aclosing(
+            _one_round(turn, messages, _step_tools(specs, step, max_steps, messages))
+        ) as events:
+            async for event in events:
+                if event.kind == "tool_calls":
+                    calls = event.payload["calls"]
+                else:
+                    yield event
         turn.llm_ms += elapsed_ms(round_started)
 
         if not calls:
@@ -190,7 +192,7 @@ def _max_steps(turn: Turn) -> int:
     return max(1, limit)
 
 
-async def stream_continuation(turn: Turn, prior: str) -> AsyncIterator[ChatEvent]:
+async def stream_continuation(turn: Turn, prior: str) -> AsyncGenerator[ChatEvent]:
     """续写半截回答：把已有内容当成上一条 assistant 消息，单步生成、不挂工具。
 
     不重跑意图、检索和工具：那部分结果已经体现在 prior 和它带的引用里。
@@ -203,8 +205,9 @@ async def stream_continuation(turn: Turn, prior: str) -> AsyncIterator[ChatEvent
     messages.append({"role": "assistant", "content": prior})
     messages.append({"role": "user", "content": CONTINUE_PROMPT})
     round_started = time.perf_counter()
-    async for event in _one_round(turn, messages, None):
-        yield event
+    async with aclosing(_one_round(turn, messages, None)) as events:
+        async for event in events:
+            yield event
     turn.llm_ms += elapsed_ms(round_started)
 
 
@@ -230,27 +233,32 @@ async def _one_round(
     turn: Turn,
     messages: list[dict],
     specs: list[dict] | None,
-) -> AsyncIterator[ChatEvent]:
+) -> AsyncGenerator[ChatEvent]:
     """跑一轮模型；推理内容实时进轨迹，正文一律直接流出去。"""
     reasoning: list[str] = []
     last_flush = 0.0
+    round_start = len(turn.reply.parts)
 
-    async for kind, payload in providers.stream_chat_with_tools(messages, specs):
-        if kind == "reasoning":
-            reasoning.append(str(payload))
-            now = time.perf_counter()
-            if (now - last_flush) * 1000 >= TRACE_FLUSH_MS:
-                last_flush = now
-                _set_reasoning(turn.trace, reasoning)
-                yield ChatEvent("trace", turn.trace.payload())
-        elif kind == "content":
-            text = str(payload)
-            turn.reply.parts.append(text)
-            yield ChatEvent("token", {"text": text})
-        elif kind == "tool_calls" and specs:
-            yield ChatEvent("tool_calls", {"calls": payload})
-        elif kind == "usage":
-            _merge_usage(turn.usage, payload)
+    async with aclosing(providers.stream_chat_with_tools(messages, specs)) as events:
+        async for kind, payload in events:
+            if kind == "reasoning":
+                reasoning.append(str(payload))
+                now = time.perf_counter()
+                if (now - last_flush) * 1000 >= TRACE_FLUSH_MS:
+                    last_flush = now
+                    _set_reasoning(turn.trace, reasoning)
+                    yield ChatEvent("trace", turn.trace.payload())
+            elif kind == "content":
+                text = str(payload)
+                turn.reply.parts.append(text)
+                yield ChatEvent("token", {"text": text})
+            elif kind == "tool_calls" and specs:
+                yield ChatEvent("tool_calls", {"calls": payload})
+            elif kind == "discard_draft":
+                del turn.reply.parts[round_start:]
+                yield ChatEvent("retract", {})
+            elif kind == "usage":
+                _merge_usage(turn.usage, payload)
 
     if reasoning:
         _set_reasoning(turn.trace, reasoning)
@@ -267,7 +275,7 @@ async def _run_tools(
         name = call["function"]["name"]
         raw_args = call["function"]["arguments"]
         label, step_key = tool_trace.step_label(name, raw_args)
-        args = _args_label(raw_args)
+        args = tool_trace.args_label(raw_args)
         # 先推一条"执行中"，工具一结束再推最终耗时：前端能看到这一步正在进行
         step = turn.trace.add("tool", label, f"{args}\n正在执行…", running=True, name=step_key)
         yield ChatEvent("trace", turn.trace.payload())
@@ -275,7 +283,8 @@ async def _run_tools(
         started = time.perf_counter()
         call_id = str(call.get("id") or "tool")
         budget = tool_context.remaining_tokens(messages)
-        outcome = await tool_context.run(turn, available.get(name), raw_args, call_id, budget)
+        tool = available.get(name) if call.get("schema_loaded", True) else None
+        outcome = await tool_context.run(turn, tool, raw_args, call_id, budget)
         step.detail = f"{args}\n{outcome.summary}"
         duration = elapsed_ms(started)
         step.finish(duration)
@@ -285,14 +294,6 @@ async def _run_tools(
         if outcome.is_success and name in {"web_search", "read_url"}:
             turn.decision.intent = "web"
         yield ChatEvent("trace", turn.trace.payload())
-
-
-def _args_label(raw: str) -> str:
-    try:
-        args = json.loads(raw or "{}")
-    except json.JSONDecodeError:
-        return raw[:200]
-    return "，".join(f"{key}={value}" for key, value in args.items())[:200]
 
 
 def _assistant_turn(content: str, calls: list[dict]) -> dict:

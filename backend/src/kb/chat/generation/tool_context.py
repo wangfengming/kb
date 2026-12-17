@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -46,6 +47,11 @@ class _Checkpoint:
 def remaining_tokens(messages: list[dict]) -> int:
     """按消息正文估算工具剩余空间，为最终回答保留输出预算。"""
     used = sum(estimate_tokens(str(item.get("content") or "")) for item in messages)
+    used += sum(
+        estimate_tokens(json.dumps(item["tools"], ensure_ascii=False))
+        for item in messages
+        if item.get("type") == "tool_search_output"
+    )
     return settings.context_hard_ceiling_tokens - used - settings.context_target_tokens
 
 

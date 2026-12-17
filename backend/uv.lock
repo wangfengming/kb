@@ -1311,12 +1311,14 @@ name = "kb"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "anyio" },
     { name = "arq" },
     { name = "asyncpg" },
     { name = "fastapi" },
     { name = "httpx" },
     { name = "langchain-deepseek" },
     { name = "langfuse" },
+    { name = "openai" },
     { name = "openpyxl" },
     { name = "pgvector" },
     { name = "pydantic-settings" },
@@ -1350,6 +1352,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "anyio", specifier = ">=4" },
     { name = "arq", specifier = ">=0.26" },
     { name = "asyncpg", specifier = ">=0.30" },
     { name = "docling", marker = "extra == 'heavy'", specifier = ">=2.15" },
@@ -1359,6 +1362,7 @@ requires-dist = [
     { name = "langfuse", specifier = ">=5" },
     { name = "onnxruntime", marker = "extra == 'heavy'", specifier = ">=1.20" },
     { name = "onnxruntime", marker = "extra == 'ocr'", specifier = ">=1.20" },
+    { name = "openai", specifier = ">=2.45" },
     { name = "openpyxl", specifier = ">=3.1" },
     { name = "pgvector", specifier = ">=0.4" },
     { name = "pydantic-settings", specifier = ">=2.6" },

@@ -164,6 +164,8 @@ class Settings(BaseSettings):
     # 生成与摘要的整次请求超时；流式下也用来兜住长时间无分片
     llm_request_timeout_s: float = 60.0
     llm_base_url: str = "https://api.deepseek.com"
+    # 兼容网关可能只支持 Chat Completions。
+    llm_deferred_tools: bool | None = None
     deepseek_api_key: str = ""
 
     web_search_enabled: bool = False

@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Callable, Iterator, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator, Sequence
+from contextlib import aclosing
 from functools import cache
 from typing import Any, cast
+from urllib.parse import urlsplit
 
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
 from langchain_core.language_models import BaseChatModel, LanguageModelInput
@@ -26,6 +28,7 @@ from kb.common import observability
 from kb.common.config import settings
 from kb.common.errors import ProviderError
 from kb.common.utils.messages import text_of
+from kb.providers import responses
 
 STUB_REPLY = (
     "【stub 模型】本地链路已通，检索结果见右侧引用。\n\n"
@@ -263,17 +266,46 @@ async def stream_chat_with_tools(
     tools: list[dict] | None = None,
     model: str | None = None,
     temperature: float | None = None,
-) -> AsyncIterator[tuple[str, object]]:
-    """流式调用模型并产出事件：reasoning / content / tool_calls / usage。
+) -> AsyncGenerator[tuple[str, object]]:
+    """流式生成正文和工具事件。Flash 通过 Responses 在消息尾部加载工具。
 
     tools=None 时模型只能回答，不能再调工具，用于强制收敛。
     temperature 显式传入时覆盖全局生成温度；评测传 0 保证重复跑可比。
     """
-    chat = chat_model(
-        model or settings.llm_model,
-        temperature=settings.llm_temperature if temperature is None else temperature,
-        timeout=settings.llm_request_timeout_s,
-    )
+    model = model or settings.llm_model
+    temperature = settings.llm_temperature if temperature is None else temperature
+    chat = chat_model(model, temperature=temperature, timeout=settings.llm_request_timeout_s)
+    if _uses_responses(model) and isinstance(chat, _DeepSeekChat):
+        try:
+            async with aclosing(
+                responses.stream(chat.root_async_client, model, temperature, messages, tools)
+            ) as events:
+                async for event in events:
+                    yield event
+        except ProviderError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 统一转成可展示的 ProviderError
+            raise ProviderError(error_message(exc)) from exc
+        return
+
+    async with aclosing(_stream_chat_completions(chat, messages, tools)) as events:
+        async for event in events:
+            yield event
+
+
+def _uses_responses(model: str) -> bool:
+    if model != "deepseek-flash":
+        return False
+    enabled = settings.llm_deferred_tools
+    if enabled is not None:
+        return enabled
+    return urlsplit(settings.llm_base_url).hostname == "api.deepseek.com"
+
+
+async def _stream_chat_completions(
+    chat: BaseChatModel, messages: list[dict], tools: list[dict] | None
+) -> AsyncGenerator[tuple[str, object]]:
+    """供本地 stub 和其他模型沿用 Chat Completions 工具绑定。"""
     bound = chat.bind_tools(tools) if tools else chat
     accumulated: AIMessageChunk | None = None
 

@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
 
 from kb import providers
 from kb.chat.db import continuation as continuation_db
@@ -15,14 +16,14 @@ from kb.chat.generation import agent, citation_check
 from kb.chat.generation import context as context_service
 from kb.chat.generation.evidence import Citations
 from kb.chat.service import usage as usage_service
-from kb.chat.service.persist import persist_continuation
+from kb.chat.service.persist import persist_continuation, persist_usage
 from kb.chat.utils import ChatEvent, ChatRequest, Decision, Trace, elapsed_ms, meta_payload
 from kb.common import observability
 
 log = logging.getLogger(__name__)
 
 
-async def stream(request: ChatRequest) -> AsyncIterator[ChatEvent]:
+async def stream(request: ChatRequest) -> AsyncGenerator[ChatEvent]:
     """续写被停止的回答：不重跑意图与检索，只把缺的那一段生成完。"""
     conv_id = request.conversation_id
     assert conv_id is not None
@@ -60,15 +61,18 @@ async def stream(request: ChatRequest) -> AsyncIterator[ChatEvent]:
         allow_tools=False,
         history_tokens=context_service.history_token_budget(summary),
         conversation_summary=summary,
+        conv_id=conv_id,
     )
-    yield ChatEvent("meta", meta_payload(decision, citations))
     # 进入落库之后不再补写「已停止」：取消恰好落在写入中间时，宁可少一条也不能写重
     settled = False
     try:
-        async for event in agent.stream_continuation(turn, str(answer["content"])):
-            yield event
+        yield ChatEvent("meta", meta_payload(decision, citations))
+        async with aclosing(agent.stream_continuation(turn, str(answer["content"]))) as events:
+            async for event in events:
+                yield event
         delta = "".join(turn.reply.parts)
         if not delta.strip():
+            persist_usage(conv_id, turn.usage)
             yield ChatEvent("error", {"message": "没有生成新内容，请重试"})
             return
         content = str(answer["content"]) + delta
@@ -86,6 +90,7 @@ async def stream(request: ChatRequest) -> AsyncIterator[ChatEvent]:
             finished=True,
         )
         if not written:
+            persist_usage(conv_id, turn.usage)
             yield ChatEvent("error", {"message": "这条回答已经被继续过，请刷新后查看"})
             return
         span.update(output={"answer": content[:2000]})
@@ -107,9 +112,11 @@ async def stream(request: ChatRequest) -> AsyncIterator[ChatEvent]:
             },
         )
     except providers.ProviderError as exc:
+        if not settled:
+            persist_usage(conv_id, turn.usage)
         span.update(level="ERROR", status_message=str(exc))
         yield ChatEvent("error", {"message": str(exc)})
-    except asyncio.CancelledError:
+    except (asyncio.CancelledError, GeneratorExit):
         # 客户端断开：已经续出来的那段不能白丢，写库交给独立任务，stopped 保持 true
         if not settled:
             persist_continuation(

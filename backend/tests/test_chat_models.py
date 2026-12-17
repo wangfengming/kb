@@ -282,3 +282,21 @@ def test_flash_request_keeps_thinking_disabled(monkeypatch):
         assert payload["extra_body"] == {"thinking": {"type": "disabled"}}
     finally:
         asyncio.run(llm.close_models())
+
+
+@pytest.mark.parametrize(
+    ("url", "override", "expected"),
+    [
+        ("https://api.deepseek.com/v1", None, True),
+        ("https://proxy.example", None, False),
+        ("https://proxy.example", True, True),
+        ("https://api.deepseek.com", False, False),
+    ],
+)
+def test_deferred_tools_mode_keeps_chat_completions_gateways_compatible(
+    monkeypatch, url, override, expected
+):
+    monkeypatch.setattr(settings, "llm_base_url", url)
+    monkeypatch.setattr(settings, "llm_deferred_tools", override)
+    assert llm._uses_responses("deepseek-flash") is expected
+    assert llm._uses_responses("deepseek-v4-pro") is False

@@ -9,6 +9,7 @@ import asyncio
 import logging
 import time
 from collections.abc import AsyncGenerator
+from contextlib import aclosing
 
 from kb import providers
 from kb.chat.db import conversations as conversations_db
@@ -26,7 +27,7 @@ from kb.chat.service.decisions import (
     _decision_from_intent,
     _rule_decision,
 )
-from kb.chat.service.persist import persist_stopped, persist_turn
+from kb.chat.service.persist import persist_stopped, persist_turn, persist_usage, set_rewritten
 from kb.chat.utils import (
     GREETING,
     ChatEvent,
@@ -60,8 +61,9 @@ async def stream_reply(
     提问保留，可以重新回答或编辑重发。
     """
     if request.continue_message_id is not None:
-        async for event in continuation.stream(request):
-            yield event
+        async with aclosing(continuation.stream(request)) as events:
+            async for event in events:
+                yield event
         return
 
     started = time.perf_counter()
@@ -123,11 +125,14 @@ async def stream_reply(
         input={"message": request.message, "doc_ids": request.doc_ids},
     )
 
+    intent_usage: dict = {}
+    turn: agent.Turn | None = None
+    # 进入落库后不再重复记账或补写 stopped。
+    settled = False
     try:
         decision = _rule_decision(request.message, request.web_mode)
         question = request.message
         result = None
-        intent_usage: dict = {}
 
         if decision is None:
             intent_step = trace.add("thinking", "判断意图", "正在识别问题类型…", running=True)
@@ -170,7 +175,7 @@ async def stream_reply(
             # 前端把这条提问的本地 id 换成库里的 id，编辑重发才有稳定标识
             yield ChatEvent("user", {"message_id": user_message_id})
         if question != request.message:
-            await _set_rewritten(user_message_id, question)
+            await set_rewritten(user_message_id, question)
         memory_task = None
         if (
             not is_evaluation
@@ -199,62 +204,63 @@ async def stream_reply(
             summary_upto=summary_upto,
             memory_block=memory_block,
         )
-        # 进入落库之后不再补写「已停止」：取消刚好落在写入中间时，宁可少一条也不能写重
-        settled = False
-        try:
-            async for event in agent.stream(turn):
+        async with aclosing(agent.stream(turn)) as events:
+            async for event in events:
                 yield event
-            content = "".join(turn.reply.parts)
-            if not content.strip():
-                raise providers.ProviderError("模型没有生成有效回答，请重试")
-            timings["llm_ms"] = turn.llm_ms
-            timings["retrieval_ms"] = turn.retrieval_ms
-            trace.add("thinking", "生成回答", None, turn.llm_ms)
+        content = "".join(turn.reply.parts)
+        if not content.strip():
+            raise providers.ProviderError("模型没有生成有效回答，请重试")
+        timings["llm_ms"] = turn.llm_ms
+        timings["retrieval_ms"] = turn.retrieval_ms
+        trace.add("thinking", "生成回答", None, turn.llm_ms)
 
-            # 工具结果在生成过程中才确定，收尾时再补一次 meta，前端引用面板才是全的
-            yield ChatEvent("meta", meta_payload(decision, citations))
-            citation_check.note(turn.trace, content, len(turn.citations.items))
-            _settle_memory(memory_task, trace)
-            turn_usage = usage_service.merge_usage(intent_usage, turn.usage)
-            settled = True
-            span.update(
-                metadata=_span_metadata(request, decision.intent),
-                output={"answer": content[:2000]},
-            )
-            await persist_turn(
-                conv_id, decision, citations, content, trace, started, timings, turn_usage
-            )
-            if superseded is not None:
-                await db.delete_message(superseded)
-            yield ChatEvent("trace", trace.payload())
-            # 用量是增强信息：读失败不能把已经生成的回答变成一次错误
-            try:
-                snapshot = await usage_service.snapshot(conv_id)
-                if snapshot is not None:
-                    yield ChatEvent("usage", snapshot)
-            except Exception as exc:  # noqa: BLE001 - 记账失败不影响本轮回答
-                log.warning("会话用量读取失败：%s", exc)
-            generated_title = (
-                title_service.finished_title(title_task) if title_task is not None else None
-            )
-            if generated_title:
-                yield ChatEvent("title", {"conversation_id": conv_id, "title": generated_title})
-            yield ChatEvent("done", {"conversation_id": conv_id, "content": content})
-            # done 之后最多再等一小段：起名比回答慢时补推一次，侧栏不必等用户刷新
-            if title_task is not None and not generated_title:
-                late_title = await title_service.late_title(title_task)
-                if late_title:
-                    yield ChatEvent("title", {"conversation_id": conv_id, "title": late_title})
-        except asyncio.CancelledError:
-            # 客户端断开：已流出去的内容不能白丢。这里不能 await——所在取消域会立刻再抛，
-            # 写库交给独立任务；一个字都没流出去就不写，留提问让用户重试。
-            if not settled and not is_evaluation:
+        # 工具结果在生成过程中才确定，收尾时再补一次 meta，前端引用面板才是全的
+        yield ChatEvent("meta", meta_payload(decision, citations))
+        citation_check.note(turn.trace, content, len(turn.citations.items))
+        _settle_memory(memory_task, trace)
+        turn_usage = usage_service.merge_usage(intent_usage, turn.usage)
+        settled = True
+        span.update(
+            metadata=_span_metadata(request, decision.intent),
+            output={"answer": content[:2000]},
+        )
+        await persist_turn(
+            conv_id, decision, citations, content, trace, started, timings, turn_usage
+        )
+        if superseded is not None:
+            await db.delete_message(superseded)
+        yield ChatEvent("trace", trace.payload())
+        # 用量是增强信息：读失败不能把已经生成的回答变成一次错误
+        try:
+            snapshot = await usage_service.snapshot(conv_id)
+            if snapshot is not None:
+                yield ChatEvent("usage", snapshot)
+        except Exception as exc:  # noqa: BLE001 - 记账失败不影响本轮回答
+            log.warning("会话用量读取失败：%s", exc)
+        generated_title = (
+            title_service.finished_title(title_task) if title_task is not None else None
+        )
+        if generated_title:
+            yield ChatEvent("title", {"conversation_id": conv_id, "title": generated_title})
+        yield ChatEvent("done", {"conversation_id": conv_id, "content": content})
+        # done 之后最多再等一小段：起名比回答慢时补推一次，侧栏不必等用户刷新
+        if title_task is not None and not generated_title:
+            late_title = await title_service.late_title(title_task)
+            if late_title:
+                yield ChatEvent("title", {"conversation_id": conv_id, "title": late_title})
+    except (asyncio.CancelledError, GeneratorExit):
+        if not settled and not is_evaluation:
+            if turn is None:
+                persist_usage(conv_id, intent_usage)
+            else:
                 timings["retrieval_ms"] = turn.retrieval_ms
-                persist_stopped(
-                    conv_id, decision, citations, turn, trace, started, timings, intent_usage
-                )
-            raise
+                timings["llm_ms"] = turn.llm_ms
+                persist_stopped(turn, started, timings, intent_usage)
+        raise
     except providers.ProviderError as exc:
+        if not settled and not is_evaluation:
+            usage = usage_service.merge_usage(intent_usage, turn.usage if turn else None)
+            persist_usage(conv_id, usage)
         span.update(level="ERROR", status_message=str(exc))
         yield ChatEvent("error", {"message": str(exc)})
     finally:
@@ -268,16 +274,6 @@ def _span_metadata(request: ChatRequest, route: str) -> dict:
         "edit": getattr(request, "edit_message_id", None) is not None,
         "route": route,
     }
-
-
-async def _set_rewritten(message_id: int | None, question: str) -> None:
-    """补记检索用的独立问题；调试字段写失败不影响回答。"""
-    if message_id is None:
-        return
-    try:
-        await db.set_rewritten_query(message_id, question)
-    except Exception as exc:  # noqa: BLE001 - 调试字段，不能阻断主流程
-        log.warning("独立问题落库失败：%s", exc)
 
 
 async def _recall_memories(

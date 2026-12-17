@@ -203,9 +203,12 @@ def open_span(
     metadata: dict[str, Any] | None = None,
     input: Any | None = None,
     trace_name: str = "",
+    as_type: Literal["span", "generation"] = "span",
 ) -> SpanHandle:
     """手动开一个根 span；调用方必须在 finally 里 close。"""
-    span_cm = _span_cm(name, session_id, tags, metadata, input=input, trace_name=trace_name)
+    span_cm = _span_cm(
+        name, session_id, tags, metadata, input=input, trace_name=trace_name, as_type=as_type
+    )
     if span_cm is None:
         return SpanHandle(None, None)
     try:
@@ -223,6 +226,7 @@ def _span_cm(
     *,
     input: Any | None = None,
     trace_name: str = "",
+    as_type: Literal["span", "generation"] = "span",
 ) -> AbstractContextManager[Any] | None:
     current = client()
     if current is None:
@@ -232,7 +236,7 @@ def _span_cm(
             stack.enter_context(_attributes(session_id, tags, trace_name))
             span = stack.enter_context(
                 current.start_as_current_observation(
-                    as_type="span", name=name, metadata=metadata, input=input
+                    as_type=as_type, name=name, metadata=metadata, input=input
                 )
             )
             # pop_all 把已进入的上下文交给 _SpanScope，异常时由 with 自己回收

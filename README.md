@@ -139,7 +139,7 @@ flowchart TD
 
 ### 主 Agent Loop
 
-一轮问答先准备历史和工具，再进入生成循环。
+一轮问答先准备历史并确定本轮允许使用的工具，再进入生成循环。
 
 ```mermaid
 ---
@@ -154,20 +154,26 @@ flowchart TD
     History -->|压缩失败| Error["提示失败，结束本轮"]
     History -->|就绪| Recent["读取近期对话"]
     Recent --> Intent["识别意图"]
-    Intent --> Route["配置可用工具"]
+    Intent --> Route["确定本轮授权工具"]
     Route --> Context["拼装首轮上下文"]
     Context --> Model["调用生成模型"]
     Model -->|读取模型流| Stream["流式发送正文（如有）"]
     Stream -->|有推理输出| StreamTrace["推送轨迹更新"]
-    Stream -->|模型流结束| Calls{"模型请求调用工具？"}
-    Calls -->|否| Keep["保留已发送的正文"]
+    Stream -->|模型流结束| Calls{"模型返回什么？"}
+    Stream -->|失败或截断| ModelError["补记已返回的用量<br/>提示重试"]
+    Calls -->|作答完成| Keep["保留已发送的正文"]
     Keep --> Sources["补发引用信息"]
     Sources --> Review["检查引用编号"]
     Review --> Save["保存回答与轨迹"]
     Save --> Trace["发送最终轨迹"]
     Trace --> Extra["按需发送用量与标题"]
     Extra --> Done["发送 done"]
-    Calls -->|是| Retract["撤回本步正文（如有）"]
+    Calls -->|发现工具| LoadTools["追加匹配的授权工具定义"]
+    LoadTools --> Draft{"已发出临时正文？"}
+    Draft -->|是| RetractDraft["撤回临时正文"]
+    Draft -->|否| Model
+    RetractDraft -->|再次请求模型| Model
+    Calls -->|调用工具| Retract["撤回本步正文（如有）"]
     Retract --> Tool["依次执行工具"]
     Tool --> KB["查知识库<br/>或读文档"]
     Tool --> SearchHistory["检索历史会话"]
@@ -179,7 +185,7 @@ flowchart TD
     Check -->|进入下一步| Model
 
     ContextNote["Python 召回已有记忆<br/>意图模型判断是否拆题"] -.-> Context
-    ModelNote["最后一步收回工具"] -.-> Model
+    ModelNote["最后一步只作答"] -.-> Model
     classDef note fill:#fff8e6,stroke:#9a7639,color:#332812,stroke-dasharray:4 3
     class ContextNote,ModelNote note
 ```
@@ -199,19 +205,24 @@ flowchart TD
 
 #### 工具循环
 
+使用官方地址时，DeepSeek Flash 默认通过 Responses API 流式生成。请求起初只声明 `tool_search`，本轮授权的候选工具名
+放在历史之后。模型需要某个工具时，服务端把匹配的完整定义追加到对话尾部，并在后续请求中重放加载记录。
+每个定义在本轮只加载一次。每次发现会增加一次模型往返，发现次数独立限额。
+设置 `LLM_DEFERRED_TOOLS=false` 时，生成请求直接绑定本轮的工具定义。
+
 - `search_knowledge` 混合检索知识库切片，`read_document` 读取文档正文或定位相关片段。
 - `search_history` 按关键词找本会话已纳入摘要的原文或其他会话的消息，结果作为回答上下文。
 - `web_search` 搜索公开网页，`read_url` 读取指定链接。网页和文档证据在同一轮统一编号。
 
 如果模型这一步先输出正文、随后请求工具，服务端发送 `retract` 撤回本步正文，并在「模型说明」轨迹记录其开头。
 每个工具依次执行，结果按预算裁剪后用调用 ID 回填，失败也会回填错误说明。
-同一步工具全部完成后检查证据，按需提示补查或说明缺口。普通问答默认最多调用生成模型 4 次，
-多跳问答默认 5 次，最后一步收回工具。
+同一步工具全部完成后检查证据，按需提示补查或说明缺口。普通问答默认最多 4 个生成步骤，
+多跳问答默认 5 个。最后一步只作答。Responses 路径优先追加收敛提示，模型仍请求工具时禁用工具重试。
 
 #### 正文与轨迹
 
 - **正文**是回答区里的文字。模型一输出正文，服务端就通过 `token` 事件发送文字片段，前端边收边显示。
-  服务端读完本步模型流后才判断有没有工具调用，此时本步的正文片段已经全部发出。前端会合批刷新文字，收到 `done` 后用完整正文定稿。
+  服务端读完本次模型流后才判断是否需要发现或调用工具，此时本次的正文片段已经全部发出。前端会合批刷新文字，收到 `done` 后用完整正文定稿。
 - **轨迹**是回答上方可展开的「思考中」「已思考」或「已调用工具」面板里的步骤记录。它可以显示意图识别、
   模型返回的推理、工具调用及其结果摘要，还会标明正在执行的步骤和已完成步骤的耗时。
   `trace` 事件随这些步骤推进持续更新，也会在回答保存后推送最终版本。
@@ -225,7 +236,7 @@ flowchart TD
 最终轨迹发出后，服务端按需推送 `usage` 和已生成的 `title`，再发携带完整回答的 `done`，前端据此定稿。
 首问起名和符合条件的记忆抽取可以与回答并发，迟到的标题还可能在 `done` 后补发。
 
-相关实现见 [问答编排](backend/src/kb/chat/service/chat.py#L54) 和 [生成循环](backend/src/kb/chat/generation/agent.py#L91)。
+相关实现见 [问答编排](backend/src/kb/chat/service/chat.py#L55) 和 [生成循环](backend/src/kb/chat/generation/agent.py#L93)。
 
 ### 问答意图与工具路由
 
@@ -249,7 +260,7 @@ flowchart TD
     Policy -->|否| KB
 ```
 
-意图模型判为外部信息时，本轮允许联网且知识库联网补查已关闭，才直接走联网。各路由向生成模型提供的工具如下。
+意图模型判为外部信息时，本轮允许联网且知识库联网补查已关闭，才直接走联网。各路由的授权候选工具如下。
 
 - **对话模式**可查历史会话。
 - **知识库模式**可检索切片、读取文档和查历史。本轮允许联网且启用知识库联网补查时，还可搜索网页。
@@ -328,8 +339,8 @@ flowchart TD
 
 ### 停止生成与续写
 
-断开时，服务端只在已生成正文且尚未进入落库的情况下启动后台补写。续写提交时会再次检查原消息的
-「已停止」状态；如果另一条请求已经完成续写，本次提交会提示刷新。
+断开时，服务端关闭上游模型流。尚未进入落库时，有可见正文就后台补写半截回答和用量，否则只补记已返回的用量。
+续写提交时会再次检查原消息的「已停止」状态。如果另一条请求已经完成续写，本次提交会提示刷新。
 
 ```mermaid
 ---
@@ -340,7 +351,12 @@ config:
     padding: 10
 ---
 flowchart TD
-    Stop["停止生成，断开 SSE"] --> Partial["按条件补写半截回答"]
+    Stop["停止生成，断开 SSE"] --> Close["关闭上游模型流"]
+    Close --> Pending{"尚未进入落库？"}
+    Pending -->|否| End["结束请求"]
+    Pending -->|是| Visible{"已有可见正文？"}
+    Visible -->|是| Partial["后台补写半截回答和用量"]
+    Visible -->|否| UsageOnly["仅补记已返回的用量"]
     Continue["点击继续生成"] --> Valid{"存在可续写的末条回答？"}
     Partial -.->|保存后可加载| Continue
     Valid -->|否| Error["提示当前回答无法继续"]
@@ -349,7 +365,8 @@ flowchart TD
     Write -->|是| Done["追加正文，清除停止标记"]
     Write -->|否| Refresh["提示刷新后查看"]
     Stream -->|有新增正文，落库前停止| Stopped["后台追加，保留停止标记"]
-    Stream -->|正常结束但无新增正文| Empty["提示重试"]
+    Stream -->|停止且无新增正文| UsageOnly
+    Stream -->|失败、截断或无新增正文| Empty["补记已返回的用量<br/>提示重试"]
 ```
 
 ### 侧栏会话搜索
@@ -504,6 +521,7 @@ backend/
       rerank.py         百炼 rerank
       web.py            联网搜索与域名白名单
       llm.py            DeepSeek 构造、流式事件与 token 用量
+      responses.py      Responses 流式适配与工具定义按需加载
     common/
       api.py            健康检查
       config.py

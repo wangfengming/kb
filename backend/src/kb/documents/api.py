@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Annotated
 
 from arq.connections import ArqRedis
-from fastapi import APIRouter, File, Request, Response, UploadFile, status
+from fastapi import APIRouter, File, Query, Request, Response, UploadFile, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
@@ -134,7 +134,11 @@ async def delete_document(doc_id: str) -> Response:
 
 
 @router.get("/{doc_id}/chunks")
-async def list_chunks(doc_id: str, limit: int = 20, offset: int = 0) -> list[dict]:
+async def list_chunks(
+    doc_id: str,
+    limit: Annotated[int, Query(ge=0)] = 20,
+    offset: Annotated[int, Query(ge=0, le=2_147_483_647)] = 0,
+) -> list[dict]:
     """分页查看切片，用于调试与引用回溯。"""
     return await service.list_chunks(doc_id, limit, offset)
 

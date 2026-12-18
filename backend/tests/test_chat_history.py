@@ -248,24 +248,25 @@ def test_search_conversations_dedupes_by_conversation(monkeypatch):
     assert fields["post_tags"] == ["\u0002"]
 
 
-def test_remove_messages_targets_deleted_ids_without_refresh(monkeypatch):
+def test_remove_messages_targets_deleted_ids_and_includes_unseen_writes(monkeypatch):
     calls: list[dict] = []
 
-    async def fake_delete(index, query, *, refresh=True):
-        calls.append({"index": index, "query": query, "refresh": refresh})
+    async def fake_delete(index, query, *, include_unrefreshed=False):
+        calls.append({"index": index, "query": query, "include_unrefreshed": include_unrefreshed})
 
     monkeypatch.setattr(message_index.es, "delete_by_query", fake_delete)
 
     asyncio.run(message_index.remove_messages([42, 43]))
 
-    assert calls[0]["refresh"] is False
+    assert calls[0]["include_unrefreshed"] is True
     assert calls[0]["query"] == {"terms": {"message_id": [42, 43]}}
 
 
 def test_remove_message_targets_single_id(monkeypatch):
     calls: list[dict] = []
 
-    async def fake_delete(index, query, *, refresh=True):
+    async def fake_delete(index, query, *, include_unrefreshed=False):
+        assert include_unrefreshed
         calls.append({"query": query})
 
     monkeypatch.setattr(message_index.es, "delete_by_query", fake_delete)

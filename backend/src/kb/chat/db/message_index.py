@@ -292,7 +292,11 @@ async def remove_conversation(conv_id: str) -> None:
     """
     try:
         await asyncio.wait_for(
-            es.delete_by_query(settings.es_message_index, {"term": {"conversation_id": conv_id}}),
+            es.delete_by_query(
+                settings.es_message_index,
+                {"term": {"conversation_id": conv_id}},
+                include_unrefreshed=True,
+            ),
             timeout=settings.es_index_timeout_s,
         )
     except Exception as exc:  # noqa: BLE001 - 残留由回表过滤与启动对账兜底
@@ -306,7 +310,7 @@ async def remove_messages(message_ids: list[int]) -> None:
     query = {"terms": {"message_id": message_ids}}
     try:
         await asyncio.wait_for(
-            es.delete_by_query(settings.es_message_index, query, refresh=False),
+            es.delete_by_query(settings.es_message_index, query, include_unrefreshed=True),
             timeout=settings.es_index_timeout_s,
         )
     except Exception as exc:  # noqa: BLE001 - 索引是派生数据，不能因为清理失败让编辑失败
@@ -318,7 +322,9 @@ async def remove_message(message_id: int) -> None:
     try:
         await asyncio.wait_for(
             es.delete_by_query(
-                settings.es_message_index, {"term": {"message_id": message_id}}, refresh=False
+                settings.es_message_index,
+                {"term": {"message_id": message_id}},
+                include_unrefreshed=True,
             ),
             timeout=settings.es_index_timeout_s,
         )

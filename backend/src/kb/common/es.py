@@ -152,13 +152,23 @@ async def bulk_docs(
         raise RuntimeError(f"ES 批量写入失败 {failed} 条（共 {len(docs)} 条）")
 
 
-async def delete_by_query(index: str, query: dict, *, refresh: bool = True) -> None:
+async def delete_by_query(
+    index: str, query: dict, *, refresh: bool = True, include_unrefreshed: bool = False
+) -> None:
     """按查询删文档；默认立即刷新。索引不存在时视为已清空。
 
     清理派生数据的旧条目（编辑重发丢掉的那几轮）可以关掉刷新：紧接着还会写入新条目，
     没有读方要求此刻可见，而每次强制刷新都是一次段合并开销。
     """
     client = await get_client()
+    if include_unrefreshed:
+        # 删除查询只看可搜索快照，先让尚未刷新的写入可见。
+        visible = await request(
+            client, "POST", f"/{index}/_refresh", timeout=settings.es_write_timeout_s
+        )
+        if visible.status_code == 404:
+            return
+        visible.raise_for_status()
     resp = await request(
         client,
         "POST",

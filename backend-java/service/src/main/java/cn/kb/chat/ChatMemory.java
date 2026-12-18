@@ -47,7 +47,7 @@ public class ChatMemory {
 
     private String embed(String question) {
         try {
-            return models.embed(List.of(question.strip()), "query").get(0);
+            return models.embedForMemoryRecall(question.strip());
         } catch (RuntimeException error) {
             LOG.warn("记忆向量不可用 类型={}", error.getClass().getSimpleName());
             return null;

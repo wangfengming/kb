@@ -137,6 +137,23 @@ def test_stream_adapter_maps_chunks_to_content_events(monkeypatch):
     assert set(kinds) == {"content"}
 
 
+@pytest.mark.parametrize("reason", ["length", "content_filter"])
+def test_stream_adapter_rejects_incomplete_completions(reason):
+    class IncompleteChat:
+        async def astream(self, *_args, **_kwargs):
+            yield AIMessageChunk(content="只有半截的回答")
+            yield AIMessageChunk(content="", response_metadata={"finish_reason": reason})
+
+    async def collect() -> None:
+        async for _ in llm._stream_chat_completions(
+            IncompleteChat(), [{"role": "user", "content": "问题"}], None
+        ):
+            pass
+
+    with pytest.raises(ProviderError, match="模型回答未生成完整"):
+        asyncio.run(collect())
+
+
 def test_deepseek_chunk_keeps_raw_usage_for_cache_stats():
     """依赖私有方法：升级 langchain-openai 后缓存统计会静默丢失，所以钉住。"""
     model = llm._DeepSeekChat(model_name="deepseek-flash", api_key=SecretStr("sk-test"))

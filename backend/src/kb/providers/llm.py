@@ -320,6 +320,11 @@ async def _stream_chat_completions(
     except Exception as exc:  # noqa: BLE001 - 统一转成可展示的 ProviderError
         raise ProviderError(error_message(exc)) from exc
 
+    if accumulated is not None and accumulated.response_metadata.get("finish_reason") in {
+        "length",
+        "content_filter",
+    }:
+        raise ProviderError("模型回答未生成完整，请重试")
     calls = tool_calls_of(accumulated) if accumulated is not None else []
     if calls:
         yield "tool_calls", calls

@@ -150,7 +150,9 @@ async def _eval_answer(case: EvalCase) -> CaseResult:
         return CaseResult(question=case.question)
     started = time.perf_counter()
     evidence, citations = await _case_evidence(case)
-    answer, usage = await _answer_once(case.question, evidence)
+    answer, usage = await _answer_once(
+        case.question, evidence, unnumbered_evidence=case.evidence is not None
+    )
     return CaseResult(
         question=case.question,
         answer_ok=answer_check(case.must_include, case.must_not_include, answer),
@@ -222,7 +224,9 @@ def _citations_ok(answer: str, total: int, *, require_citation: bool = True) -> 
     return None if not total else True
 
 
-async def _answer_once(question: str, evidence: str) -> tuple[str, dict]:
+async def _answer_once(
+    question: str, evidence: str, *, unnumbered_evidence: bool = False
+) -> tuple[str, dict]:
     """固定温度 0 生成一次回答；返回正文与 usage。"""
     parts: list[str] = []
     usage: dict = {}
@@ -234,6 +238,13 @@ async def _answer_once(question: str, evidence: str) -> tuple[str, dict]:
     # 与 agent 最后一步同一句约束，而且必须放在证据之后：放前面时模型仍会按
     # mode_hint 去调工具，把工具调用标记当成正文吐出来
     messages.append({"role": "system", "content": NO_TOOL_HINT})
+    if unnumbered_evidence:
+        messages.append(
+            {
+                "role": "system",
+                "content": "本轮证据没有引用编号。可说明依据来自给定资料，不要添加数字引用。",
+            }
+        )
     async for kind, payload in providers.stream_chat_with_tools(messages, temperature=0):
         if kind == "content":
             parts.append(str(payload))

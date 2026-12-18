@@ -9,6 +9,8 @@
   },
   "scripts": {
     "dev": "vite",
+    "dev:python": "vite --mode python",
+    "dev:spring": "vite --mode spring",
     "build": "pnpm typecheck && vite build",
     "preview": "vite preview",
     "lint": "eslint .",

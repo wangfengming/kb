@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.kb.memory.MemoryMapper">
+  <sql id="fields">
+    id, kind, content, origin, is_pinned, use_count, source_conversation_id, last_used_at, created_at, updated_at
+  </sql>
+
+  <select id="list" resultType="cn.kb.memory.MemoryMapper$Row">
+    SELECT <include refid="fields"/>
+    FROM memories ORDER BY is_pinned DESC, coalesce(last_used_at, created_at) DESC LIMIT 200
+  </select>
+
+  <select id="create" resultType="cn.kb.memory.MemoryMapper$Row" affectData="true" flushCache="true" useCache="false">
+    INSERT INTO memories(content, kind, is_pinned, embedding)
+    VALUES (#{content}, #{kind}, #{pinned}, CAST(#{vector} AS halfvec))
+    RETURNING <include refid="fields"/>
+  </select>
+
+  <select id="find" resultType="cn.kb.memory.MemoryMapper$Row">
+    SELECT <include refid="fields"/> FROM memories WHERE id = #{id}
+  </select>
+
+  <select id="patch" resultType="cn.kb.memory.MemoryMapper$Row" affectData="true" flushCache="true" useCache="false">
+    UPDATE memories SET content = coalesce(#{patch.content,jdbcType=VARCHAR}, content),
+      kind = coalesce(#{patch.kind,jdbcType=VARCHAR}, kind),
+      is_pinned = coalesce(#{patch.pinned,jdbcType=BOOLEAN}, is_pinned),
+      embedding = coalesce(CAST(#{patch.vector,jdbcType=VARCHAR} AS halfvec), embedding),
+      origin = CASE WHEN CAST(#{patch.content,jdbcType=VARCHAR} AS text) IS NULL THEN origin ELSE 'manual' END,
+      updated_at = now()
+    WHERE id = #{id}
+    RETURNING <include refid="fields"/>
+  </select>
+
+  <delete id="prune">
+    DELETE FROM memories WHERE id IN (
+      SELECT id FROM memories WHERE NOT is_pinned
+      ORDER BY coalesce(last_used_at, created_at) DESC
+      OFFSET greatest(0, #{maximum} - (SELECT count(*) FROM memories WHERE is_pinned))
+    )
+  </delete>
+
+  <delete id="delete">
+    DELETE FROM memories WHERE id = #{id}
+  </delete>
+
+  <select id="similar" resultType="cn.kb.memory.MemoryRepository$Candidate">
+    SELECT id, kind, content FROM memories WHERE embedding IS NOT NULL
+    ORDER BY embedding &lt;=&gt; CAST(#{vector} AS halfvec) LIMIT 6
+  </select>
+
+  <select id="lockSource" resultType="java.util.UUID">
+    SELECT id FROM conversations WHERE id = #{id} FOR KEY SHARE
+  </select>
+
+  <insert id="insertExtracted">
+    INSERT INTO memories(kind, content, embedding, origin, source_conversation_id)
+    VALUES (#{draft.kind}, #{draft.content}, CAST(#{draft.vector,jdbcType=VARCHAR} AS halfvec),
+      'extracted', #{conversation})
+  </insert>
+
+  <update id="updateExtracted">
+    UPDATE memories SET kind = #{kind}, content = #{content}, embedding = CAST(#{vector,jdbcType=VARCHAR} AS halfvec),
+      origin = 'extracted', updated_at = now() WHERE id = #{target}
+  </update>
+</mapper>

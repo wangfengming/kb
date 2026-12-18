@@ -1,0 +1,90 @@
+[
+  [
+    "human",
+    "最近对话：\n用户：住宿标准是多少\n助手：一线城市 800 元。\n\n用户消息：那华东呢"
+  ],
+  [
+    "ai",
+    "{\"intent\": \"kb\", \"confidence\": 0.94, \"reason\": \"追问内部住宿标准\", \"is_question\": true, \"multi_hop\": false, \"memory_candidate\": false, \"standalone_question\": \"华东区的住宿标准是多少？\"}"
+  ],
+  [
+    "human",
+    "最近对话：无\n\n用户消息：大乘期才有逆袭系统这本小说怎么样？"
+  ],
+  [
+    "ai",
+    "{\"intent\": \"kb\", \"confidence\": 0.9, \"reason\": \"公开作品，先查知识库\", \"is_question\": true, \"multi_hop\": false, \"memory_candidate\": false, \"standalone_question\": \"大乘期才有逆袭系统这本小说怎么样？\"}"
+  ],
+  [
+    "human",
+    "最近对话：无\n\n用户消息：今天北京的天气怎么样"
+  ],
+  [
+    "ai",
+    "{\"intent\": \"web\", \"confidence\": 0.96, \"reason\": \"实时天气\", \"is_question\": true, \"multi_hop\": false, \"memory_candidate\": false, \"standalone_question\": \"今天北京的天气怎么样？\"}"
+  ],
+  [
+    "human",
+    "最近对话：无\n\n用户消息：我转正了吗"
+  ],
+  [
+    "ai",
+    "{\"intent\": \"kb\", \"confidence\": 0.95, \"reason\": \"个人记录\", \"is_question\": true, \"multi_hop\": false, \"memory_candidate\": false, \"standalone_question\": \"我转正了吗\"}"
+  ],
+  [
+    "human",
+    "最近对话：无\n\n用户消息：上季度销售复盘会议纪要说了什么"
+  ],
+  [
+    "ai",
+    "{\"intent\": \"kb\", \"confidence\": 0.93, \"reason\": \"内部会议纪要\", \"is_question\": true, \"multi_hop\": false, \"memory_candidate\": false, \"standalone_question\": \"上季度销售复盘会议纪要说了什么\"}"
+  ],
+  [
+    "human",
+    "最近对话：无\n\n用户消息：我喜欢吃板栗"
+  ],
+  [
+    "ai",
+    "{\"intent\": \"chat\", \"confidence\": 0.9, \"reason\": \"个人偏好陈述\", \"is_question\": false, \"multi_hop\": false, \"memory_candidate\": true, \"standalone_question\": \"我喜欢吃板栗\"}"
+  ],
+  [
+    "human",
+    "最近对话：无\n\n用户消息：公司的差旅制度是什么"
+  ],
+  [
+    "ai",
+    "{\"intent\": \"kb\", \"confidence\": 0.93, \"reason\": \"内部制度\", \"is_question\": true, \"multi_hop\": false, \"memory_candidate\": false, \"standalone_question\": \"公司的差旅制度是什么\"}"
+  ],
+  [
+    "human",
+    "最近对话：无\n\n用户消息：北京和上海的住宿标准分别是多少"
+  ],
+  [
+    "ai",
+    "{\"intent\": \"kb\", \"confidence\": 0.94, \"reason\": \"对比两地的内部标准\", \"is_question\": true, \"multi_hop\": true, \"sub_questions\": [\"北京的住宿标准是多少？\", \"上海的住宿标准是多少？\"], \"memory_candidate\": false, \"standalone_question\": \"北京和上海的住宿标准分别是多少\"}"
+  ],
+  [
+    "human",
+    "最近对话：无\n\n用户消息：以后回答都用表格，公司的差旅制度是什么"
+  ],
+  [
+    "ai",
+    "{\"intent\": \"kb\", \"confidence\": 0.93, \"reason\": \"内部制度，同时带回答偏好\", \"is_question\": true, \"multi_hop\": false, \"memory_candidate\": true, \"standalone_question\": \"公司的差旅制度是什么\"}"
+  ],
+  [
+    "human",
+    "最近对话：无\n\n用户消息：我是周辰。"
+  ],
+  [
+    "ai",
+    "{\"intent\": \"chat\", \"confidence\": 0.99, \"reason\": \"用户陈述姓名\", \"is_question\": false, \"multi_hop\": false, \"memory_candidate\": true, \"standalone_question\": \"我是周辰。\"}"
+  ],
+  [
+    "human",
+    "最近对话：\n用户：我喜欢读地理科普。\n\n用户消息：有什么推荐的吗？"
+  ],
+  [
+    "ai",
+    "{\"intent\": \"kb\", \"confidence\": 0.94, \"reason\": \"追问具体地理科普作品，需查询候选资料\", \"is_question\": true, \"multi_hop\": false, \"memory_candidate\": false, \"standalone_question\": \"有什么地理科普读物可以推荐？\"}"
+  ]
+]

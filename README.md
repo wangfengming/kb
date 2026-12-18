@@ -416,6 +416,8 @@ colima start --cpu 4 --memory 8
 
 ### 启动
 
+需要同时运行 Python、Spring Cloud 和两份前端时，见[并行启动和接口对比](docs/并行后端/同时启动和接口对比.md)。
+
 三个终端：
 
 ```bash

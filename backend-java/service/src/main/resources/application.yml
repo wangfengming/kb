@@ -1,0 +1,80 @@
+server:
+  address: 127.0.0.1
+  port: ${KB_JAVA_SERVICE_PORT:8081}
+spring:
+  datasource:
+    url: ${KB_JAVA_JDBC_URL:jdbc:postgresql://127.0.0.1:5432/kb_java}
+    username: ${KB_JAVA_DB_USER:postgres}
+    password: ${KB_JAVA_DB_PASSWORD:}
+    hikari:
+      maximum-pool-size: 10
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:schema.sql,classpath:java-schema.sql
+  data:
+    redis:
+      url: ${KB_JAVA_REDIS_URL:redis://127.0.0.1:6379/1}
+      timeout: 5s
+  servlet:
+    multipart:
+      max-file-size: 100MB
+      max-request-size: 104923136B
+  mvc:
+    async:
+      request-timeout: 300000
+  jackson:
+    property-naming-strategy: SNAKE_CASE
+mybatis:
+  mapper-locations: classpath*:mappers/**/*.xml
+  type-handlers-package: cn.kb.common.mybatis
+  configuration:
+    map-underscore-to-camel-case: true
+    arg-name-based-constructor-auto-mapping: true
+    call-setters-on-nulls: true
+    local-cache-scope: STATEMENT
+kb:
+  data-dir: ${KB_JAVA_DATA_DIR:var}
+  elasticsearch-url: ${ELASTICSEARCH_URL:http://127.0.0.1:9200}
+  chunks-index: ${KB_JAVA_CHUNKS_INDEX:kb_java_chunks}
+  embedding-provider: ${EMBEDDING_PROVIDER:stub}
+  embedding-model: ${EMBEDDING_MODEL:text-embedding-v4}
+  rerank-provider: ${RERANK_PROVIDER:stub}
+  rerank-model: ${RERANK_MODEL:qwen3-rerank}
+  dashscope-base-url: ${DASHSCOPE_BASE_URL:https://dashscope.aliyuncs.com}
+  dashscope-api-key: ${DASHSCOPE_API_KEY:}
+  llm-provider: ${LLM_PROVIDER:stub}
+  llm-model: ${LLM_MODEL:deepseek-flash}
+  llm-base-url: ${LLM_BASE_URL:https://api.deepseek.com}
+  deepseek-api-key: ${DEEPSEEK_API_KEY:}
+  web-search-enabled: ${WEB_SEARCH_ENABLED:true}
+  kb-web-search-enabled: ${KB_WEB_SEARCH_ENABLED:true}
+  context-high-watermark: ${CONTEXT_HIGH_WATERMARK_TOKENS:128000}
+  context-hard-ceiling: ${CONTEXT_HARD_CEILING_TOKENS:192000}
+  memory-max-items: ${MEMORY_MAX_ITEMS:200}
+  search:
+    embedding-top-k: ${EMBED_TOP_K:100}
+    keyword-top-k: ${KEYWORD_TOP_K:100}
+    rrf-k: ${RRF_K:60}
+    min-chars: ${MIN_RETRIEVAL_CHARS:20}
+    min-similarity: ${RETRIEVAL_MIN_SIMILARITY:0.42}
+    rerank-min-candidates: ${RERANK_MIN_CANDIDATES:5}
+    rerank-top-n: ${RERANK_TOP_N:30}
+    rerank-score-floor: ${RERANK_SCORE_FLOOR:0.30}
+    rerank-weak-score: ${RERANK_WEAK_SCORE:0.50}
+    rerank-timeout-seconds: ${RERANK_TIMEOUT_S:1.5}
+    max-per-doc: ${RETRIEVAL_MAX_PER_DOC:3}
+    context-k: ${RETRIEVAL_CONTEXT_K:4}
+    follow-up-span: ${RETRIEVAL_FOLLOW_UP_SPAN:8}
+  trace:
+    enabled: ${LANGFUSE_TRACING_ENABLED:true}
+    host: ${LANGFUSE_HOST:http://127.0.0.1:3000}
+    public-key: ${LANGFUSE_PUBLIC_KEY:}
+    secret-key: ${LANGFUSE_SECRET_KEY:}
+    service: ${LANGFUSE_SERVICE_NAME:kb-java}
+    environment: ${LANGFUSE_ENVIRONMENT:local}
+    release: ${LANGFUSE_RELEASE:}
+    sample-rate: ${LANGFUSE_SAMPLE_RATE:1.0}
+    timeout-seconds: ${LANGFUSE_TIMEOUT_S:5}
+    max-chars: ${LANGFUSE_MAX_CHARS:2000}
+    extra-terms: ${PII_EXTRA_TERMS:}

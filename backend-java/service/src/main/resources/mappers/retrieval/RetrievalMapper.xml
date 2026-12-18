@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.kb.retrieval.RetrievalMapper">
+  <sql id="projection">
+    c.id, c.doc_id, d.name AS doc_name, c.page, c.heading_path AS heading, c.text, c.parent_text AS parent, c.ord
+  </sql>
+
+  <sql id="readyChunks">
+    FROM chunks c JOIN documents d ON d.id = c.doc_id
+    WHERE d.status = 'ready' AND length(c.text) &gt;= #{minChars}
+  </sql>
+
+  <sql id="distance">
+    (c.embedding &lt;=&gt; CAST(#{vector} AS halfvec))
+  </sql>
+
+  <select id="hydrate" resultType="cn.kb.retrieval.RetrievalRepository$Hit">
+    SELECT <include refid="projection"/>, 0 AS similarity
+    <include refid="readyChunks"/>
+    AND c.id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+  </select>
+
+  <select id="indexBatch" resultType="cn.kb.retrieval.ChunkIndex$StoredEntry">
+    SELECT c.id, c.doc_id AS document, d.version, c.text
+    FROM chunks c JOIN documents d ON d.id = c.doc_id
+    WHERE d.status = 'ready' AND c.id &gt; #{after}
+    ORDER BY c.id LIMIT #{limit}
+  </select>
+
+  <select id="readyChunksCount" resultType="long">
+    SELECT count(*) FROM chunks c JOIN documents d ON d.id = c.doc_id WHERE d.status = 'ready'
+  </select>
+
+  <select id="hasReadyVersion" resultType="boolean">
+    SELECT EXISTS (SELECT 1 FROM documents WHERE id = #{id} AND version = #{version} AND status = 'ready')
+  </select>
+
+  <update id="enableIterativeScan">
+    SET LOCAL hnsw.iterative_scan = relaxed_order
+  </update>
+
+  <select id="vector" resultType="cn.kb.retrieval.RetrievalRepository$Hit">
+    SELECT <include refid="projection"/>, 1.0 - <include refid="distance"/> AS similarity
+    <include refid="readyChunks"/>
+    AND c.embedding IS NOT NULL
+    <if test="scope != null">
+      AND c.doc_id IN <foreach collection="scope" item="id" open="(" separator="," close=")">#{id}</foreach>
+    </if>
+    ORDER BY <include refid="distance"/> LIMIT #{limit}
+  </select>
+
+  <select id="followUp" resultType="cn.kb.retrieval.RetrievalRepository$Hit">
+    SELECT <include refid="projection"/>, 0 AS similarity
+    <include refid="readyChunks"/>
+    AND c.doc_id = #{id} AND c.ord &gt; #{lower} AND c.ord &lt;= #{upper}
+    ORDER BY c.ord DESC
+  </select>
+</mapper>

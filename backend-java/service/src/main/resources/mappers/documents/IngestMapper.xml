@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.kb.documents.IngestMapper">
+  <sql id="leaseGuard">
+    d.id = #{job.id} AND d.version = #{job.version} AND EXISTS (
+      SELECT 1 FROM java_ingest_jobs j WHERE j.doc_id = d.id AND j.lease_id = #{job.lease}
+    )
+  </sql>
+
+  <sql id="jobKey">
+    doc_id = #{job.id} AND version = #{job.version} AND lease_id = #{job.lease}
+  </sql>
+
+  <select id="claim" resultType="cn.kb.documents.IngestRepository$Job" affectData="true" flushCache="true" useCache="false">
+    WITH next AS (
+      SELECT doc_id FROM java_ingest_jobs WHERE available_at &lt;= now()
+        AND (lease_until IS NULL OR lease_until &lt;= now())
+      ORDER BY available_at LIMIT 1 FOR UPDATE SKIP LOCKED
+    )
+    UPDATE java_ingest_jobs j SET attempts = attempts + 1, lease_id = #{lease},
+      lease_until = now() + interval '45 minutes'
+    FROM next WHERE j.doc_id = next.doc_id
+    RETURNING j.doc_id AS id, j.version, j.attempts AS attempt, j.lease_id AS lease
+  </select>
+
+  <update id="advance">
+    UPDATE documents d SET status = #{status}, progress = #{progress}, updated_at = now()
+    WHERE <include refid="leaseGuard"/>
+  </update>
+
+  <delete id="deleteChunks">
+    DELETE FROM chunks WHERE doc_id = #{id}
+  </delete>
+
+  <select id="insertChunk" resultType="long" affectData="true" flushCache="true" useCache="false">
+    INSERT INTO chunks(doc_id, ord, page, heading_path, text, parent_text, token_count, ocr, embedding)
+    VALUES (#{id}, #{chunk.ord}, #{chunk.page,jdbcType=INTEGER}, #{chunk.heading}, #{chunk.text},
+      #{chunk.parent,jdbcType=VARCHAR}, #{tokens}, #{chunk.ocr}, CAST(#{vector} AS halfvec))
+    RETURNING id
+  </select>
+
+  <update id="markReady">
+    UPDATE documents SET markdown = #{markdown}, page_count = #{pages,jdbcType=INTEGER}, ocr_pages = #{ocrPages},
+      status = 'ready', progress = 100, error = NULL, updated_at = now()
+    WHERE id = #{id}
+  </update>
+
+  <update id="markFailed">
+    UPDATE documents d SET status = 'failed', progress = 0, error = #{error}, updated_at = now()
+    WHERE <include refid="leaseGuard"/>
+  </update>
+
+  <delete id="deleteJob">
+    DELETE FROM java_ingest_jobs WHERE <include refid="jobKey"/>
+  </delete>
+
+  <update id="retry">
+    UPDATE java_ingest_jobs SET lease_until = NULL, lease_id = NULL,
+      available_at = now() + (#{delay} * interval '1 second')
+    WHERE <include refid="jobKey"/>
+  </update>
+</mapper>

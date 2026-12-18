@@ -1,0 +1,110 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.kb.chat.MessageMapper">
+  <select id="page" resultType="cn.kb.chat.MessageMapper$Row">
+    SELECT id, role, content, route, sources::text AS sources, trace::text AS trace,
+      latency_ms::text AS latency_ms, created_at, stopped
+    FROM messages WHERE conversation_id = #{id} AND id &lt; #{before} ORDER BY id DESC LIMIT #{count}
+  </select>
+
+  <select id="history" resultType="map">
+    SELECT role, content FROM (
+      SELECT m.id, m.role, m.content FROM messages m JOIN conversations c ON c.id = m.conversation_id
+      WHERE m.conversation_id = #{id} AND m.id &lt; #{before}
+        AND m.id &gt; coalesce(c.summary_upto, 0) ORDER BY m.id DESC LIMIT 700
+    ) retained ORDER BY id
+  </select>
+
+  <select id="retained" resultType="cn.kb.chat.ChatContext$Message">
+    SELECT id, role, content AS text
+    FROM messages WHERE conversation_id = #{id} AND id &gt; #{upto} AND id &lt; #{before}
+    ORDER BY id DESC LIMIT #{limit}
+  </select>
+
+  <select id="retainedContent" resultType="string">
+    SELECT content FROM messages WHERE conversation_id = #{id} AND id &gt; #{upto} ORDER BY id DESC LIMIT 700
+  </select>
+
+  <select id="findHistory" resultType="cn.kb.chat.MessageMapper$HistoryMessage">
+    SELECT m.id, c.title, m.role, m.content, m.created_at
+    FROM messages m JOIN conversations c ON c.id = m.conversation_id
+    WHERE m.id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+  </select>
+
+  <select id="countForIndex" resultType="long">
+    SELECT count(*) FROM messages
+  </select>
+
+  <select id="scanIndexMessages" resultType="cn.kb.chat.MessageMapper$IndexedMessage">
+    SELECT id, conversation_id, role, content FROM messages
+    WHERE id &gt; #{after} ORDER BY id LIMIT #{limit}
+  </select>
+
+  <select id="indexMessage" resultType="cn.kb.chat.MessageMapper$IndexMessage">
+    SELECT role, content FROM messages WHERE id = #{message} AND conversation_id = #{id}
+  </select>
+
+  <select id="insertUser" resultType="long" affectData="true" flushCache="true" useCache="false">
+    INSERT INTO messages(conversation_id, role, content) VALUES (#{id}, 'user', #{text}) RETURNING id
+  </select>
+
+  <select id="insertAnswer" resultType="long" affectData="true" flushCache="true" useCache="false">
+    INSERT INTO messages(conversation_id, role, content, route, confidence, route_reason, sources, trace,
+      latency_ms, usage, stopped)
+    VALUES (#{reply.conversation}, 'assistant', #{reply.text}, #{reply.route}, #{reply.confidence}, #{reply.reason},
+      CAST(#{sources} AS jsonb), CAST(#{trace} AS jsonb), CAST(#{timing} AS jsonb), CAST(#{usage} AS jsonb), #{reply.stopped})
+    RETURNING id
+  </select>
+
+  <update id="updateRewritten">
+    UPDATE messages SET rewritten_query = #{question} WHERE id = #{message} AND conversation_id = #{id}
+  </update>
+
+  <select id="lastUser" resultType="long">
+    SELECT max(id) FROM messages WHERE conversation_id = #{id} AND role = 'user'
+  </select>
+
+  <select id="lastAnswer" resultType="long">
+    SELECT max(id) FILTER (WHERE role = 'assistant' AND id &gt; coalesce((
+      SELECT max(id) FROM messages WHERE conversation_id = #{id} AND role = 'user'), 0))
+    FROM messages WHERE conversation_id = #{id}
+  </select>
+
+  <delete id="deleteFrom">
+    DELETE FROM messages WHERE conversation_id = #{id} AND id &gt;= #{target}
+  </delete>
+
+  <delete id="deleteMessage">
+    DELETE FROM messages WHERE id = #{message} AND conversation_id = #{id}
+  </delete>
+
+  <select id="partial" resultType="cn.kb.chat.MessageMapper$Partial">
+    SELECT a.id, a.content, coalesce(a.route, 'chat') AS route, a.sources::text AS sources, a.trace::text AS trace,
+      u.id AS question_id, coalesce(u.rewritten_query, u.content) AS question
+    FROM messages a JOIN LATERAL (
+      SELECT id, content, rewritten_query FROM messages WHERE conversation_id = #{id} AND role = 'user'
+        AND id &lt; a.id ORDER BY id DESC LIMIT 1
+    ) u ON true
+    WHERE a.conversation_id = #{id} AND a.id = #{message} AND a.role = 'assistant' AND a.stopped
+      AND length(trim(a.content)) &gt; 0
+      AND NOT EXISTS (SELECT 1 FROM messages later WHERE later.conversation_id = #{id} AND later.id &gt; a.id)
+  </select>
+
+  <update id="append">
+    UPDATE messages m SET content = m.content || #{continuation.suffix}, stopped = NOT #{continuation.finished},
+      trace = CAST(#{trace} AS jsonb),
+      latency_ms = coalesce(m.latency_ms, '{}'::jsonb) || jsonb_build_object(
+        'total_ms', coalesce((m.latency_ms-&gt;&gt;'total_ms')::bigint, 0) + #{continuation.elapsedMs}
+      ),
+      usage = coalesce(m.usage, '{}'::jsonb) || jsonb_build_object(
+        'prompt_tokens', coalesce((m.usage-&gt;&gt;'prompt_tokens')::bigint, 0) + #{continuation.usage.input},
+        'completion_tokens', coalesce((m.usage-&gt;&gt;'completion_tokens')::bigint, 0) + #{continuation.usage.output},
+        'total_tokens', coalesce((m.usage-&gt;&gt;'total_tokens')::bigint, 0)
+          + #{continuation.usage.input} + #{continuation.usage.output},
+        'prompt_cache_hit_tokens', coalesce((m.usage-&gt;&gt;'prompt_cache_hit_tokens')::bigint, 0) + #{continuation.usage.hit},
+        'prompt_cache_miss_tokens', coalesce((m.usage-&gt;&gt;'prompt_cache_miss_tokens')::bigint, 0) + #{continuation.usage.miss}
+      )
+    WHERE m.id = #{original.id} AND m.conversation_id = #{id} AND m.stopped AND m.content = #{original.text}
+      AND NOT EXISTS (SELECT 1 FROM messages newer WHERE newer.conversation_id = #{id} AND newer.id &gt; m.id)
+  </update>
+</mapper>

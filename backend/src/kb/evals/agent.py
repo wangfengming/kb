@@ -64,8 +64,8 @@ def _fixture_hashes(directory: Path) -> dict[str, str]:
     }
 
 
-async def evaluate(case: EvalCase) -> CaseResult:
-    """在独立会话中禁用联网，复用服务的意图识别、检索和生成路径。"""
+def validate_agent_case(case: EvalCase) -> None:
+    """确保题目使用知识库证据，并包含至少一个可判断的断言。"""
     if case.evidence is not None:
         raise ValueError("Agent 评测从知识库取证据，请先导入语料，勿使用内联 evidence")
     if not case.expect_abstain and not any(
@@ -79,6 +79,11 @@ async def evaluate(case: EvalCase) -> CaseResult:
         for term in terms
     ):
         raise ValueError("Agent 评测题至少需要一项回答、引用或拒答断言")
+
+
+async def evaluate(case: EvalCase) -> CaseResult:
+    """在独立会话中禁用联网，复用服务的意图识别、检索和生成路径。"""
+    validate_agent_case(case)
     conv_id, _ = await conversations_db.ensure_conversation(None)
     try:
         started = time.perf_counter()

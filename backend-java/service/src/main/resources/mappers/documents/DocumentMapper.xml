@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.kb.documents.DocumentMapper">
+  <sql id="view">
+    id, name, mime, size_bytes, status, progress, error, page_count, ocr_pages,
+    embedding_model, embedding_dim, created_at, updated_at, storage_key, version
+  </sql>
+
+  <select id="list" resultType="cn.kb.documents.DocumentMapper$Row">
+    SELECT <include refid="view"/>
+    FROM documents ORDER BY created_at DESC LIMIT 200
+  </select>
+
+  <select id="readyFixtures" resultType="cn.kb.documents.DocumentMapper$Fixture">
+    SELECT id, name, content_hash FROM documents WHERE status = 'ready' AND content_hash IN
+    <foreach collection="hashes" item="hash" open="(" separator="," close=")">#{hash}</foreach>
+  </select>
+
+  <select id="find" resultType="cn.kb.documents.DocumentMapper$Row">
+    SELECT <include refid="view"/>
+    FROM documents WHERE id = #{id}
+  </select>
+
+  <select id="findByHash" resultType="cn.kb.documents.DocumentMapper$Row">
+    SELECT <include refid="view"/>
+    FROM documents WHERE content_hash = #{hash}
+  </select>
+
+  <select id="chunks" resultType="map">
+    SELECT ord, page, heading_path, text, ocr
+    FROM chunks WHERE doc_id = #{id}
+    ORDER BY ord LIMIT #{limit} OFFSET #{offset}
+  </select>
+
+  <select id="content" resultType="map">
+    SELECT markdown, page_count, status FROM documents WHERE id = #{id}
+  </select>
+
+  <select id="findReadable" resultType="cn.kb.documents.DocumentRepository$Readable">
+    SELECT id, name, markdown FROM documents
+    WHERE status = 'ready' AND strpos(lower(name), lower(#{name})) &gt; 0
+    <if test="scope != null">
+      AND id IN <foreach collection="scope" item="id" open="(" separator="," close=")">#{id}</foreach>
+    </if>
+    ORDER BY (lower(name) = lower(#{name})) DESC, created_at DESC LIMIT 2
+  </select>
+
+  <select id="delete" resultType="string" affectData="true" flushCache="true" useCache="false">
+    DELETE FROM documents WHERE id = #{id} RETURNING storage_key
+  </select>
+
+  <select id="lockRegistration" resultType="boolean">
+    SELECT true FROM pg_advisory_xact_lock(8420912)
+  </select>
+
+  <select id="countJobs" resultType="long">
+    SELECT count(*) FROM java_ingest_jobs
+  </select>
+
+  <select id="insert" resultType="cn.kb.documents.DocumentMapper$Row" affectData="true" flushCache="true" useCache="false">
+    INSERT INTO documents(id, name, mime, size_bytes, storage_key, content_hash, status, embedding_model, embedding_dim)
+    VALUES (#{id}, #{name}, #{mime}, #{size}, #{key}, #{hash}, 'pending', #{model}, #{dim})
+    RETURNING <include refid="view"/>
+  </select>
+
+  <select id="reprocess" resultType="cn.kb.documents.DocumentMapper$Row" affectData="true" flushCache="true" useCache="false">
+    UPDATE documents d SET version = version + 1, status = 'pending', progress = 0, error = NULL, updated_at = now()
+    WHERE id = #{id} AND version = #{version}
+      AND NOT EXISTS (SELECT 1 FROM java_ingest_jobs j WHERE j.doc_id = d.id)
+    RETURNING <include refid="view"/>
+  </select>
+
+  <insert id="enqueue">
+    INSERT INTO java_ingest_jobs(doc_id, version) VALUES (#{id}, #{version})
+  </insert>
+</mapper>

@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.kb.chat.ConversationMapper">
+  <sql id="view">
+    c.id, coalesce(c.title, '新会话') AS title, count(m.id) AS message_count, max(m.created_at) AS last_active_at
+  </sql>
+
+  <select id="list" resultType="cn.kb.chat.ConversationMapper$Row">
+    WITH matching AS (
+      SELECT c.id,
+        CASE WHEN #{empty} OR c.title ILIKE #{pattern} ESCAPE '/' THEN 0 ELSE 1 END AS priority,
+        CASE WHEN #{content} AND NOT #{empty} THEN (
+          SELECT left(m.content, 180) FROM messages m WHERE m.conversation_id = c.id
+            AND m.content ILIKE #{pattern} ESCAPE '/' ORDER BY m.id DESC LIMIT 1
+        ) END AS snippet
+      FROM conversations c
+    )
+    SELECT <include refid="view"/>
+    FROM matching match JOIN conversations c ON c.id = match.id
+    JOIN messages m ON m.conversation_id = c.id
+    WHERE match.priority = 0 OR match.snippet IS NOT NULL
+    GROUP BY c.id, match.priority, match.snippet
+    ORDER BY match.priority, last_active_at DESC LIMIT #{limit}
+  </select>
+
+  <select id="findByIds" resultType="cn.kb.chat.ConversationMapper$Row">
+    SELECT <include refid="view"/>
+    FROM conversations c JOIN messages m ON m.conversation_id = c.id
+    WHERE c.id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+    GROUP BY c.id
+  </select>
+
+  <insert id="ensure">
+    INSERT INTO conversations(id) VALUES (#{id}) ON CONFLICT DO NOTHING
+  </insert>
+
+  <update id="rename">
+    UPDATE conversations SET title = #{title} WHERE id = #{id}
+    <if test="onlyUntitled">AND title IS NULL</if>
+  </update>
+
+  <delete id="delete">
+    DELETE FROM conversations WHERE id = #{id}
+  </delete>
+
+  <select id="lock" resultType="java.util.UUID">
+    SELECT id FROM conversations WHERE id = #{id} FOR UPDATE
+  </select>
+
+  <select id="snapshot" resultType="cn.kb.chat.ChatContext$Snapshot">
+    SELECT coalesce(summary, '') AS summary, coalesce(summary_upto, 0) AS upto
+    FROM conversations WHERE id = #{id}
+  </select>
+
+  <update id="saveSummary">
+    UPDATE conversations SET summary = #{summary}, summary_upto = #{upto}
+    WHERE id = #{id} AND coalesce(summary_upto, 0) = #{previous}
+      AND EXISTS (SELECT 1 FROM messages WHERE id = #{upto} AND conversation_id = #{id})
+  </update>
+
+  <select id="firstQuestionIfUntitled" resultType="string">
+    SELECT m.content FROM conversations c JOIN messages m ON m.conversation_id = c.id
+    WHERE c.id = #{id} AND c.title IS NULL AND m.role = 'user'
+    ORDER BY m.id LIMIT 1
+  </select>
+
+  <sql id="indexTitleFields">
+    coalesce(c.title, '') AS title, coalesce((
+      SELECT content FROM messages WHERE conversation_id = c.id AND role = 'user' ORDER BY id LIMIT 1
+    ), '') AS first_message
+  </sql>
+
+  <select id="countForIndex" resultType="long">
+    SELECT count(*) FROM conversations
+  </select>
+
+  <select id="scanIndexTitles" resultType="cn.kb.chat.ConversationMapper$IndexTitle">
+    SELECT c.id, <include refid="indexTitleFields"/> FROM conversations c
+    WHERE c.id &gt; #{after} ORDER BY c.id LIMIT #{limit}
+  </select>
+
+  <select id="indexTitle" resultType="map">
+    SELECT <include refid="indexTitleFields"/> FROM conversations c WHERE c.id = #{id}
+  </select>
+</mapper>

@@ -15,6 +15,20 @@ jobs:
       - name: 后端全量校验（装齐全部 extra，防止可选依赖腐烂）
         run: ./scripts/check-backend.sh
 
+  backend-java:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+          cache-dependency-path: backend-java/**/pom.xml
+      - name: Java 网关与业务服务校验
+        run: ./backend-java/mvnw -B -f backend-java/pom.xml verify
+
   frontend:
     runs-on: ubuntu-latest
     timeout-minutes: 10

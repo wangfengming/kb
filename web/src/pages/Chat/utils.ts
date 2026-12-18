@@ -47,7 +47,7 @@ export function toAssistantMessage(
 }
 
 /** 最后一条提问的下标；没有提问时返回 -1 */
-export function lastUserIndex(messages: Message[]): number {
+export function lastUserIndex<T extends Pick<Message, "role">>(messages: readonly T[]): number {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     if (messages[index].role === "user") return index;
   }

@@ -271,6 +271,7 @@ function finishStopped(): void {
 }
 
 export function stopStreaming(): void {
+  if (continuation.cancelLookup()) return;
   // done 之后停止按钮已经没有意义；别 abort，否则补推标题的连接也一起断掉
   if (replySettled) return;
   controller?.abort();
@@ -280,6 +281,7 @@ export function newConversation(): void {
   // 递增两个序号：在途的生成与会话加载都作废，不能把旧内容写进新会话
   runSeq++;
   loadSeq++;
+  continuation.cancelLookup();
   controller?.abort();
   controller = null;
   resetStream();
@@ -322,6 +324,7 @@ export async function loadConversation(convId: string): Promise<void> {
   if (state.pending) {
     // 切换会话时中断正在生成的回答，避免旧回答留在新会话的界面里
     runSeq++;
+    continuation.cancelLookup();
     controller?.abort();
     controller = null;
     resetStream();

@@ -70,6 +70,85 @@ describe("Chat store 问答重试与续写", () => {
     expect(result.current.pending).toBe(false);
   });
 
+  it("刚停止后直接续写：旧回答仍在历史中时也能找到半截回答", async () => {
+    listMock.mockResolvedValue(
+      page(false, row(11, "user", "长问题"), row(12, "assistant", "旧回答"), {
+        ...row(13, "assistant", "第一段"),
+        stopped: true,
+      }),
+    );
+    streamMock.mockImplementationOnce((_body, onEvent, signal) => {
+      onEvent({ type: "session", conversation_id: "conv-1" });
+      onEvent({ type: "user", message_id: 11 });
+      onEvent({ type: "token", text: "第一段" });
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(new Error("请求已中断")));
+      });
+    });
+    const { result } = renderHook(() => useChat());
+    let running!: Promise<void>;
+    await act(async () => {
+      running = sendMessage("长问题");
+    });
+    act(stopStreaming);
+    await act(async () => {
+      await running;
+    });
+
+    streamMock.mockImplementationOnce(async (_body, onEvent) => {
+      onEvent({ type: "done", content: "第一段和第二段", message_id: 13 });
+    });
+    await act(async () => {
+      await continueAnswer(result.current.messages[1].id);
+    });
+
+    expect(listMock).toHaveBeenCalledWith("conv-1", undefined, 50, expect.any(AbortSignal));
+    expect(streamMock.mock.lastCall?.[0]).toMatchObject({ conversation_id: "conv-1", continue_message_id: 13 });
+    expect(result.current.messages[1]).toMatchObject({ id: "13", content: "第一段和第二段", stopped: undefined });
+  });
+
+  it.each(["手动停止", "回查超时"])("%s 后退出续写等待，再次续写仍可用", async (reason) => {
+    streamMock.mockImplementationOnce((_body, onEvent, signal) => {
+      onEvent({ type: "session", conversation_id: "conv-1" });
+      onEvent({ type: "user", message_id: 11 });
+      onEvent({ type: "token", text: "第一段" });
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(new Error("请求已中断")));
+      });
+    });
+    listMock.mockImplementationOnce(
+      (_id, _before, _limit, signal) =>
+        new Promise((_resolve, reject) => {
+          signal?.addEventListener("abort", () => reject(new Error("回查已中断")));
+        }),
+    );
+    const { result } = renderHook(() => useChat());
+    await act(async () => {
+      const running = sendMessage("长问题");
+      stopStreaming();
+      await running;
+    });
+
+    await act(async () => {
+      const lookup = continueAnswer(result.current.messages[1].id);
+      if (reason === "手动停止") stopStreaming();
+      else await jest.advanceTimersByTimeAsync(3000);
+      await lookup;
+    });
+
+    expect(listMock.mock.calls[0][3]?.aborted).toBe(true);
+    expect(result.current.pending).toBe(false);
+    expect(streamMock).toHaveBeenCalledTimes(1);
+    listMock.mockResolvedValue(
+      page(false, row(11, "user", "长问题"), { ...row(12, "assistant", "第一段"), stopped: true }),
+    );
+    streamMock.mockImplementationOnce(async (_body, onEvent) => {
+      onEvent({ type: "done", content: "第一段和第二段", message_id: 12 });
+    });
+    await act(async () => continueAnswer(result.current.messages[1].id));
+    expect(streamMock.mock.lastCall?.[0]).toMatchObject({ continue_message_id: 12 });
+  });
+
   it("续写中途停止：已续出的内容留在原回答上并保持可继续", async () => {
     listMock.mockResolvedValue(
       page(false, row(1, "user", "长问题"), { ...row(2, "assistant", "写到一半"), stopped: true }),

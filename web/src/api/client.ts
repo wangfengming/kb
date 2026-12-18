@@ -19,10 +19,15 @@ export async function getHealth(): Promise<Health> {
   return (await res.json()) as Health;
 }
 
-export async function listMessages(convId: string, before?: number, limit = 50): Promise<MessagePage> {
+export async function listMessages(
+  convId: string,
+  before?: number,
+  limit = 50,
+  signal?: AbortSignal,
+): Promise<MessagePage> {
   const params = new URLSearchParams({ limit: String(limit) });
   if (before !== undefined) params.set("before", String(before));
-  const res = await fetch(`/api/conversations/${convId}/messages?${params}`);
+  const res = await fetch(`/api/conversations/${convId}/messages?${params}`, { signal });
   if (!res.ok) throw new Error("会话加载失败");
   return (await res.json()) as MessagePage;
 }

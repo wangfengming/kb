@@ -12,7 +12,7 @@ import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBo
 
 @RestController
 @RequestMapping("/api")
-public class ChatApi {
+final class ChatApi {
     private final ConversationRepository conversations;
     private final MessageRepository messages;
     private final ChatUsage usage;
@@ -20,8 +20,8 @@ public class ChatApi {
     private final ConversationIndex index;
     private final ConversationSearch search;
 
-    public ChatApi(ConversationRepository conversations, MessageRepository messages, ChatUsage usage, ChatService chat,
-                   ConversationIndex index, ConversationSearch search) {
+    ChatApi(ConversationRepository conversations, MessageRepository messages, ChatUsage usage, ChatService chat,
+            ConversationIndex index, ConversationSearch search) {
         this.conversations = conversations;
         this.messages = messages;
         this.usage = usage;

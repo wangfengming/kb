@@ -20,6 +20,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.task.AsyncTaskExecutor;
+import org.springframework.core.task.TaskRejectedException;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -37,7 +38,7 @@ final class MemoryExtraction {
     private final LangfuseTrace trace;
 
     MemoryExtraction(MemoryRepository memories, MessageRepository messages, VectorModels vectors, ChatModel model,
-                     ObjectMapper json, LangfuseTrace trace, @Qualifier("applicationTaskExecutor") AsyncTaskExecutor executor,
+                     ObjectMapper json, LangfuseTrace trace, @Qualifier(ChatExecutorConfig.CHAT_BACKGROUND_EXECUTOR) AsyncTaskExecutor executor,
                      @Value("${LLM_CLASSIFIER_MODEL:deepseek-flash}") String classifier,
                      @Value("${MEMORY_ENABLED:true}") boolean enabled) {
         this.memories = memories;
@@ -62,7 +63,7 @@ final class MemoryExtraction {
                     return result;
                 }
             }, executor);
-        } catch (org.springframework.core.task.TaskRejectedException error) {
+        } catch (TaskRejectedException error) {
             LOG.warn("记忆抽取未调度 id={}", turn.id);
         }
     }

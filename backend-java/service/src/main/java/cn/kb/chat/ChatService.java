@@ -17,8 +17,10 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.task.AsyncTaskExecutor;
+import org.springframework.core.task.TaskRejectedException;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -43,7 +45,7 @@ final class ChatService {
 
     ChatService(ConversationRepository conversations, MessageRepository messages, ChatUsage usage, ChatIntent intent,
                 ChatModel model, ChatAgent agent, ChatMemory memory, ConversationIndex index, ChatContext context, MemoryExtraction extraction, ObjectMapper json, Settings settings,
-                @org.springframework.beans.factory.annotation.Qualifier("applicationTaskExecutor") AsyncTaskExecutor executor, LangfuseTrace trace,
+                @Qualifier(ChatExecutorConfig.CHAT_BACKGROUND_EXECUTOR) AsyncTaskExecutor executor, LangfuseTrace trace,
                 @Value("${TITLE_MODEL:deepseek-flash}") String titleModel) {
         this.conversations = conversations;
         this.messages = messages;
@@ -281,17 +283,22 @@ final class ChatService {
     private CompletableFuture<String> startTitle(UUID id, String first, boolean created) {
         if (model.stub() || settings.deepseekApiKey().isBlank()) return CompletableFuture.completedFuture("");
         Context parent = Context.current();
-        return CompletableFuture.supplyAsync(() -> {
-            try (var scope = parent.makeCurrent(); var observation = trace.span("chat.title")) {
-                String question = created ? first : conversations.firstQuestionIfUntitled(id).orElse("");
-                String result = question.isBlank() ? "" : writeTitle(id, question);
-                observation.output(result);
-                return result;
-            }
-        }, executor).exceptionally(error -> {
-            LOG.warn("加载会话首问失败 类型={}", error.getClass().getSimpleName());
-            return "";
-        });
+        try {
+            return CompletableFuture.supplyAsync(() -> {
+                try (var scope = parent.makeCurrent(); var observation = trace.span("chat.title")) {
+                    String question = created ? first : conversations.firstQuestionIfUntitled(id).orElse("");
+                    String result = question.isBlank() ? "" : writeTitle(id, question);
+                    observation.output(result);
+                    return result;
+                }
+            }, executor).exceptionally(error -> {
+                LOG.warn("加载会话首问失败 类型={}", error.getClass().getSimpleName());
+                return "";
+            });
+        } catch (TaskRejectedException error) {
+            LOG.warn("会话起名未调度 id={}", id);
+            return CompletableFuture.completedFuture("");
+        }
     }
 
     private String writeTitle(UUID id, String first) {

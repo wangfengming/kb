@@ -39,21 +39,22 @@ public final class HeapOomLab {
 }
 
 /**
- // 编译
+ # 编译
  javac --release 17 -d "./var/test/classes" backend-java/tools/HeapOomLab.java
 
- // 运行，指定 32m 堆，输出堆快照
+ # 运行，指定 32m 堆，输出堆快照
  java -Xms32m -Xmx32m -XX:+UseSerialGC \
      -XX:+HeapDumpOnOutOfMemoryError \
      -XX:HeapDumpPath="./var/test/leak.hprof" \
      -Xlog:gc:file="./var/test/leak-gc.log" \
      -cp "./var/test/classes" HeapOomLab leak
 
- // 看进程
+ # 看进程
  jps -l
 
- // 看 gc 情况
- jstat -gcutil <pid> 1000
+ # 看 gc 情况
+ jstat -gcutil <pid> 1000 # 趋势
+ jstat -gc <pid> 1000 # 绝对值
 
- // intellij idea 「视图>工具窗口>分析器」打开堆快照文件 leak.hprof ，看支配树。
+ # intellij idea 「视图>工具窗口>分析器」打开堆快照文件 leak.hprof ，看支配树。
  */

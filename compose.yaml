@@ -30,7 +30,20 @@ services:
     image: redis:7-alpine
     container_name: kb-redis
     # 队列/缓存不需要落盘，重启即清空
-    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    command:
+      - redis-server
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --lazyfree-lazy-expire
+      - "yes"
+      - --lazyfree-lazy-eviction
+      - "yes"
+      - --lazyfree-lazy-server-del
+      - "yes"
+      - --lazyfree-lazy-user-del
+      - "yes"
     ports:
       - "127.0.0.1:6379:6379"
     healthcheck:

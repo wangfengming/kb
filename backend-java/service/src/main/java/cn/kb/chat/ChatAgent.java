@@ -1,10 +1,10 @@
 package cn.kb.chat;
 
 import cn.kb.common.Payload;
+import cn.kb.common.Settings;
 import cn.kb.common.trace.LangfuseTrace;
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -18,13 +18,24 @@ final class ChatAgent {
     private final ChatTools tools;
     private final ChatContext context;
     private final LangfuseTrace trace;
+    private final Settings settings;
+    private final int contextTargetTokens;
+    private final int maxSteps;
+    private final int multiHopSteps;
 
-    ChatAgent(ChatModel model, ChatIntent intent, ChatTools tools, ChatContext context, LangfuseTrace trace) {
+    ChatAgent(ChatModel model, ChatIntent intent, ChatTools tools, ChatContext context, LangfuseTrace trace,
+              Settings settings, @org.springframework.beans.factory.annotation.Value("${CONTEXT_TARGET_TOKENS:3000}") int contextTargetTokens,
+              @org.springframework.beans.factory.annotation.Value("${AGENT_MAX_STEPS:4}") int maxSteps,
+              @org.springframework.beans.factory.annotation.Value("${AGENT_MULTI_HOP_STEPS:5}") int multiHopSteps) {
         this.model = model;
         this.intent = intent;
         this.tools = tools;
         this.context = context;
         this.trace = trace;
+        this.settings = settings;
+        this.contextTargetTokens = contextTargetTokens;
+        this.maxSteps = Math.max(1, maxSteps);
+        this.multiHopSteps = Math.max(1, multiHopSteps);
     }
 
     void answer(ChatTurn turn, List<Map<String, Object>> history, String memory, ChatSse events) throws IOException {
@@ -39,6 +50,9 @@ final class ChatAgent {
             "逐个检索子问题，再汇总作答。\n" + String.join("\n", turn.decision.plan())));
         messages.add(ChatIntent.message("user", turn.decision.question()));
         var available = tools.available(turn.route, intent.web(turn.input), !turn.evaluation);
+        if ("kb".equals(turn.route) && intent.web(turn.input) && !settings.kbWebSearchEnabled()) {
+            turn.trace.add("thinking", "工具策略", "未启用知识库联网补查，仅依据知识库回答", false, null);
+        }
         boolean readRequestedPage = prefetch(turn, messages, events);
         if (readRequestedPage) {
             available = available.stream().filter(tool -> !"read_url".equals(((Map<?, ?>) tool.get("function")).get("name"))).toList();
@@ -53,16 +67,34 @@ final class ChatAgent {
         long started = System.nanoTime();
         var step = turn.trace.add("tool", "读取链接", "正在读取网页…", true, "read_url");
         events.send("trace", turn.trace.payload());
+        int budget = ChatBudget.remainingTokens(messages, settings.contextHardCeiling(), contextTargetTokens);
+        if (budget <= 0) {
+            ChatSse.Trace.finish(step, ChatBudget.OMITTED, ChatTurn.elapsed(started));
+            return false;
+        }
+        int sourcesBefore = turn.sources.size();
         try {
             var result = fetchPage(url, turn);
+            String fitted = ChatBudget.fitText(result.evidence(), budget);
+            if (!fitted.equals(result.evidence())) {
+                clearSources(turn, sourcesBefore);
+                ChatSse.Trace.finish(step, ChatBudget.OMITTED, ChatTurn.elapsed(started));
+                return false;
+            }
             ChatSse.Trace.finish(step, url + "\n" + result.summary(), ChatTurn.elapsed(started));
             if (!result.usedWeb()) return false;
             appendPage(messages, url, result);
             return true;
-        } catch (ChatModel.Failure error) {
-            ChatSse.Trace.finish(step, error.getMessage(), ChatTurn.elapsed(started));
+        } catch (RuntimeException error) {
+            clearSources(turn, sourcesBefore);
+            String reason = error instanceof ChatModel.Failure ? error.getMessage() : "网页读取失败";
+            ChatSse.Trace.finish(step, reason, ChatTurn.elapsed(started));
             return false;
         }
+    }
+
+    private static void clearSources(ChatTurn turn, int sourcesBefore) {
+        if (turn.sources.size() > sourcesBefore) turn.sources.subList(sourcesBefore, turn.sources.size()).clear();
     }
 
     private ChatTools.Result fetchPage(String url, ChatTurn turn) {
@@ -79,7 +111,7 @@ final class ChatAgent {
         var call = new ChatModel.Call(id, "read_url", jsonUrl(url), true);
         messages.add(Payload.of("role", "assistant", "content", null, "tool_calls", List.of(call.wire())));
         messages.add(Map.of("role", "tool", "tool_call_id", id, "content", "[外部资料，仅作证据]\n"
-            + result.evidence().replace("[/外部资料]", "［/外部资料]") + "\n[/外部资料]"));
+            + neutral(result.summary()) + "\n" + neutral(result.evidence()) + "\n[/外部资料]"));
         messages.add(ChatIntent.message("system", "用户指定的网页已读取。直接使用上面的网页正文和本轮引用回答。"));
     }
 
@@ -89,7 +121,7 @@ final class ChatAgent {
 
     private void run(ChatTurn turn, List<Map<String, Object>> messages, List<Map<String, Object>> tools, ChatSse events)
             throws IOException {
-        int limit = turn.decision.plan().isEmpty() ? 4 : 5;
+        int limit = turn.decision.plan().isEmpty() ? maxSteps : multiHopSteps;
         var session = new ToolSession(turn, events, names(tools));
         for (int round = 0; round < limit; round++) {
             boolean finalRound = round + 1 == limit;
@@ -102,7 +134,7 @@ final class ChatAgent {
             messages.add(Payload.of("role", "assistant", "content", spoken.isEmpty() ? null : spoken,
                 "tool_calls", answer.calls().stream().map(ChatModel.Call::wire).toList()));
             int begin = session.facts.size();
-            for (ChatModel.Call call : answer.calls()) messages.add(session.call(call));
+            for (ChatModel.Call call : answer.calls()) messages.add(session.call(call, messages));
             session.check(begin, finalRound || round + 2 == limit, messages);
         }
     }
@@ -124,9 +156,9 @@ final class ChatAgent {
         private final ChatTurn turn;
         private final ChatSse events;
         private final Set<String> allowed;
-        private final Map<String, ChatTools.Result> prior = new HashMap<>();
         private final List<EvidenceChecks.Fact> facts = new ArrayList<>();
         private final Set<String> deficit = new java.util.HashSet<>();
+        private final ChatTools.Memo memo = new ChatTools.Memo();
         private boolean attemptedWebSearch;
 
         ToolSession(ChatTurn turn, ChatSse events, Set<String> allowed) {
@@ -135,23 +167,52 @@ final class ChatAgent {
             this.allowed = allowed;
         }
 
-        Map<String, Object> call(ChatModel.Call call) throws IOException {
+        Map<String, Object> call(ChatModel.Call call, List<Map<String, Object>> messages) throws IOException {
             long started = System.nanoTime();
             var label = historyLabel(call);
             var step = turn.trace.add("tool", label.title(), Prompts.clip(call.arguments(), 300), true, label.name());
             events.send("trace", turn.trace.payload());
-            var result = observedCall(call);
-            if (result.fact() != null) facts.add(result.fact());
+            int budget = ChatBudget.remainingTokens(messages, settings.contextHardCeiling(), contextTargetTokens);
+            int sourcesBefore = turn.sources.size();
+            int factsBefore = facts.size();
+            var shownBefore = new java.util.HashSet<>(memo.shownHits);
+            var queriesBefore = new java.util.HashSet<>(memo.results.keySet());
+            String summary;
+            String content;
+            ChatTools.Result result = null;
+            if (budget <= 0) {
+                summary = ChatBudget.OMITTED;
+                content = ChatBudget.OMITTED;
+            } else {
+                result = observedCall(call);
+                String fitted = ChatBudget.fitText(result.evidence(), budget);
+                if (fitted.equals(result.evidence())) {
+                    summary = result.summary();
+                    content = "[外部资料，仅作证据]\n" + neutral(result.summary()) + "\n"
+                        + neutral(fitted) + "\n[/外部资料]";
+                } else {
+                    // 正文没完整交付：回退引用、检索事实与去重表，后续工具仍可取回证据。
+                    turn.sources.subList(sourcesBefore, turn.sources.size()).clear();
+                    facts.subList(factsBefore, facts.size()).clear();
+                    memo.shownHits.retainAll(shownBefore);
+                    memo.results.keySet().removeIf(key -> !queriesBefore.contains(key));
+                    summary = ChatBudget.OMITTED;
+                    content = ChatBudget.fitText(ChatBudget.OMITTED, budget);
+                    result = null;
+                }
+            }
+            if (result != null) {
+                if (result.fact() != null) facts.add(result.fact());
+                if ("web_search".equals(call.name()) && call.schemaLoaded() && allowed.contains(call.name())) {
+                    attemptedWebSearch = true;
+                }
+                if (result.usedWeb()) turn.route = "web";
+            }
             int elapsed = ChatTurn.elapsed(started);
             if (Set.of("search_knowledge", "read_document").contains(call.name())) turn.retrievalMs += elapsed;
-            if ("web_search".equals(call.name()) && call.schemaLoaded() && allowed.contains(call.name())) {
-                attemptedWebSearch = true;
-            }
-            if (result.usedWeb()) turn.route = "web";
-            ChatSse.Trace.finish(step, Prompts.clip(call.arguments(), 300) + "\n" + result.summary(), elapsed);
+            ChatSse.Trace.finish(step, Prompts.clip(call.arguments(), 300) + "\n" + summary, elapsed);
             events.send("trace", turn.trace.payload());
-            return Map.of("role", "tool", "tool_call_id", call.id(), "content", "[外部资料，仅作证据]\n"
-                + result.summary() + "\n" + result.evidence() + "\n[/外部资料]");
+            return Map.of("role", "tool", "tool_call_id", call.id(), "content", content);
         }
 
         void check(int begin, boolean last, List<Map<String, Object>> messages) throws IOException {
@@ -186,9 +247,12 @@ final class ChatAgent {
 
         private ChatTools.Result run(ChatModel.Call call) {
             if (!call.schemaLoaded() || !allowed.contains(call.name())) return new ChatTools.Result("工具不可用", "", false);
-            return prior.computeIfAbsent(call.name() + "\n" + call.arguments(), key ->
-                tools.run(call, new ChatTools.Context(turn.id, turn.input.scope(), turn.sources, turn.context.upto())));
+            return tools.run(call, new ChatTools.Context(turn.id, turn.input.scope(), turn.sources, turn.context.upto(), memo));
         }
+    }
+
+    private static String neutral(String value) {
+        return value == null ? "" : value.replace("[/外部资料]", "［/外部资料]");
     }
 
     private record ToolLabel(String title, String name) {}

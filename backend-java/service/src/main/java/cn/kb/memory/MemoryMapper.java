@@ -19,7 +19,7 @@ interface MemoryMapper {
     Optional<Row> patch(@Param("id") UUID id, @Param("patch") MemoryRepository.MemoryPatch patch);
     void prune(@Param("maximum") int maximum);
     int delete(@Param("id") UUID id);
-    List<MemoryRepository.Candidate> similar(@Param("vector") String vector);
+    List<MemoryRepository.Candidate> similar(@Param("vector") String vector, @Param("limit") int limit);
     Optional<UUID> lockSource(@Param("id") UUID id);
     int insertExtracted(@Param("conversation") UUID conversation, @Param("draft") MemoryRepository.Draft draft);
     int updateExtracted(MemoryRepository.Draft draft);

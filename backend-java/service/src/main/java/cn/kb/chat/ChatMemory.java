@@ -19,14 +19,17 @@ public class ChatMemory {
     private final ConversationMapper conversations;
     private final VectorModels models;
     private final boolean enabled;
+    private final int topK;
     private final TransactionTemplate transaction;
 
     public ChatMemory(ChatMemoryMapper memories, ConversationMapper conversations, VectorModels models,
-                      TransactionTemplate transaction, @Value("${MEMORY_ENABLED:true}") boolean enabled) {
+                      TransactionTemplate transaction, @Value("${MEMORY_ENABLED:true}") boolean enabled,
+                      @Value("${MEMORY_TOP_K:6}") int topK) {
         this.memories = memories;
         this.conversations = conversations;
         this.models = models;
         this.enabled = enabled;
+        this.topK = Math.max(1, topK);
         this.transaction = transaction;
     }
 
@@ -34,7 +37,7 @@ public class ChatMemory {
 
     public Recall touch(UUID id, String question) {
         if (!enabled) return new Recall(-1, "");
-        List<UUID> ids = memories.recall(embed(question));
+        List<UUID> ids = memories.recall(embed(question), topK);
         return transaction.execute(status -> record(id, ids));
     }
 

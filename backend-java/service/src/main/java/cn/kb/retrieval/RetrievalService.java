@@ -127,7 +127,7 @@ public class RetrievalService {
 
     private Recall recall(String query, List<UUID> scope) {
         List<Hit> keyword = attempt(() -> repository.hydrate(index.search(query, scope)), "关键词");
-        List<Hit> vector = attempt(() -> repository.vector(providers.embed(List.of(query.strip()), "query").get(0),
+        List<Hit> vector = attempt(() -> repository.vector(providers.embedQuery(query),
             scope), "向量");
         String note = keyword == null
             ? (vector == null ? "关键词和向量召回均不可用" : "关键词不可用")

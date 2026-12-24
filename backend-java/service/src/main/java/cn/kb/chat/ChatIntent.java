@@ -20,6 +20,12 @@ final class ChatIntent {
     private static final Pattern GREETING = Pattern.compile(
         "^\\s*(你好|您好|hi|hello|hi there|嗨|在吗|谢谢|多谢|感谢|早上好|晚上好|再见)[\\s!！。.~～?？]*$",
         Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CHARACTER_CLASS);
+    private static final java.util.Set<String> ROUTES = java.util.Set.of("chat", "kb", "web");
+    private static final int HISTORY_CHARS = 600;
+    private static final int SUMMARY_CHARS = 300;
+    private static final int MAX_SUB_QUESTIONS = 3;
+    private static final int MAX_SUB_QUESTION_CHARS = 120;
+    private static final List<String> PLAN_MARKERS = List.of("[会话检查点", "[用户记忆", "[/用户记忆");
     private final ChatModel model;
     private final ObjectMapper json;
     private final Settings settings;
@@ -55,8 +61,8 @@ final class ChatIntent {
         return settings.webSearchEnabled() && !settings.deepseekApiKey().isBlank() && !"off".equals(input.webMode());
     }
 
-    Decision classify(ChatInput input, List<Map<String, Object>> history) {
-        Decision classified = classifyRaw(input.message(), history);
+    Decision classify(ChatInput input, List<Map<String, Object>> history, String summary) {
+        Decision classified = classifyRaw(input.message(), history, summary);
         if (classified == null) return fallback(input.message());
         if (!"web".equals(classified.route()) || (web(input) && !settings.kbWebSearchEnabled())) return classified;
         String suffix = web(input) ? "；知识库优先，不足再联网" : "；联网未开启，改为知识库";
@@ -65,14 +71,18 @@ final class ChatIntent {
     }
 
     Decision classifyRaw(String question, List<Map<String, Object>> history) {
+        return classifyRaw(question, history, "");
+    }
+
+    Decision classifyRaw(String question, List<Map<String, Object>> history, String summary) {
         if (model.stub() || settings.deepseekApiKey().isBlank()) return null;
         try (var observation = trace.span("intent.classify")) {
             observation.input(Map.of("message", question, "history_size", history.size()));
-            return classifyObserved(question, history, observation);
+            return classifyObserved(question, history, summary, observation);
         }
     }
 
-    private Decision classifyObserved(String question, List<Map<String, Object>> history,
+    private Decision classifyObserved(String question, List<Map<String, Object>> history, String summary,
                                      LangfuseTrace.Observation observation) {
         try {
             List<Map<String, Object>> messages = new ArrayList<>();
@@ -81,10 +91,11 @@ final class ChatIntent {
                 messages.add(message("human".equals(example.get(0).asText()) ? "user" : "assistant",
                     example.get(1).asText()));
             }
-            String prefix = "最近对话：\n" + stringifyHistory(history) + "\n\n用户消息：";
+            String prefix = "最近对话：\n" + historyText(history, summary) + "\n\n用户消息：";
             messages.add(message("user", prefix + question));
             var completion = model.complete(messages, 500, classifierModel, true, 15);
             var decision = decode(question, json.readTree(completion.content()), completion.usage());
+            if (decision == null) throw new ChatModel.Failure("意图分类结果无效");
             observation.route(decision.route());
             observation.output(decision);
             return decision;
@@ -95,28 +106,81 @@ final class ChatIntent {
         }
     }
 
-    private Decision decode(String original, JsonNode result, Tokens usage) {
-        String intent = result.path("intent").asText("kb");
+    Decision decode(String original, JsonNode result, Tokens usage) {
+        String intent = result.path("intent").asText("");
+        if (!ROUTES.contains(intent)) return null;
+        JsonNode confidence = result.path("confidence");
+        if (!confidence.isNumber() || confidence.asDouble() < 0 || confidence.asDouble() > 1) return null;
+        if (!result.path("is_question").isBoolean() || !result.path("multi_hop").isBoolean()
+            || !result.path("memory_candidate").isBoolean()) return null;
         String reason = Prompts.clip(result.path("reason").asText("分类失败，先查知识库"), 200);
-        String rewritten = result.path("standalone_question").asText().strip();
-        String question = result.path("is_question").asBoolean() && !rewritten.isBlank()
-            && rewritten.codePointCount(0, rewritten.length()) <= 200 ? rewritten : original;
-        List<String> plan = new ArrayList<>();
-        if (result.path("multi_hop").asBoolean()) result.path("sub_questions").forEach(item -> {
-            if (plan.size() < 4 && item.isTextual() && !item.asText().isBlank()) plan.add(Prompts.clip(item.asText(), 200));
-        });
-        return new Decision(intent, reason, result.path("confidence").asDouble(0.3), question,
-            plan.size() < 2 ? List.of() : plan, result.path("memory_candidate").asBoolean(), usage);
+        boolean isQuestion = result.path("is_question").asBoolean();
+        String question = cleanStandalone(result.path("standalone_question").asText(""), original, isQuestion);
+        List<String> plan = result.path("multi_hop").asBoolean() ? subQuestions(result.path("sub_questions")) : List.of();
+        return new Decision(intent, reason, confidence.asDouble(), question, plan,
+            result.path("memory_candidate").asBoolean(), usage);
     }
 
-    static String stringifyHistory(List<Map<String, Object>> history) {
-        var text = new StringBuilder();
-        for (int i = history.size() - 1; i >= 0 && text.length() < 4000; i--) {
-            var row = history.get(i);
-            String role = "user".equals(row.get("role")) ? "用户" : "助手";
-            text.insert(0, role + "：" + Prompts.clip((String) row.get("content"), 600) + "\n");
+    static String cleanStandalone(String raw, String original, boolean isQuestion) {
+        String text = raw.strip().replaceAll("^[\"'“”「」]+|[\"'“”「」]+$", "").strip();
+        if (!isQuestion || text.isEmpty() || text.codePointCount(0, text.length()) > 200) return original;
+        return text;
+    }
+
+    private static List<String> subQuestions(JsonNode items) {
+        var cleaned = new ArrayList<String>();
+        var seen = new java.util.HashSet<String>();
+        if (items.isArray()) for (JsonNode item : items) {
+            if (!item.isTextual()) continue;
+            String text = item.asText().strip().replaceAll("^[\"'“”「」]+|[\"'“”「」]+$", "").strip();
+            if (text.isEmpty()) continue;
+            text = text.replaceAll("(?U)\\s+", " ");
+            text = text.replace("<", "＜").replace(">", "＞");
+            for (String marker : PLAN_MARKERS) text = text.replace(marker, marker.replace("[", "［"));
+            text = Prompts.clip(text, MAX_SUB_QUESTION_CHARS);
+            String key = text.replaceAll("(?U)\\s+", "");
+            if (!seen.add(key)) continue;
+            cleaned.add(text);
+            if (cleaned.size() >= MAX_SUB_QUESTIONS) break;
         }
-        return text.toString();
+        return cleaned.size() < 2 ? List.of() : cleaned;
+    }
+
+    /** 分类器的历史：摘要补上被压缩掉的早期事实，system 行标成背景而不是助手发言。 */
+    static String historyText(List<Map<String, Object>> history, String summary) {
+        String text = formatHistory(history, HISTORY_CHARS);
+        if (summary == null || summary.isBlank()) return text;
+        return "历史摘要：" + Prompts.clip(summary, SUMMARY_CHARS) + "\n" + text;
+    }
+
+    static String formatHistory(List<Map<String, Object>> history, int maxChars) {
+        var lines = new ArrayList<String>();
+        int used = 0;
+        for (int i = history.size() - 1; i >= 0; i--) {
+            var row = history.get(i);
+            String role = "user".equals(row.get("role")) ? "用户" : "assistant".equals(row.get("role")) ? "助手" : "背景";
+            Object content = row.get("content");
+            String line = role + "：" + Prompts.clip(content == null ? "" : content.toString(), 600);
+            if (!lines.isEmpty() && used + line.length() > maxChars) break;
+            lines.add(line);
+            used += line.length();
+        }
+        java.util.Collections.reverse(lines);
+        return String.join("\n", lines);
+    }
+
+    /** 记忆抽取只带最近 3 条用户发言；助手回答可能含文档内容，不能进记忆。 */
+    static String formatUserContext(List<Map<String, Object>> history) {
+        var lines = new ArrayList<String>();
+        for (int i = history.size() - 1; i >= 0 && lines.size() < 3; i--) {
+            var row = history.get(i);
+            if (!"user".equals(row.get("role"))) continue;
+            Object content = row.get("content");
+            lines.add(Prompts.clip(content == null ? "" : content.toString(), 300));
+        }
+        if (lines.isEmpty()) return "（无）";
+        java.util.Collections.reverse(lines);
+        return String.join("\n", lines.stream().map(line -> "- " + line).toList());
     }
 
     static Map<String, Object> message(String role, String content) {

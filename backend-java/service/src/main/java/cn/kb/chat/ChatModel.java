@@ -1,5 +1,6 @@
 package cn.kb.chat;
 
+import cn.kb.common.HttpRetry;
 import cn.kb.common.Payload;
 import cn.kb.common.Settings;
 import cn.kb.common.trace.LangfuseTrace;
@@ -18,11 +19,15 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import org.springframework.stereotype.Component;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
 
 @Component
 final class ChatModel {
+    private static final Logger LOG = LoggerFactory.getLogger(ChatModel.class);
     interface StreamSink {
         void write(String text) throws IOException;
         void reasoning(String text) throws IOException;
@@ -44,15 +49,23 @@ final class ChatModel {
     private final boolean useResponses;
     private final double temperature;
     private final LangfuseTrace trace;
+    private final HttpRetry retry;
     private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
 
+    @Autowired
     ChatModel(Settings settings, ObjectMapper json, LangfuseTrace trace,
               @Value("${LLM_DEFERRED_TOOLS:}") String deferredTools,
               @Value("${LLM_TEMPERATURE:0.2}") double temperature) {
+        this(settings, json, trace, deferredTools, temperature, HttpRetry.defaults());
+    }
+
+    ChatModel(Settings settings, ObjectMapper json, LangfuseTrace trace, String deferredTools, double temperature,
+              HttpRetry retry) {
         this.settings = settings;
         this.json = json;
         this.temperature = temperature;
         this.trace = trace;
+        this.retry = retry;
         this.responses = new ChatResponses(this, json);
         officialDeepSeek = "api.deepseek.com".equalsIgnoreCase(URI.create(settings.llmBaseUrl()).getHost());
         boolean enabled = deferredTools.isBlank() ? officialDeepSeek : Boolean.parseBoolean(deferredTools);
@@ -110,17 +123,46 @@ final class ChatModel {
     }
 
     JsonNode post(String path, Map<String, ?> arguments, int seconds) {
-        try {
-            var response = client.send(request(path, arguments, seconds),
-                HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            checkStatus(response.statusCode());
-            return json.readTree(response.body());
-        } catch (IOException error) {
-            throw new Failure("模型请求失败");
-        } catch (InterruptedException error) {
-            Thread.currentThread().interrupt();
-            throw new Failure("模型请求已中止");
+        RuntimeException last = null;
+        for (int attempt = 1; attempt <= retry.attempts(); attempt++) {
+            long started = System.nanoTime();
+            try {
+                var response = client.send(request(path, arguments, seconds),
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                int status = response.statusCode();
+                if (HttpRetry.retryableStatus(status)) {
+                    last = new Failure("模型请求失败（HTTP " + status + "）");
+                    if (attempt >= retry.attempts()) throw last;
+                    long delay = retry.delayMs(attempt, retryAfter(response));
+                    LOG.warn("模型请求第 {} 次失败（HTTP {}），{}ms 后重试", attempt, status, delay);
+                    retry.waitBeforeRetry(delay);
+                    continue;
+                }
+                if (status >= 400) throw new Failure("模型请求失败（HTTP " + status + "）");
+                long elapsedMs = (System.nanoTime() - started) / 1_000_000;
+                if (retry.isSlow(elapsedMs)) LOG.warn("模型请求慢 耗时={}ms", elapsedMs);
+                try {
+                    return json.readTree(response.body());
+                } catch (com.fasterxml.jackson.core.JsonProcessingException error) {
+                    last = new Failure("模型返回了无法读取的响应");
+                    if (attempt >= retry.attempts()) throw last;
+                    retry.waitBeforeRetry(retry.delayMs(attempt, null));
+                }
+            } catch (IOException error) {
+                last = new Failure("模型请求失败");
+                if (HttpRetry.isTimeout(error) || attempt >= retry.attempts()) throw last;
+                LOG.warn("模型请求第 {} 次失败：{}，稍后重试", attempt, error.getClass().getSimpleName());
+                retry.waitBeforeRetry(retry.delayMs(attempt, null));
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throw new Failure("模型请求已中止");
+            }
         }
+        throw last == null ? new Failure("模型请求失败") : last;
+    }
+
+    private static Long retryAfter(HttpResponse<?> response) {
+        return HttpRetry.retryAfterMs(response.headers().firstValue("Retry-After").orElse(null));
     }
 
     Answer stream(List<Map<String, Object>> messages, List<Map<String, Object>> tools, StreamSink sink)
@@ -188,15 +230,31 @@ final class ChatModel {
     }
 
     HttpResponse<java.util.stream.Stream<String>> connect(String path, Map<String, Object> args) {
-        try {
-            return client.send(request(path, args, 60),
-                HttpResponse.BodyHandlers.ofLines());
-        } catch (IOException error) {
-            throw new Failure("模型请求失败");
-        } catch (InterruptedException error) {
-            Thread.currentThread().interrupt();
-            throw new Failure("模型请求已中止");
+        RuntimeException last = null;
+        for (int attempt = 1; attempt <= retry.attempts(); attempt++) {
+            try {
+                var response = client.send(request(path, args, 60), HttpResponse.BodyHandlers.ofLines());
+                if (HttpRetry.retryableStatus(response.statusCode())) {
+                    response.body().close();
+                    last = new Failure("模型请求失败（HTTP " + response.statusCode() + "）");
+                    if (attempt >= retry.attempts()) throw last;
+                    long delay = retry.delayMs(attempt, retryAfter(response));
+                    LOG.warn("模型流请求第 {} 次失败（HTTP {}），{}ms 后重试", attempt, response.statusCode(), delay);
+                    retry.waitBeforeRetry(delay);
+                    continue;
+                }
+                return response;
+            } catch (IOException error) {
+                last = new Failure("模型请求失败");
+                if (HttpRetry.isTimeout(error) || attempt >= retry.attempts()) throw last;
+                LOG.warn("模型流请求第 {} 次失败：{}，稍后重试", attempt, error.getClass().getSimpleName());
+                retry.waitBeforeRetry(retry.delayMs(attempt, null));
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throw new Failure("模型请求已中止");
+            }
         }
+        throw last == null ? new Failure("模型请求失败") : last;
     }
 
     static Answer parseStream(ObjectMapper json, java.util.Iterator<String> lines, StreamSink sink) throws IOException {

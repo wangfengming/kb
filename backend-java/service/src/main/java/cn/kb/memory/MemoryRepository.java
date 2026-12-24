@@ -13,10 +13,13 @@ import org.springframework.transaction.annotation.Transactional;
 public class MemoryRepository {
     private final MemoryMapper memories;
     private final Settings settings;
+    private final int memoryTopK;
 
-    public MemoryRepository(MemoryMapper memories, Settings settings) {
+    public MemoryRepository(MemoryMapper memories, Settings settings,
+                            @org.springframework.beans.factory.annotation.Value("${MEMORY_TOP_K:6}") int memoryTopK) {
         this.memories = memories;
         this.settings = settings;
+        this.memoryTopK = Math.max(1, memoryTopK);
     }
 
     public List<Map<String, Object>> list() {
@@ -47,7 +50,7 @@ public class MemoryRepository {
     public record MemoryPatch(String content, String kind, Boolean pinned, String vector) {}
 
     public List<Candidate> similar(String vector) {
-        return memories.similar(vector);
+        return memories.similar(vector, memoryTopK);
     }
 
     @Transactional

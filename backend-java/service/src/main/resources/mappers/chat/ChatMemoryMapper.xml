@@ -9,13 +9,13 @@
       <choose>
         <when test="vector != null">
           (SELECT id FROM memories WHERE is_pinned OR embedding IS NOT NULL
-            ORDER BY is_pinned DESC, embedding &lt;=&gt; CAST(#{vector} AS halfvec) LIMIT 6)
+            ORDER BY is_pinned DESC, embedding &lt;=&gt; CAST(#{vector} AS halfvec) LIMIT #{limit})
           UNION
           (SELECT id FROM memories WHERE embedding IS NULL
             ORDER BY is_pinned DESC, coalesce(last_used_at, created_at) DESC LIMIT 3)
         </when>
         <otherwise>
-          (SELECT id FROM memories ORDER BY is_pinned DESC, coalesce(last_used_at, created_at) DESC LIMIT 6)
+          (SELECT id FROM memories ORDER BY is_pinned DESC, coalesce(last_used_at, created_at) DESC LIMIT #{limit})
         </otherwise>
       </choose>
     ) AS known

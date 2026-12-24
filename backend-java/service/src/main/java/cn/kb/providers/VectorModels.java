@@ -1,11 +1,17 @@
 package cn.kb.providers;
 
+import cn.kb.common.HttpRetry;
 import cn.kb.common.SearchSettings;
 import cn.kb.common.Settings;
+import cn.kb.common.SingleFlight;
+import cn.kb.common.TtlCache;
 import cn.kb.common.trace.LangfuseTrace;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.net.http.HttpClient;
 import java.nio.ByteBuffer;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -31,20 +37,43 @@ import org.springframework.web.client.RestClientResponseException;
 @Component
 public class VectorModels {
     private static final Logger LOG = LoggerFactory.getLogger(VectorModels.class);
-    private static final long SLOW_REQUEST_MS = 800;
     private final Settings settings;
     private final LangfuseTrace trace;
     private final RestClient embedding;
     private final RestClient memoryRecallEmbedding;
     private final RestClient rerank;
+    private final double rerankTimeoutSeconds;
+    private final HttpRetry retry;
+    private final boolean cacheEnabled;
+    private final SingleFlight<String, String> queryFlight;
+    private final SingleFlight<String, String> memoryFlight;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public VectorModels(Settings settings, SearchSettings search, LangfuseTrace trace,
-                        @Value("${MEMORY_RECALL_EMBED_TIMEOUT_MS:1500}") long memoryRecallTimeoutMs) {
+                        @Value("${MEMORY_RECALL_EMBED_TIMEOUT_MS:1500}") long memoryRecallTimeoutMs,
+                        @Value("${EMBED_CACHE_TTL_S:300}") double embedCacheTtlS,
+                        @Value("${EMBED_CACHE_MAX_ITEMS:256}") int embedCacheMaxItems) {
+        this(settings, search, trace, memoryRecallTimeoutMs, embedCacheTtlS, embedCacheMaxItems, HttpRetry.defaults());
+    }
+
+    VectorModels(Settings settings, SearchSettings search, LangfuseTrace trace, long memoryRecallTimeoutMs) {
+        this(settings, search, trace, memoryRecallTimeoutMs, 300, 256, HttpRetry.defaults());
+    }
+
+    VectorModels(Settings settings, SearchSettings search, LangfuseTrace trace, long memoryRecallTimeoutMs,
+                 double embedCacheTtlS, int embedCacheMaxItems, HttpRetry retry) {
         if (memoryRecallTimeoutMs <= 0) {
             throw new IllegalArgumentException("MEMORY_RECALL_EMBED_TIMEOUT_MS 必须大于 0");
         }
         this.settings = settings;
         this.trace = trace;
+        this.retry = retry;
+        this.rerankTimeoutSeconds = search.rerankTimeoutSeconds();
+        this.cacheEnabled = embedCacheTtlS > 0;
+        // 两条调用链共用同一份容量上限和缓存，与 Python 的单一 query 缓存一致。
+        var cache = new TtlCache<String, String>(embedCacheTtlS, embedCacheMaxItems);
+        queryFlight = new SingleFlight<>(cache);
+        memoryFlight = new SingleFlight<>(cache);
         var embeddingHttp = HttpClient.newHttpClient();
         embedding = client(embeddingHttp, Duration.ofSeconds(30));
         memoryRecallEmbedding = client(embeddingHttp, Duration.ofMillis(memoryRecallTimeoutMs));
@@ -53,37 +82,64 @@ public class VectorModels {
     }
 
     public List<String> embed(List<String> texts, String type) {
-        return embed(embedding, texts, type, "embedding");
+        return embed(embedding, texts, type, "embedding", true, null);
     }
 
+    /** 取单条 query 向量；同文本走进程内缓存，并发未命中合并成一次请求。 */
+    public String embedQuery(String question) {
+        String normalized = question.strip();
+        if (!cacheEnabled) return embed(embedding, List.of(normalized), "query", "query", true, null).get(0);
+        return queryFlight.run(queryKey(normalized),
+            () -> embed(embedding, List.of(normalized), "query", "query", true, null).get(0));
+    }
+
+    /** 记忆召回沿用短超时；命中缓存时立即返回，未命中不重试以免放大首轮等待。 */
     public String embedForMemoryRecall(String question) {
-        return embed(memoryRecallEmbedding, List.of(question), "query", "memory_recall_embedding").get(0);
+        String normalized = question.strip();
+        if (!cacheEnabled) {
+            return embed(memoryRecallEmbedding, List.of(normalized), "query", "memory_recall_embedding", false, null).get(0);
+        }
+        return memoryFlight.run(queryKey(normalized),
+            () -> embed(memoryRecallEmbedding, List.of(normalized), "query", "memory_recall_embedding", false, null).get(0));
     }
 
-    private List<String> embed(RestClient client, List<String> texts, String type, String operation) {
+    private List<String> embed(RestClient client, List<String> texts, String type, String operation,
+                               boolean allowRetry, Long deadlineNanos) {
         try (var observation = trace.embedding("embedding")) {
             observation.input(Map.of("count", texts.size(), "text_type", type, "operation", operation));
-            return embedBatchGroup(client, texts, type, operation);
+            return embedBatchGroup(client, texts, type, operation, allowRetry, deadlineNanos);
         }
     }
 
-    private List<String> embedBatchGroup(RestClient client, List<String> texts, String type, String operation) {
+    private List<String> embedBatchGroup(RestClient client, List<String> texts, String type, String operation,
+                                         boolean allowRetry, Long deadlineNanos) {
         if ("stub".equals(settings.embeddingProvider())) {
             return texts.stream().map(VectorModels::stub).toList();
         }
         List<String> vectors = new ArrayList<>();
         for (int start = 0; start < texts.size(); start += 10) {
             List<String> batch = texts.subList(start, Math.min(texts.size(), start + 10));
-            vectors.addAll(embedBatch(client, batch, type, operation));
+            vectors.addAll(embedBatch(client, batch, type, operation, allowRetry, deadlineNanos));
         }
         return vectors;
     }
 
-    private List<String> embedBatch(RestClient client, List<String> texts, String type, String operation) {
+    private List<String> embedBatch(RestClient client, List<String> texts, String type, String operation,
+                                    boolean allowRetry, Long deadlineNanos) {
         return post(client, operation, "/api/v1/services/embeddings/text-embedding/text-embedding",
             Map.of("model", settings.embeddingModel(), "input", Map.of("texts", texts),
                 "parameters", Map.of("text_type", type, "dimension", Settings.EMBEDDING_DIM)),
-            response -> decodeEmbeddings(response, texts.size()));
+            response -> decodeEmbeddings(response, texts.size()), allowRetry, deadlineNanos);
+    }
+
+    private String queryKey(String text) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));
+            return settings.embeddingProvider() + ":" + settings.embeddingModel() + ":" + Settings.EMBEDDING_DIM
+                + ":query:" + HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException error) {
+            throw new IllegalStateException("SHA-256 不可用", error);
+        }
     }
 
     private static List<String> decodeEmbeddings(JsonNode response, int count) {
@@ -118,13 +174,14 @@ public class VectorModels {
     public List<Rank> rerank(String query, List<String> docs) {
         try (var observation = trace.span("rerank")) {
             observation.input(Map.of("query", query, "docs", docs.size()));
-            var result = rank(query, docs);
+            long deadline = System.nanoTime() + Math.round(rerankTimeoutSeconds * 1_000_000_000L);
+            var result = rank(query, docs, deadline);
             observation.output(Map.of("count", result.size()));
             return result;
         }
     }
 
-    private List<Rank> rank(String query, List<String> docs) {
+    private List<Rank> rank(String query, List<String> docs, long deadline) {
         if ("stub".equals(settings.rerankProvider())) {
             Set<String> terms = new HashSet<>(grams(query));
             return IntStream.range(0, docs.size()).mapToObj(i -> new Rank(i, coverage(terms, docs.get(i))))
@@ -133,7 +190,7 @@ public class VectorModels {
         return post(rerank, "rerank", "/api/v1/services/rerank/text-rerank/text-rerank",
             Map.of("model", settings.rerankModel(), "input", Map.of("query", query, "documents", docs),
                 "parameters", Map.of("top_n", docs.size(), "return_documents", false)),
-            response -> decodeRanks(response, docs.size()));
+            response -> decodeRanks(response, docs.size()), true, deadline);
     }
 
     private static List<Rank> decodeRanks(JsonNode response, int count) {
@@ -160,25 +217,53 @@ public class VectorModels {
         return (double) grams(text).stream().distinct().filter(terms::contains).count() / terms.size();
     }
 
-    private <T> T post(RestClient client, String operation, String path, Map<String, ?> body, Function<JsonNode, T> decode) {
+    private <T> T post(RestClient client, String operation, String path, Map<String, ?> body, Function<JsonNode, T> decode,
+                       boolean allowRetry, Long deadlineNanos) {
         if (settings.dashscopeApiKey().isBlank()) throw new IllegalStateException("未配置 DASHSCOPE_API_KEY");
-        long started = System.nanoTime();
-        Integer status = null;
-        try {
-            var response = client.post().uri(path).headers(headers -> headers.setBearerAuth(settings.dashscopeApiKey()))
-                .body(body).retrieve().toEntity(JsonNode.class);
-            status = response.getStatusCode().value();
-            JsonNode payload = response.getBody();
-            if (payload == null || payload.isNull()) throw new InvalidResponse("百炼返回空响应");
-            T result = decode.apply(payload);
-            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
-            if (elapsedMs >= SLOW_REQUEST_MS) LOG.warn("百炼请求慢 操作={} 耗时={}ms", operation, elapsedMs);
-            return result;
-        } catch (RestClientException | InvalidResponse error) {
-            if (error instanceof RestClientResponseException response) status = response.getStatusCode().value();
-            reportFailure(operation, started, status, error);
-            throw error;
+        int maxAttempts = allowRetry ? retry.attempts() : 1;
+        RuntimeException last = null;
+        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+            long started = System.nanoTime();
+            Integer status = null;
+            try {
+                var response = client.post().uri(path).headers(headers -> headers.setBearerAuth(settings.dashscopeApiKey()))
+                    .body(body).retrieve().toEntity(JsonNode.class);
+                status = response.getStatusCode().value();
+                JsonNode payload = response.getBody();
+                if (payload == null || payload.isNull()) throw new InvalidResponse("百炼返回空响应");
+                T result = decode.apply(payload);
+                long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+                if (retry.isSlow(elapsedMs)) LOG.warn("百炼请求慢 操作={} 耗时={}ms", operation, elapsedMs);
+                return result;
+            } catch (InvalidResponse error) {
+                reportFailure(operation, started, status, error);
+                throw error;
+            } catch (RestClientException error) {
+                if (error instanceof RestClientResponseException response) status = response.getStatusCode().value();
+                reportFailure(operation, started, status, error);
+                last = error;
+                if (attempt >= maxAttempts || !retryable(error, status)) throw error;
+                if (deadlineNanos != null && System.nanoTime() >= deadlineNanos) throw error;
+                long delay = retry.delayMs(attempt, retryAfterMs(error));
+                LOG.warn("百炼第 {} 次失败，{}ms 后重试 操作={}", attempt, delay, operation);
+                retry.waitBeforeRetry(delay);
+            }
         }
+        throw last;
+    }
+
+    private static boolean retryable(RestClientException error, Integer status) {
+        if (status != null) return HttpRetry.retryableStatus(status);
+        return error instanceof org.springframework.web.client.ResourceAccessException
+            && !HttpRetry.isTimeout(error);
+    }
+
+    private static Long retryAfterMs(RestClientException error) {
+        if (error instanceof RestClientResponseException response && response.getStatusCode().value() == 429) {
+            var headers = response.getResponseHeaders();
+            return headers == null ? null : HttpRetry.retryAfterMs(headers.getFirst("Retry-After"));
+        }
+        return null;
     }
 
     private void reportFailure(String operation, long started, Integer status, RuntimeException error) {

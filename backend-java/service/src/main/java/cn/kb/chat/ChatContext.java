@@ -26,12 +26,16 @@ final class ChatContext {
     private final int lowWatermark;
     private final int rawTailTurns;
     private final int minimumTurns;
+    private final int summaryInputTokens;
+    private final int summaryMaxChars;
 
     ChatContext(ConversationMapper conversations, MessageMapper messages, Settings settings, ChatModel model, ChatMemory memory,
         @Value("${LLM_CLASSIFIER_MODEL:deepseek-flash}") String classifier,
         @Value("${CONTEXT_LOW_WATERMARK_TOKENS:16000}") int lowWatermark,
         @Value("${SUMMARY_RAW_TAIL_TURNS:2}") int rawTailTurns,
-        @Value("${SUMMARY_MIN_NEW_TURNS:4}") int minimumTurns) {
+        @Value("${SUMMARY_MIN_NEW_TURNS:4}") int minimumTurns,
+        @Value("${SUMMARY_INPUT_TOKENS:120000}") int summaryInputTokens,
+        @Value("${SUMMARY_MAX_CHARS:3000}") int summaryMaxChars) {
         this.conversations = conversations;
         this.messages = messages;
         this.settings = settings;
@@ -41,6 +45,8 @@ final class ChatContext {
         this.lowWatermark = lowWatermark;
         this.rawTailTurns = rawTailTurns;
         this.minimumTurns = minimumTurns;
+        this.summaryInputTokens = summaryInputTokens;
+        this.summaryMaxChars = summaryMaxChars;
     }
 
     record Snapshot(String summary, long upto) {}
@@ -98,7 +104,7 @@ final class ChatContext {
         for (Message message : source) {
             if (remaining <= lowWatermark) break;
             int cost = ChatUsage.estimate(Prompts.clip(message.text(), 8000));
-            if (!result.isEmpty() && cost + used > 120_000) break;
+            if (!result.isEmpty() && cost + used > summaryInputTokens) break;
             result.add(message);
             used += cost;
             remaining -= message.cost();
@@ -110,10 +116,10 @@ final class ChatContext {
         try {
             if (model.stub()) throw new ChatModel.Failure("stub 无法生成上下文摘要");
             String lines = source.stream().map(Message::line).collect(Collectors.joining("\n"));
-            String prompt = Prompts.get("summary").replace("{max_chars}", "3000")
+            String prompt = Prompts.get("summary").replace("{max_chars}", String.valueOf(summaryMaxChars))
                 .replace("{summary}", previous.isEmpty() ? "（无）" : previous).replace("{messages}", lines);
             String text = model.complete(List.of(ChatIntent.message("user", prompt)), 1200, classifier, false, 60).content().strip();
-            if (text.isEmpty() || text.codePointCount(0, text.length()) > 3000) {
+            if (text.isEmpty() || text.codePointCount(0, text.length()) > summaryMaxChars) {
                 throw new ChatModel.Failure("摘要长度无效");
             }
             return text;

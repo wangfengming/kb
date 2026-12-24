@@ -41,12 +41,18 @@ final class ChatService {
     private final Settings settings;
     private final AsyncTaskExecutor executor;
     private final String titleModel;
+    private final int titleMaxChars;
+    private final double titleTimeoutSeconds;
+    private final long titleLateWaitMs;
     private final LangfuseTrace trace;
 
     ChatService(ConversationRepository conversations, MessageRepository messages, ChatUsage usage, ChatIntent intent,
                 ChatModel model, ChatAgent agent, ChatMemory memory, ConversationIndex index, ChatContext context, MemoryExtraction extraction, ObjectMapper json, Settings settings,
                 @Qualifier(ChatExecutorConfig.CHAT_BACKGROUND_EXECUTOR) AsyncTaskExecutor executor, LangfuseTrace trace,
-                @Value("${TITLE_MODEL:deepseek-flash}") String titleModel) {
+                @Value("${TITLE_MODEL:deepseek-flash}") String titleModel,
+                @Value("${TITLE_MAX_CHARS:16}") int titleMaxChars,
+                @Value("${TITLE_TIMEOUT_S:8}") double titleTimeoutSeconds,
+                @Value("${TITLE_LATE_WAIT_S:2}") double titleLateWaitSeconds) {
         this.conversations = conversations;
         this.messages = messages;
         this.usage = usage;
@@ -61,6 +67,9 @@ final class ChatService {
         this.settings = settings;
         this.executor = executor;
         this.titleModel = titleModel;
+        this.titleMaxChars = titleMaxChars;
+        this.titleTimeoutSeconds = titleTimeoutSeconds;
+        this.titleLateWaitMs = Math.max(0, Math.round(titleLateWaitSeconds * 1000));
         this.trace = trace;
     }
 
@@ -143,7 +152,7 @@ final class ChatService {
         long start = System.nanoTime();
         var step = turn.trace.add("thinking", "判断意图", "正在识别问题类型…", true, null);
         events.send("trace", turn.trace.payload());
-        turn.choose(intent.classify(turn.input, history));
+        turn.choose(intent.classify(turn.input, history, turn.context.summary()));
         turn.intentMs = ChatTurn.elapsed(start);
         String detail = String.format(Locale.ROOT, "判为 %s（%.2f）：%s", turn.route,
             turn.decision.confidence(), turn.decision.reason());
@@ -209,7 +218,7 @@ final class ChatService {
         events.send("done", Map.of("conversation_id", turn.id, "content", turn.text.toString()));
         if (generated.isEmpty() && !title.isDone()) {
             try {
-                generated = title.get(2, TimeUnit.SECONDS);
+                generated = title.get(titleLateWaitMs, TimeUnit.MILLISECONDS);
                 if (!generated.isEmpty()) sendTitle(turn.id, generated, events);
             } catch (java.util.concurrent.TimeoutException | java.util.concurrent.ExecutionException ignored) {
                 // 标题任务可以继续落库，客户端下次刷新即可读取。
@@ -303,12 +312,14 @@ final class ChatService {
 
     private String writeTitle(UUID id, String first) {
         try {
-            String prompt = Prompts.get("title").replace("{max_chars}", "16").replace("{message}", Prompts.clip(first, 500));
-            var reply = model.complete(List.of(ChatIntent.message("user", prompt)), 64, titleModel, false, 8);
+            String prompt = Prompts.get("title").replace("{max_chars}", String.valueOf(titleMaxChars))
+                .replace("{message}", Prompts.clip(first, 500));
+            var reply = model.complete(List.of(ChatIntent.message("user", prompt)), 64, titleModel, false,
+                Math.max(1, (int) Math.ceil(titleTimeoutSeconds)));
             messages.accumulate(id, reply.usage());
             String title = reply.content().lines().map(String::strip).filter(line -> !line.isEmpty()).findFirst().orElse("");
             title = title.replaceFirst("^(标题|会话标题)[:：]\\s*", "").replaceAll("^[#*「“\"]+|[」”\"。！!？?]+$", "");
-            title = Prompts.clip(title.strip(), 16);
+            title = Prompts.clip(title.strip(), titleMaxChars);
             if (title.length() < 2 || !conversations.rename(id, title, true)) return "";
             index.updateTitle(id);
             return title;

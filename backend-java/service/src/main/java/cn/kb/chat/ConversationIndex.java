@@ -1,10 +1,10 @@
 package cn.kb.chat;
 
+import cn.kb.common.EsClients;
 import cn.kb.common.IndexReplay;
 import cn.kb.common.Settings;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -15,7 +15,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
@@ -24,7 +23,9 @@ import org.springframework.web.client.RestClientResponseException;
 final class ConversationIndex {
     private static final Logger LOG = LoggerFactory.getLogger(ConversationIndex.class);
     private static final Map<String, String> TEXT = Map.of("type", "text", "analyzer", "ik_max_word", "search_analyzer", "ik_smart");
-    private final RestClient es;
+    private final RestClient esSearch;
+    private final RestClient esWrite;
+    private final RestClient esIndex;
     private final ObjectMapper json;
     private final ConversationMapper conversations;
     private final MessageMapper messageRows;
@@ -35,7 +36,10 @@ final class ConversationIndex {
     ConversationIndex(Settings settings, ConversationMapper conversations, MessageMapper messageRows, ObjectMapper json,
                       @Value("${KB_JAVA_CONVERSATION_INDEX:kb_java_conversations}") String titleName,
                       @Value("${KB_JAVA_MESSAGE_INDEX:kb_java_messages}") String messageName,
-                      @Value("${HISTORY_SEARCH_CANDIDATES:20}") int historyCandidates) {
+                      @Value("${HISTORY_SEARCH_CANDIDATES:20}") int historyCandidates,
+                      @Value("${ES_SEARCH_TIMEOUT_S:5}") double searchTimeoutSeconds,
+                      @Value("${ES_WRITE_TIMEOUT_S:30}") double writeTimeoutSeconds,
+                      @Value("${ES_INDEX_TIMEOUT_S:2}") double indexTimeoutSeconds) {
         this.conversations = conversations;
         this.json = json;
         this.messageRows = messageRows;
@@ -45,9 +49,9 @@ final class ConversationIndex {
         if (titles.equals(messages) || titles.equals("/" + settings.chunksIndex()) || messages.equals("/" + settings.chunksIndex())) {
             throw new IllegalArgumentException("Java 索引名称必须各自独立");
         }
-        var factory = new JdkClientHttpRequestFactory();
-        factory.setReadTimeout(Duration.ofSeconds(3));
-        es = RestClient.builder().baseUrl(settings.elasticsearchUrl()).requestFactory(factory).build();
+        esSearch = EsClients.build(settings.elasticsearchUrl(), searchTimeoutSeconds);
+        esWrite = EsClients.build(settings.elasticsearchUrl(), writeTimeoutSeconds);
+        esIndex = EsClients.build(settings.elasticsearchUrl(), indexTimeoutSeconds);
     }
 
     private static String indexPath(String name) {
@@ -63,8 +67,8 @@ final class ConversationIndex {
 
     private void restoreTitles() {
         ensure(titles, Map.of("title", TEXT, "first_message", TEXT));
-        if (IndexReplay.count(es, titles) == conversations.countForIndex()) return;
-        long restored = IndexReplay.fromPostgres(es, json, titles, new UUID(0, 0),
+        if (IndexReplay.count(esWrite, titles) == conversations.countForIndex()) return;
+        long restored = IndexReplay.fromPostgres(esWrite, json, titles, new UUID(0, 0),
             after -> conversations.scanIndexTitles(after, IndexReplay.BATCH_SIZE).stream().map(row ->
                 new IndexReplay.Entry<>(row.id(), Map.of("title", row.title(), "first_message", row.firstMessage())))
                 .toList());
@@ -74,8 +78,8 @@ final class ConversationIndex {
     private void restoreMessages() {
         ensure(messages, Map.of("content", TEXT, "role", Map.of("type", "keyword"),
             "message_id", Map.of("type", "long"), "conversation_id", Map.of("type", "keyword")));
-        if (IndexReplay.count(es, messages) == messageRows.countForIndex()) return;
-        long restored = IndexReplay.fromPostgres(es, json, messages, 0L,
+        if (IndexReplay.count(esWrite, messages) == messageRows.countForIndex()) return;
+        long restored = IndexReplay.fromPostgres(esWrite, json, messages, 0L,
             after -> messageRows.scanIndexMessages(after, IndexReplay.BATCH_SIZE).stream().map(row ->
                 new IndexReplay.Entry<>(row.id(), messageFields(row.conversationId(), row.id(), row.role(), row.content())))
                 .toList());
@@ -84,17 +88,17 @@ final class ConversationIndex {
 
     private void ensure(String path, Map<String, ?> properties) {
         try {
-            es.head().uri(path).retrieve().toBodilessEntity();
+            esWrite.head().uri(path).retrieve().toBodilessEntity();
         } catch (RestClientResponseException error) {
             if (error.getStatusCode().value() != 404) throw error;
-            es.put().uri(path).body(Map.of("settings", Map.of("number_of_shards", 1, "number_of_replicas", 0),
+            esWrite.put().uri(path).body(Map.of("settings", Map.of("number_of_shards", 1, "number_of_replicas", 0),
                 "mappings", Map.of("properties", properties))).retrieve().toBodilessEntity();
         }
     }
 
     synchronized void updateTitle(UUID id) {
         quietly(() -> conversations.indexTitle(id)
-            .ifPresent(row -> es.put().uri(titles + "/_doc/{id}", id).body(row).retrieve().toBodilessEntity()));
+            .ifPresent(row -> esWrite.put().uri(titles + "/_doc/{id}", id).body(row).retrieve().toBodilessEntity()));
     }
 
     private static Map<String, ?> messageFields(UUID id, long messageId, String role, String content) {
@@ -103,7 +107,7 @@ final class ConversationIndex {
 
     synchronized void syncMessage(UUID id, long messageId) {
         quietly(() -> messageRows.indexMessage(id, messageId)
-            .ifPresent(row -> es.put().uri(messages + "/_doc/{id}", messageId)
+            .ifPresent(row -> esIndex.put().uri(messages + "/_doc/{id}", messageId)
                 .body(messageFields(id, messageId, row.role(), row.content())).retrieve().toBodilessEntity()));
     }
 
@@ -114,18 +118,18 @@ final class ConversationIndex {
     }
 
     synchronized void removeMessage(long id) {
-        quietly(() -> es.delete().uri(messages + "/_doc/{id}?refresh=true", id).retrieve().toBodilessEntity());
+        quietly(() -> esIndex.delete().uri(messages + "/_doc/{id}?refresh=true", id).retrieve().toBodilessEntity());
     }
 
     synchronized void removeConversation(UUID id) {
-        quietly(() -> es.delete().uri(titles + "/_doc/{id}?refresh=true", id).retrieve().toBodilessEntity());
+        quietly(() -> esWrite.delete().uri(titles + "/_doc/{id}?refresh=true", id).retrieve().toBodilessEntity());
         quietly(() -> removeMessages(Map.of("term", Map.of("conversation_id", id))));
     }
 
     private void removeMessages(Map<String, ?> query) {
         // delete-by-query 从可搜索的快照取候选。先让刚提交的索引写入可见。
-        es.post().uri(messages + "/_refresh").retrieve().toBodilessEntity();
-        IndexReplay.deleteMatching(es, messages, query);
+        esIndex.post().uri(messages + "/_refresh").retrieve().toBodilessEntity();
+        IndexReplay.deleteMatching(esIndex, messages, query);
     }
 
     record Matches(List<UUID> ids, Map<UUID, String> snippets) {}
@@ -166,7 +170,7 @@ final class ConversationIndex {
         clauses.put("must", List.of(Map.of("match", Map.of("content", Map.of("query", query)))));
         var body = Map.of("size", historyCandidates, "_source", false, "track_total_hits", true,
             "query", Map.of("bool", clauses));
-        JsonNode response = es.post().uri(messages + "/_search").body(body).retrieve().body(JsonNode.class);
+        JsonNode response = esSearch.post().uri(messages + "/_search").body(body).retrieve().body(JsonNode.class);
         JsonNode hits = response.path("hits");
         List<Long> result = new ArrayList<>();
         hits.path("hits").forEach(hit -> result.add(Long.parseLong(hit.path("_id").asText())));
@@ -174,7 +178,7 @@ final class ConversationIndex {
     }
 
     private JsonNode find(String path, Map<String, ?> body) {
-        JsonNode response = es.post().uri(path + "/_search").body(body).retrieve().body(JsonNode.class);
+        JsonNode response = esSearch.post().uri(path + "/_search").body(body).retrieve().body(JsonNode.class);
         return response.path("hits").path("hits");
     }
 

@@ -25,6 +25,7 @@ interface DocumentMapper {
     List<Map<String, Object>> chunks(@Param("id") UUID id, @Param("limit") int limit, @Param("offset") int offset);
     Optional<Map<String, Object>> content(@Param("id") UUID id);
     List<DocumentRepository.Readable> findReadable(@Param("name") String name, @Param("scope") List<UUID> scope);
+    List<String> readyNames(@Param("scope") List<UUID> scope);
     Optional<String> delete(@Param("id") UUID id);
     void lockRegistration();
     long countJobs();

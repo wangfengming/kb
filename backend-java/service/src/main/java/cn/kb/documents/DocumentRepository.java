@@ -57,6 +57,11 @@ public class DocumentRepository {
             matches.size() == 1 || name.equalsIgnoreCase(first.name()));
     }
 
+    public List<String> readyNames(List<UUID> scope) {
+        if (scope != null && scope.isEmpty()) return List.of();
+        return documents.readyNames(scope);
+    }
+
     Optional<String> delete(UUID id) {
         return documents.delete(id);
     }

@@ -1,5 +1,7 @@
 package cn.kb.chat;
 
+import cn.kb.common.SingleFlight;
+import cn.kb.common.TtlCache;
 import jakarta.annotation.PreDestroy;
 import java.io.IOException;
 import java.net.Inet4Address;
@@ -19,26 +21,54 @@ import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuil
 import org.apache.hc.core5.http.ContentType;
 import org.apache.hc.core5.util.Timeout;
 import org.jsoup.Jsoup;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 @Component
 final class PublicWebClient {
     private static final int MAX_BYTES = 2 * 1024 * 1024;
     private static final Pattern URL = Pattern.compile("https?://[^\\s<>\"'「」《》]+", Pattern.CASE_INSENSITIVE);
-    private final CloseableHttpClient http;
 
-    PublicWebClient() {
+    @FunctionalInterface
+    interface PageFetcher {
+        Page fetchRaw(String url);
+    }
+
+    private final CloseableHttpClient http;
+    private final PageFetcher fetcher;
+    private final boolean cacheEnabled;
+    private final SingleFlight<String, Page> pageFlight;
+
+    @Autowired
+    PublicWebClient(@Value("${WEB_CACHE_TTL_S:900}") double cacheTtlSeconds) {
+        this(defaultHttp(), null, cacheTtlSeconds);
+    }
+
+    /** 测试用：注入页面加载器并独立控制缓存 TTL。 */
+    PublicWebClient(PageFetcher fetcher, double cacheTtlSeconds) {
+        this(null, fetcher, cacheTtlSeconds);
+    }
+
+    private PublicWebClient(CloseableHttpClient http, PageFetcher fetcher, double cacheTtlSeconds) {
+        this.http = http;
+        this.fetcher = fetcher != null ? fetcher : this::fetchUncached;
+        this.cacheEnabled = cacheTtlSeconds > 0;
+        this.pageFlight = new SingleFlight<>(new TtlCache<>(cacheTtlSeconds, 64));
+    }
+
+    private static CloseableHttpClient defaultHttp() {
         // 连接管理器直接使用已校验的地址，避免预检与实际连接之间重新解析。
         var connections = PoolingHttpClientConnectionManagerBuilder.create().setDnsResolver(new PublicDns())
             .setDefaultConnectionConfig(ConnectionConfig.custom().setConnectTimeout(Timeout.ofSeconds(8))
                 .setSocketTimeout(Timeout.ofSeconds(8)).build()).build();
-        http = HttpClients.custom().setConnectionManager(connections).disableRedirectHandling().disableAutomaticRetries()
+        return HttpClients.custom().setConnectionManager(connections).disableRedirectHandling().disableAutomaticRetries()
             .setDefaultRequestConfig(RequestConfig.custom().setResponseTimeout(Timeout.ofSeconds(8)).build()).build();
     }
 
     @PreDestroy
     void shutdown() throws IOException {
-        http.close();
+        if (http != null) http.close();
     }
 
     static String extract(String input) {
@@ -64,7 +94,13 @@ final class PublicWebClient {
     record Page(String title, String text) {}
     private record Hop(String location, Page page) {}
 
+    /** 读取网页正文；同 URL 在本进程内走 TTL 缓存并合并并发请求。 */
     Page fetch(String url) {
+        if (!cacheEnabled) return fetcher.fetchRaw(url);
+        return pageFlight.run("page:" + url, () -> fetcher.fetchRaw(url));
+    }
+
+    private Page fetchUncached(String url) {
         try {
             URI current = URI.create(url);
             long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(20);

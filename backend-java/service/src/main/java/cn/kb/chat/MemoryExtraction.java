@@ -71,7 +71,7 @@ final class MemoryExtraction {
     private String remember(UUID id, String question, List<Map<String, Object>> history) {
         try {
             var existing = similar(question);
-            String prior = ChatIntent.stringifyHistory(history.stream().filter(row -> "user".equals(row.get("role"))).toList());
+            String prior = ChatIntent.formatUserContext(history);
             String input = Prompts.get("memory-extract-input").replace("{existing}", describe(existing))
                 .replace("{context}", prior.isEmpty() ? "（无）" : Prompts.clip(prior, 900))
                 .replace("{question}", Prompts.clip(question, 1500));
@@ -86,7 +86,7 @@ final class MemoryExtraction {
 
     private List<MemoryRepository.Candidate> similar(String question) {
         try {
-            return memories.similar(vectors.embed(List.of(question.strip()), "query").get(0));
+            return memories.similar(vectors.embedQuery(question));
         } catch (RuntimeException error) {
             LOG.warn("相似记忆读取失败 类型={}", error.getClass().getSimpleName());
             return List.of();
